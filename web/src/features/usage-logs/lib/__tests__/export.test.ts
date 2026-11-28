@@ -47,6 +47,7 @@ const consumeLog: UsageLog = {
     cache_creation_tokens_1h: 5,
   }),
   request_id: 'req-1',
+  session_id: 'thread-7',
   upstream_request_id: '',
 }
 
@@ -112,6 +113,7 @@ describe('usage log CSV export', () => {
       '203.0.113.9',
       'req-1',
       '',
+      'thread-7',
     ])
   })
 
@@ -132,7 +134,7 @@ describe('usage log CSV export', () => {
 
     expect(row.slice(1, 2)).toEqual(['充值'])
     expect(row.slice(5, 12)).toEqual(['', '', '', '', '', '', ''])
-    expect(row.at(-1)).toBe('充值 $5')
+    expect(row[getLogCsvHeader(false, t).indexOf(t('Details'))]).toBe('充值 $5')
   })
 
   test('cells are quoted and text that starts a formula stays text', () => {

@@ -125,7 +125,7 @@ func TestRetailHTTPRelay(t *testing.T) {
 		`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2,"server_tool_use":{"web_search_requests":1}}}`,
 		`{"type":"message_stop"}`,
 	}, "\n\ndata: ") + "\n\n"
-	const progressRequest = `{"model":"gpt-4o","input":"hello","stream":true}`
+	const progressRequest = `{"model":"gpt-4o","input":"hello","stream":true,"prompt_cache_key":"retail-thread"}`
 	const meteredProgress = "data: " + `{"type":"response.in_progress","response":{"id":"resp-metered","status":"in_progress","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12,"input_tokens_details":{"cached_tokens":0}}}}` + "\n\n"
 	const startedSearch = "data: " + `{"type":"response.output_item.added","item":{"type":"web_search_call","id":"ws_1"}}` + "\n\n"
 	compatDone := "data: " + `{"type":"response.completed","response":` + strings.Replace(imageResponse, item, "", 1) + "}\n\n"
@@ -507,6 +507,7 @@ func TestRetailHTTPRelay(t *testing.T) {
 					var entry model.Log
 					require.NoError(t, model.LOG_DB.Where("request_id = ? AND type = ?", charge.ID, model.LogTypeConsume).First(&entry).Error)
 					require.Equal(t, charge.Actual, entry.Quota)
+					require.Equal(t, "retail-thread", entry.SessionId)
 					require.Equal(t, scenario.name == "group_failed_progress_interrupted", gjson.Get(entry.Other, "retail_usage_basis").String() == "upstream_progress")
 				}
 

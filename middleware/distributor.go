@@ -312,6 +312,7 @@ func getModelFromRequest(c *gin.Context) (*ModelRequest, error) {
 	return &modelRequest, nil
 }
 
+// getModelFromJSONBody 从客户端原始 JSON 读取路由信息，在渠道改写前保留会话 ID。
 func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 	storage, err := common.GetBodyStorage(c)
 	if err != nil {
@@ -329,6 +330,9 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 	}
 
 	values := gjson.GetManyBytes(requestBody, "model", "group")
+	if c.Request.URL.Path == "/v1/responses" || c.Request.URL.Path == "/v1/responses/compact" {
+		common.CaptureUsageSession(c, gjson.GetBytes(requestBody, "prompt_cache_key"))
+	}
 	model, err := getJSONStringValue(values[0], "model")
 	if err != nil {
 		return nil, err

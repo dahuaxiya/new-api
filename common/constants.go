@@ -193,6 +193,8 @@ var CohereSafetySetting string
 const (
 	RequestIdKey         = "X-Oneapi-Request-Id"
 	UpstreamRequestIdKey = "X-Upstream-Request-Id"
+	// UsageSessionKey 只在本次请求上下文中传递日志标签，不用于认证或选路。
+	UsageSessionKey = "usage_client_session_id"
 )
 
 const (

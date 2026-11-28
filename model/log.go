@@ -75,6 +75,7 @@ type Log struct {
 	Ip                string `json:"ip" gorm:"index;default:''"`
 	RequestId         string `json:"request_id,omitempty" gorm:"type:varchar(64);index:idx_logs_request_id;default:''"`
 	UpstreamRequestId string `json:"upstream_request_id,omitempty" gorm:"type:varchar(128);index:idx_logs_upstream_request_id;default:''"`
+	SessionId         string `json:"session_id,omitempty" gorm:"type:varchar(128);index:idx_logs_session_id;default:''"`
 	Other             string `json:"other"`
 }
 
@@ -275,6 +276,7 @@ func RecordTopupLog(userId int, content *common.Message, callerIp string, paymen
 	}
 }
 
+// RecordErrorLog 写入请求失败记录，并保留请求中的客户端会话标识。
 func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string, tokenName string, content string, tokenId int, useTimeSeconds int,
 	isStream bool, group string, other *LogOther) {
 	logger.LogInfo(c, common.LogText("record error log: userId=%d, channelId=%d, modelName=%s, tokenName=%s, content=%s", userId, channelId, modelName, tokenName, common.LocalLogPreview(content)))
@@ -313,6 +315,7 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 		}(),
 		RequestId:         requestId,
 		UpstreamRequestId: upstreamRequestId,
+		SessionId:         c.GetString(common.UsageSessionKey),
 		Other:             otherStr,
 	}
 	err := createLog(log)
@@ -336,6 +339,7 @@ type RecordConsumeLogParams struct {
 	Other            *LogOther         `json:"other"`
 }
 
+// RecordConsumeLog 写入消费记录，并保留请求中的客户端会话标识。
 func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) {
 	if !common.LogConsumeEnabled {
 		return
@@ -379,6 +383,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		}(),
 		RequestId:         requestId,
 		UpstreamRequestId: upstreamRequestId,
+		SessionId:         c.GetString(common.UsageSessionKey),
 		Other:             otherStr,
 	}
 	err := createLog(log)
@@ -486,6 +491,7 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) error {
 // LogFilter is the usage-log search shared by the log list and the log export.
 // Username and Channel are administrator filters.
 type LogFilter struct {
+	SessionId         string
 	Type              int
 	StartTimestamp    int64
 	EndTimestamp      int64
@@ -498,6 +504,7 @@ type LogFilter struct {
 	UpstreamRequestId string
 }
 
+// apply 将日志筛选条件应用到查询，调用方负责限制可访问的用户范围。
 func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
 	var err error
 	if f.Type != LogTypeUnknown {
@@ -517,6 +524,9 @@ func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
 	}
 	if f.UpstreamRequestId != "" {
 		tx = tx.Where("logs.upstream_request_id = ?", f.UpstreamRequestId)
+	}
+	if f.SessionId != "" {
+		tx = filterLogSession(tx, f.SessionId)
 	}
 	if f.StartTimestamp != 0 {
 		tx = tx.Where("logs.created_at >= ?", f.StartTimestamp)
@@ -696,7 +706,16 @@ type Stat struct {
 	Tpm   int `json:"tpm"`
 }
 
-func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string) (stat Stat, err error) {
+// filterLogSession 精确匹配客户端标识；MySQL 默认排序规则可能忽略大小写。
+func filterLogSession(tx *gorm.DB, id string) *gorm.DB {
+	if tx.Dialector.Name() == "mysql" {
+		return tx.Where("logs.session_id = BINARY ?", id)
+	}
+	return tx.Where("logs.session_id = ?", id)
+}
+
+// SumUsedQuota 统计匹配的额度与近期速率；个人查询必须提供已认证的账号 ID。
+func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, sessionID string, ownerID *int) (stat Stat, err error) {
 	tx := LOG_DB.Table("logs").Select("COALESCE(sum(quota), 0) quota")
 
 	// 为rpm和tpm创建单独的查询
@@ -731,6 +750,15 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 	if group != "" {
 		tx = tx.Where(logGroupCol+" = ?", group)
 		rpmTpmQuery = rpmTpmQuery.Where(logGroupCol+" = ?", group)
+	}
+
+	if sessionID != "" {
+		tx = filterLogSession(tx, sessionID)
+		rpmTpmQuery = filterLogSession(rpmTpmQuery, sessionID)
+	}
+	if ownerID != nil {
+		tx = tx.Where("user_id = ?", *ownerID)
+		rpmTpmQuery = rpmTpmQuery.Where("user_id = ?", *ownerID)
 	}
 
 	tx = tx.Where("type = ?", LogTypeConsume)

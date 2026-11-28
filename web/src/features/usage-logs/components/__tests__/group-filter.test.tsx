@@ -397,3 +397,19 @@ it('selects and applies a model inside the mobile filter drawer', async () => {
     })
   )
 })
+
+it('shows the session ID filter and applies and resets it', async () => {
+  const router = await renderFilter()
+  const input = screen.getByRole('textbox', { name: 'Session ID' })
+  await userEvent.type(input, 'session-example')
+  await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+  await waitFor(() =>
+    expect(router.state.location.search).toHaveProperty(
+      'sessionId',
+      'session-example'
+    )
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Reset' }))
+  await waitFor(() => expect(input).toHaveValue(''))
+  expect(router.state.location.search).not.toHaveProperty('sessionId')
+})

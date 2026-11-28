@@ -30,6 +30,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
+	"github.com/tidwall/gjson"
 )
 
 const responsesWSEventTypeResponseCreate = "response.create"
@@ -228,6 +229,8 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 		}
 		c.Request.Body = io.NopCloser(bytes.NewReader(create.Body))
 		c.Request.ContentLength = int64(len(create.Body))
+		// 每轮使用解包后的请求；连接上的上一轮不能决定本轮日志归属。
+		common.CaptureUsageSession(c, gjson.ParseBytes(create.Request.PromptCacheKey))
 		var callErr *types.NewAPIError
 		if c.GetBool("retail_request") {
 			callErr = s.runRetailCall(c, state, create)

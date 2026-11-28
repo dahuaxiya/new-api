@@ -566,8 +566,8 @@ func TestResponsesWebSocketReusesConnectionAndSettlesEachRequest(t *testing.T) {
 	client, user, token := fixture.client, fixture.user, fixture.token
 
 	for index, payload := range []string{
-		`{"type":"response.create","model":"ws-billing","input":"first","service_tier":"default"}`,
-		`{"type":"response.create","model":"ws-billing","input":"second","previous_response_id":"resp_1","service_tier":"priority"}`,
+		`{"type":"response.create","model":"ws-billing","input":"first","service_tier":"default","prompt_cache_key":"thread-first"}`,
+		`{"type":"response.create","response":{"model":"ws-billing","input":"second","previous_response_id":"resp_1","service_tier":"priority","prompt_cache_key":"thread-second"}}`,
 	} {
 		require.NoError(t, client.WriteMessage(websocket.TextMessage, []byte(payload)))
 		require.NoError(t, client.SetReadDeadline(time.Now().Add(3*time.Second)))
@@ -612,6 +612,7 @@ func TestResponsesWebSocketReusesConnectionAndSettlesEachRequest(t *testing.T) {
 	require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeConsume).Order("id").Find(&logs).Error)
 	require.Len(t, logs, 2)
 	for index, expectedQuota := range []int{1000, 2000} {
+		assert.Equal(t, []string{"thread-first", "thread-second"}[index], logs[index].SessionId)
 		assert.Equal(t, expectedQuota, logs[index].Quota)
 		assert.Equal(t, fmt.Sprintf("responses-ws-billing-ws-%d", index), logs[index].RequestId)
 		assert.Equal(t, 1000, logs[index].PromptTokens)
