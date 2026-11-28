@@ -1,5 +1,9 @@
 {
   "translation": {
+    "First frame": "Первый кадр",
+    "Reference images": "Референсные изображения",
+    "Remove first frame": "Убрать первый кадр",
+    "Choose up to 7 reference images. PNG, JPEG or WebP, 5 MiB total including the first frame.": "До 7 референсных изображений PNG, JPEG или WebP. До 5 МиБ вместе с первым кадром.",
     "This changes the route for these call groups: {{groups}}.": "Маршрут изменится для следующих групп вызовов: {{groups}}.",
     "How are prices calculated?": "Как рассчитывается цена?",
     "Prices are billed in yuan and already include the sale multiplier. For USD list prices, multiply the dollar amount directly, without currency conversion. For CNY list prices, multiply the yuan amount directly.": "Цена указана в юанях и уже включает коэффициент группы. Для тарифа в долларах коэффициент применяется к числовому значению без пересчёта по курсу. Для тарифа в юанях он применяется к цене в юанях.",

@@ -80,6 +80,7 @@ import {
 } from './api'
 import { recoverCloud } from './studio-cloud'
 import { StudioHistory } from './studio-history'
+import { emptyVideoImages } from './studio-image'
 import { annotatedPrompt, type ImagePin, type TextQuote } from './studio-quote'
 import { StudioReference } from './studio-reference'
 import { StudioResults } from './studio-results'
@@ -96,6 +97,7 @@ import {
   type Conversation,
   type StudioSelection,
 } from './studio-session'
+import { StudioVideoImages } from './studio-video-images'
 import { useStudioRun } from './use-studio-run'
 
 const defaultOutputLimit = 10_240
@@ -200,6 +202,9 @@ function StudioWorkspace(props: {
   const mobile = useIsMobile()
   const [optionsOpen, setOptionsOpen] = useState(false)
   const [reference, setReference] = useState<File | string>()
+  const [videoImages, setVideoImages] = useState(emptyVideoImages)
+  const frameInput = useRef<HTMLInputElement>(null)
+  const refsInput = useRef<HTMLInputElement>(null)
   const [quotes, setQuotes] = useState<TextQuote[]>([])
   const [pins, setPins] = useState<ImagePin[]>([])
   const [imageNote, setImageNote] = useState('')
@@ -388,19 +393,28 @@ function StudioWorkspace(props: {
   const canAttachImage = Boolean(selected && (mode === 'text' || extendedImage))
   const selectedModelId = selected?.id
   const selectedVideo = selected?.video
+  const hasVideoRefs = videoImages.references.length > 0
+  const classicVideo = model === 'grok-imagine-video'
+  const maxVideoDuration =
+    hasVideoRefs && classicVideo
+      ? Math.min(10, selectedVideo?.max_duration ?? 10)
+      : (selectedVideo?.max_duration ?? 15)
   useEffect(() => {
     if (mode !== 'video' || !selectedVideo) return
     // 两个 Grok 视频型号的分辨率不同，切换型号后清掉不可提交的旧规格。
-    if (!selectedVideo.prices[form.getValues('videoResolution') ?? '480p']) {
+    if (
+      !selectedVideo.prices[form.getValues('videoResolution') ?? '480p'] ||
+      (hasVideoRefs && form.getValues('videoResolution') === '1080p')
+    ) {
       const resolution = (['480p', '720p', '1080p'] as const).find(
         (value) => selectedVideo.prices[value]
       )
       form.setValue('videoResolution', resolution)
     }
-    if ((form.getValues('videoDuration') ?? 1) > selectedVideo.max_duration) {
-      form.setValue('videoDuration', selectedVideo.max_duration)
+    if ((form.getValues('videoDuration') ?? 1) > maxVideoDuration) {
+      form.setValue('videoDuration', maxVideoDuration)
     }
-  }, [mode, selectedVideo, form])
+  }, [mode, selectedVideo, form, hasVideoRefs, maxVideoDuration])
   useEffect(() => {
     if (mode !== 'image' || !selectedModelId || extendedImage) return
     // Synchronize the form after its current options become unavailable.
@@ -542,6 +556,7 @@ function StudioWorkspace(props: {
     setQuotes([])
     clearDocuments()
     changeReference(undefined)
+    setVideoImages(emptyVideoImages)
     setReferenceBlocked(false)
     run.reset(item)
     form.setValue('prompt', drafts.current.get(incoming) ?? '')
@@ -618,7 +633,8 @@ function StudioWorkspace(props: {
       mode === 'video' &&
       (!selected.video ||
         !selected.video.prices[input.videoResolution ?? '480p'] ||
-        (input.videoDuration ?? 1) > selected.video.max_duration)
+        (hasVideoRefs && input.videoResolution === '1080p') ||
+        (input.videoDuration ?? 1) > maxVideoDuration)
     ) {
       setOptionsOpen(true)
       form.setError('videoDuration', {
@@ -688,13 +704,14 @@ function StudioWorkspace(props: {
       running: true,
       entries: mode === 'video' ? [entry] : [...run.entries, entry],
     }
-    if (!run.send(record, input, parent, sentReference)) return
+    if (!run.send(record, input, parent, sentReference, videoImages)) return
     drafts.current.delete(parent ?? `${mode}:${selectedProductId}`)
     viewRevision.current++
     form.setValue('prompt', '')
     setQuotes([])
     clearDocuments()
     changeReference(undefined)
+    setVideoImages(emptyVideoImages)
     if (mobile) setOptionsOpen(false)
     // 标签页在服务器接收后被回收时，仍可用同一个 ID 恢复生成。
     writeCurrent(storageKey, record, record.id)
@@ -746,22 +763,23 @@ function StudioWorkspace(props: {
           className='w-20'
           type='number'
           min={1}
-          max={selected?.video?.max_duration ?? 15}
+          max={maxVideoDuration}
           {...form.register('videoDuration', { valueAsNumber: true })}
         />
         <NativeSelect
           aria-label={t('Video resolution')}
           {...form.register('videoResolution')}
         >
-          {Object.keys(selected?.video?.prices ?? { '480p': '' }).map(
-            (resolution) => (
+          {Object.keys(selected?.video?.prices ?? { '480p': '' })
+            .filter((r) => !hasVideoRefs || r !== '1080p')
+            .map((resolution) => (
               <NativeSelectOption key={resolution} value={resolution}>
                 {resolution}
               </NativeSelectOption>
-            )
-          )}
+            ))}
         </NativeSelect>
         <NativeSelect
+          disabled={Boolean(videoImages.firstFrame && !hasVideoRefs)}
           aria-label={t('Aspect ratio')}
           {...form.register('videoAspectRatio')}
         >
@@ -1095,6 +1113,16 @@ function StudioWorkspace(props: {
               </Button>
             </div>
           )}
+          {mode === 'video' && selectedVideo && (
+            <StudioVideoImages
+              key={`${draftEpoch}:${selectedProductId}:${model}`}
+              frameInput={frameInput}
+              refsInput={refsInput}
+              value={videoImages}
+              onChange={setVideoImages}
+              onBlocked={setReferenceBlocked}
+            />
+          )}
           {canAttachImage && (
             <StudioReference
               ref={selectReference}
@@ -1214,13 +1242,35 @@ function StudioWorkspace(props: {
                   <Plus aria-hidden='true' />
                 </DropdownMenuTrigger>
                 <DropdownMenuContent side='top' align='start' className='w-max'>
-                  <DropdownMenuItem
-                    disabled={!canAttachImage}
-                    onClick={() => fileInput.current?.click()}
-                  >
-                    <ImageIcon aria-hidden='true' />
-                    {t('Upload image')}
-                  </DropdownMenuItem>
+                  {mode === 'video' && selectedVideo ? (
+                    <>
+                      <DropdownMenuItem
+                        disabled={classicVideo && hasVideoRefs}
+                        onClick={() => frameInput.current?.click()}
+                      >
+                        <ImageIcon />
+                        {t('First frame')}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        disabled={
+                          videoImages.references.length >= 7 ||
+                          (classicVideo && Boolean(videoImages.firstFrame))
+                        }
+                        onClick={() => refsInput.current?.click()}
+                      >
+                        <ImageIcon />
+                        {t('Reference images')}
+                      </DropdownMenuItem>
+                    </>
+                  ) : (
+                    <DropdownMenuItem
+                      disabled={!canAttachImage}
+                      onClick={() => fileInput.current?.click()}
+                    >
+                      <ImageIcon aria-hidden='true' />
+                      {t('Upload image')}
+                    </DropdownMenuItem>
+                  )}
                   <DropdownMenuItem
                     disabled={readingDocuments}
                     onClick={() => documentInput.current?.click()}
@@ -1256,6 +1306,7 @@ function StudioWorkspace(props: {
                   {...form.register('model', {
                     onChange: () => {
                       changeReference(undefined)
+                      setVideoImages(emptyVideoImages)
                       setReferenceBlocked(false)
                     },
                   })}

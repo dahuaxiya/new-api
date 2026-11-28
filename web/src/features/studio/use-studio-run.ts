@@ -22,7 +22,11 @@ import { api } from '@/lib/api'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import type { StudioForm } from './api'
-import { isStudioMedia, readStudioMedia } from './studio-image'
+import {
+  isStudioMedia,
+  readStudioMedia,
+  type VideoImages,
+} from './studio-image'
 import {
   type Conversation,
   ownsLegacyPointer,
@@ -34,6 +38,7 @@ type Intent = Pick<StudioForm, 'maxTokens' | 'size' | 'quality'> & {
   record: Conversation
   parent?: string
   video?: { duration: number; resolution: string; aspect_ratio: string }
+  videoImages?: VideoImages
   outputFormat?: StudioForm['outputFormat']
   outputCompression?: number
 }
@@ -276,7 +281,8 @@ export function useStudioRun(
     record: Conversation,
     input: StudioForm,
     parent?: string,
-    reference?: File | string
+    reference?: File | string,
+    videoImages?: VideoImages
   ) {
     // 校验与登记同步执行，快速双击即使发生在 React 重绘前也不会创建第二个付费请求。
     if (selected.current !== parent || (parent && jobs.current.has(parent))) {
@@ -284,6 +290,11 @@ export function useStudioRun(
     }
     selected.current = record.id
     const intent = {
+      ...(record.mode === 'video' &&
+      videoImages &&
+      (videoImages.firstFrame || videoImages.references.length)
+        ? { videoImages }
+        : {}),
       // Image history and original files are already on the server. Send only the new turn.
       record:
         record.mode !== 'text'
@@ -326,7 +337,8 @@ export function useStudioRun(
       // A file remains in memory for same-page retries. After navigation, only resume a claimed job.
       writeSession(
         `${key}:intent:${record.id}`,
-        reference instanceof File ||
+        intent.videoImages ||
+          reference instanceof File ||
           isStudioMedia(reference) ||
           (record.mode === 'text' && reference)
           ? null

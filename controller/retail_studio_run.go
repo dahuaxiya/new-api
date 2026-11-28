@@ -43,6 +43,7 @@ type studioIntent struct {
 	OutputFormat      string                    `json:"outputFormat,omitempty"`
 	OutputCompression *int                      `json:"outputCompression,omitempty"`
 	Video             *retailprice.VideoRequest `json:"video,omitempty"`
+	VideoImages       *studioVideoImages        `json:"videoImages,omitempty"`
 	uploadedReference bool
 	chatImages        map[int]string
 }
@@ -91,11 +92,17 @@ func studioRunRequest(in *studioIntent) (string, []byte, error) {
 	last.Complete = false
 	path := "/api/retail/studio/"
 	body := gin.H{"model": last.Model}
+	if in.VideoImages != nil && row.Mode != "video" {
+		return "", nil, errStudioMedia
+	}
 	switch row.Mode {
 	case "video":
-		// 视频为独立的无状态生成，不允许旧会话或附件改变本轮已确认的规格。
+		// 视频只使用本轮显式提交的首帧和参考图；历史引用和其他模式的附件不能改变本轮规格。
 		if len(row.Entries) != 1 || in.Parent != "" || in.uploadedReference || last.Reference != "" || in.Video == nil || in.Video.Validate() != nil || in.Video.Duration > relaycommon.MaxTaskDurationSeconds || len(last.Prompt) > 32000 || (last.Model != "grok-imagine-video" && last.Model != "grok-imagine-video-1.5") || (last.Model == "grok-imagine-video" && in.Video.Resolution == "1080p") {
 			return "", nil, errors.New("invalid video options")
+		}
+		if err := in.VideoImages.validate(last.Model, in.Video); err != nil {
+			return "", nil, err
 		}
 		body["prompt"] = last.Prompt
 		path += "videos/generations"
@@ -397,7 +404,7 @@ func StartStudioRun(relay http.Handler) gin.HandlerFunc {
 		worker := &studioWorker{cancel: cancel, video: in.Record.Mode == "video"}
 		studioRuns.Store(key, worker)
 		if in.Record.Mode == "video" {
-			go worker.executeVideo(ctx, owner, dir, key, lock, &in.Record, in.Video)
+			go worker.executeVideo(ctx, owner, dir, key, lock, &in.Record, in.Video, in.VideoImages)
 			c.JSON(202, gin.H{"success": true})
 			return
 		}

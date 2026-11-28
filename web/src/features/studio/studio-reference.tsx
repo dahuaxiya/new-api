@@ -29,23 +29,8 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 
 import { ImageNotes } from './studio-annotations'
-import { useStudioImage } from './studio-image'
+import { referenceType, useStudioImage } from './studio-image'
 import type { ImagePin } from './studio-quote'
-
-const sourceBytes = 50 * 1024 * 1024
-
-/** Read the raster signature so Android and clipboard MIME labels cannot override the file format. */
-async function referenceType(file: File) {
-  if (!file.size || file.size > sourceBytes) return undefined
-  const header = new Uint8Array(await file.slice(0, 12).arrayBuffer())
-  const signature = String.fromCharCode(...header)
-  if (signature.startsWith('\x89PNG\r\n\x1a\n')) return 'image/png'
-  if (signature.startsWith('\xff\xd8\xff')) return 'image/jpeg'
-  if (signature.startsWith('RIFF') && signature.slice(8) === 'WEBP') {
-    return 'image/webp'
-  }
-  return undefined
-}
 
 /** Read one local reference for the current image request. Changing model or leaving the form cancels an unfinished read. */
 export function StudioReference({

@@ -390,6 +390,48 @@ it('generates a video with selected duration and restores the chat model when sw
 })
 
 /** 模型切换后，旧型号不支持的分辨率必须自动回到可提交规格。 */
+it('sends the pinned frame separately from ordered references and removes unsupported 1080p', async () => {
+  mount(true, { video: true })
+  await screen.findByLabelText('Model')
+  fireEvent.click(screen.getByRole('tab', { name: 'Video generation' }))
+  fireEvent.change(screen.getByLabelText('Model'), {
+    target: { value: 'grok-imagine-video-1.5' },
+  })
+  const file = new File(
+    [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1])],
+    'frame.png',
+    { type: 'image/png' }
+  )
+  fireEvent.change(screen.getByLabelText('First frame'), {
+    target: { files: [file] },
+  })
+  await screen.findByRole('button', { name: 'Remove first frame' })
+  fireEvent.change(screen.getByLabelText('Video resolution'), {
+    target: { value: '1080p' },
+  })
+  fireEvent.change(screen.getByLabelText('Reference images'), {
+    target: { files: [file] },
+  })
+  await screen.findByRole('button', { name: 'Remove reference image 1' })
+  expect(screen.getByLabelText('Video resolution')).toHaveValue('480p')
+  fireEvent.change(screen.getByLabelText('Prompt'), {
+    target: { value: 'Animate the square' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Generate video' }))
+  await waitFor(() =>
+    expect(
+      vi
+        .mocked(api.post)
+        .mock.calls.find(([url]) => url.includes('/runs/'))?.[1]
+    ).toMatchObject({
+      videoImages: {
+        firstFrame: expect.stringMatching(/^data:image\/png;base64,/),
+        references: [expect.stringMatching(/^data:image\/png;base64,/)],
+      },
+    })
+  )
+})
+
 it('resets 1080p when switching from Grok 1.5 to the original video model', async () => {
   mount(true, { video: true })
   await screen.findByLabelText('Model')
@@ -605,9 +647,20 @@ it('filters models by mode, lets the user edit the next prompt during generation
     )
   ).toHaveAttribute('src', `data:image/png;base64,${png}`)
   expect(screen.getByLabelText('Prompt')).toHaveValue('Next garden')
-  expect(screen.getByRole('button', { name: 'Download' })).toHaveAttribute(
-    'download'
+  const click = vi
+    .spyOn(HTMLAnchorElement.prototype, 'click')
+    .mockImplementation(() => {})
+  fireEvent.click(screen.getByRole('button', { name: 'Download' }))
+  await waitFor(() => expect(click).toHaveBeenCalledTimes(1))
+  expect(click.mock.contexts[0]).toHaveAttribute(
+    'href',
+    `data:image/png;base64,${png}`
   )
+  expect(click.mock.contexts[0]).toHaveAttribute(
+    'download',
+    expect.stringMatching(/\.png$/)
+  )
+  click.mockRestore()
   await waitFor(() =>
     expect(screen.getByRole('button', { name: 'Generate image' })).toBeEnabled()
   )

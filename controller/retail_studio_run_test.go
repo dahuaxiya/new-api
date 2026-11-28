@@ -65,6 +65,36 @@ func TestStudioVideoValidation(t *testing.T) {
 	}
 }
 
+// TestStudioVideoImageInputs 验证两类图片向上游映射不同，并在收费前拒绝越界组合和非本地栅格内容。
+func TestStudioVideoImageInputs(t *testing.T) {
+	const pixel = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jx1sAAAAASUVORK5CYII="
+	spec := &retailprice.VideoRequest{Duration: 1, Resolution: "480p", AspectRatio: "16:9"}
+	images := &studioVideoImages{FirstFrame: pixel, References: []string{pixel}}
+	require.NoError(t, images.validate("grok-imagine-video-1.5", spec))
+	payload := images.payload("grok-imagine-video-1.5", "prompt", spec)
+	require.Equal(t, gin.H{"url": pixel}, payload["image"])
+	require.Equal(t, []gin.H{{"url": pixel}}, payload["reference_images"])
+	require.Error(t, images.validate("grok-imagine-video", spec))
+	images.FirstFrame = ""
+	spec.Duration = 11
+	require.Error(t, images.validate("grok-imagine-video", spec))
+	spec.Duration = 1
+	spec.Resolution = "1080p"
+	require.Error(t, images.validate("grok-imagine-video-1.5", spec))
+	images.FirstFrame = pixel
+	images.References = nil
+	require.NoError(t, images.validate("grok-imagine-video-1.5", spec))
+	require.NotContains(t, images.payload("model", "p", spec), "aspect_ratio")
+	spec.Resolution = "480p"
+	images.References = make([]string, 8)
+	require.Error(t, images.validate("grok-imagine-video-1.5", spec))
+	images.References = nil
+	for _, invalid := range []string{"https://example.com/p.png", "data:image/jpeg;base64," + strings.TrimPrefix(pixel, "data:image/png;base64,"), "data:image/png;base64," + strings.Repeat("A", 7<<20)} {
+		images.FirstFrame = invalid
+		require.Error(t, images.validate("grok-imagine-video-1.5", spec))
+	}
+}
+
 // TestStudioVideoRecovery 覆盖待核账记录保护和文件已完成、公开快照尚未提交时的恢复。
 func TestStudioVideoRecovery(t *testing.T) {
 	dir, id := t.TempDir(), uuid.NewString()

@@ -1,5 +1,9 @@
 {
   "translation": {
+    "First frame": "Première image",
+    "Reference images": "Images de référence",
+    "Remove first frame": "Supprimer la première image",
+    "Choose up to 7 reference images. PNG, JPEG or WebP, 5 MiB total including the first frame.": "Jusqu’à 7 images de référence PNG, JPEG ou WebP. 5 Mio au total, première image comprise.",
     "This changes the route for these call groups: {{groups}}.": "Cette action modifie la route des groupes d’appel suivants : {{groups}}.",
     "How are prices calculated?": "Comment les prix sont-ils calculés ?",
     "Prices are billed in yuan and already include the sale multiplier. For USD list prices, multiply the dollar amount directly, without currency conversion. For CNY list prices, multiply the yuan amount directly.": "Les prix sont facturés en yuans et incluent le coefficient de vente. Pour un tarif en dollars, le coefficient s’applique au montant sans conversion de devise. Pour un tarif en yuans, il s’applique directement au montant en yuans.",

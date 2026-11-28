@@ -127,3 +127,21 @@ export function useStudioImage(
     ? { ...loaded, failed: false, retry }
     : { url: undefined, format: undefined, failed, retry }
 }
+
+const sourceBytes = 50 * 1024 * 1024
+
+/** Read the raster signature so Android and clipboard MIME labels cannot override the file format. */
+export async function referenceType(file: File) {
+  if (!file.size || file.size > sourceBytes) return undefined
+  const header = new Uint8Array(await file.slice(0, 12).arrayBuffer())
+  const signature = String.fromCharCode(...header)
+  if (signature.startsWith('\x89PNG\r\n\x1a\n')) return 'image/png'
+  if (signature.startsWith('\xff\xd8\xff')) return 'image/jpeg'
+  if (signature.startsWith('RIFF') && signature.slice(8) === 'WEBP') {
+    return 'image/webp'
+  }
+  return undefined
+}
+
+export type VideoImages = { firstFrame?: string; references: string[] }
+export const emptyVideoImages: VideoImages = { references: [] }

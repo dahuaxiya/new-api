@@ -3,13 +3,16 @@ package controller
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
+	"image"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,6 +29,70 @@ const videoReview = "The video could not be delivered. Funds remain reserved whi
 
 var studioVideoTaskID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 var studioVideoClient = &http.Client{Timeout: 90 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+
+// studioVideoImages 仅接受浏览器上传的栅格图片。附件参与请求指纹，但不写入账单、历史或恢复凭据。
+type studioVideoImages struct {
+	FirstFrame string   `json:"firstFrame,omitempty"`
+	References []string `json:"references,omitempty"`
+}
+
+// validate 在预留钱包前校验图片内容、总大小及供应商实际支持的组合。
+func (imgs *studioVideoImages) validate(model string, spec *retailprice.VideoRequest) error {
+	if imgs == nil {
+		return nil
+	}
+	count := len(imgs.References)
+	if count > 7 || (count == 0 && imgs.FirstFrame == "") {
+		return errStudioMedia
+	}
+	if count > 0 && (spec.Resolution == "1080p" || (model == "grok-imagine-video" && (imgs.FirstFrame != "" || spec.Duration > 10))) {
+		return errStudioMedia
+	}
+	sources := append([]string(nil), imgs.References...)
+	if imgs.FirstFrame != "" {
+		sources = append(sources, imgs.FirstFrame)
+	}
+	remaining := 5 << 20
+	for _, src := range sources {
+		prefix, encoded, ok := strings.Cut(src, ",")
+		if !ok || (prefix != "data:image/png;base64" && prefix != "data:image/jpeg;base64" && prefix != "data:image/webp;base64") || len(encoded) > base64.StdEncoding.EncodedLen(remaining) {
+			return errStudioMedia
+		}
+		raw, err := base64.StdEncoding.Strict().DecodeString(encoded)
+		if err != nil || len(raw) == 0 || len(raw) > remaining || "data:"+http.DetectContentType(raw)+";base64" != prefix {
+			return errStudioMedia
+		}
+		// 仅解码文件头确认像素尺寸；不要在并发付费请求的校验阶段展开原图。
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+		if err != nil || cfg.Width < 1 || cfg.Height < 1 || int64(cfg.Width)*int64(cfg.Height) > 64_000_000 {
+			return errStudioMedia
+		}
+		remaining -= len(raw)
+	}
+	return nil
+}
+
+// payload 把首帧和有序参考图映射到不同的 xAI 字段。仅首帧时，供应商按图片比例生成。
+func (imgs *studioVideoImages) payload(model, prompt string, video *retailprice.VideoRequest) gin.H {
+	body := gin.H{"model": model, "prompt": prompt, "duration": video.Duration, "resolution": video.Resolution, "aspect_ratio": video.AspectRatio}
+	if imgs == nil {
+		return body
+	}
+	if imgs.FirstFrame != "" {
+		body["image"] = gin.H{"url": imgs.FirstFrame}
+		if len(imgs.References) == 0 {
+			delete(body, "aspect_ratio")
+		}
+	}
+	if len(imgs.References) > 0 {
+		refs := make([]gin.H, 0, len(imgs.References))
+		for _, ref := range imgs.References {
+			refs = append(refs, gin.H{"url": ref})
+		}
+		body["reference_images"] = refs
+	}
+	return body
+}
 
 // studioVideoState 不进入历史 API。任务号、冻结报价和费用凭据必须先落盘，恢复时只能查询已受理任务。
 type studioVideoState struct {
@@ -110,7 +177,7 @@ func resumeStudioVideo(owner int, key string, row *studioHistoryRecord) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	worker := &studioWorker{cancel: cancel, video: true}
 	studioRuns.Store(key, worker)
-	go worker.executeVideo(ctx, owner, filepath.Dir(key), key, lock, row, nil)
+	go worker.executeVideo(ctx, owner, filepath.Dir(key), key, lock, row, nil, nil)
 	return true
 }
 
@@ -162,7 +229,7 @@ func studioVideoJSON(ctx context.Context, channelID int, method, path string, pa
 }
 
 // executeVideo 将一次生成与一笔预留绑定。提交状态写盘后永不自动重发，网络结果不明确时保留预留供核对。
-func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key string, lock *sync.Mutex, row *studioHistoryRecord, video *retailprice.VideoRequest) {
+func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key string, lock *sync.Mutex, row *studioHistoryRecord, video *retailprice.VideoRequest, imgs *studioVideoImages) {
 	var state studioVideoState
 	var runErr error
 	last := &row.Entries[len(row.Entries)-1]
@@ -246,7 +313,7 @@ func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key str
 		var accepted struct {
 			RequestID string `json:"request_id"`
 		}
-		status, err := studioVideoJSON(ctx, state.ChannelID, http.MethodPost, "/xai/v1/videos/generations", gin.H{"model": state.Quote.VideoModel, "prompt": last.Prompt, "duration": video.Duration, "resolution": video.Resolution, "aspect_ratio": video.AspectRatio}, &accepted)
+		status, err := studioVideoJSON(ctx, state.ChannelID, http.MethodPost, "/xai/v1/videos/generations", imgs.payload(state.Quote.VideoModel, last.Prompt, video), &accepted)
 		if err != nil || !studioVideoTaskID.MatchString(accepted.RequestID) {
 			// 仅明确拒绝的请求退预留，超时、5xx、无任务号的成功响应都可能已被上游受理。
 			if status == 400 || status == 401 || status == 403 || status == 404 || status == 422 {
