@@ -23,7 +23,7 @@ import {
   MessageSquare,
   Video,
 } from 'lucide-react'
-import { useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -36,7 +36,7 @@ import { CopyButton } from '@/components/copy-button'
 import { Button } from '@/components/ui/button'
 
 import { SelectionQuote } from './studio-annotations'
-import { useStudioImage } from './studio-image'
+import { isStudioMedia, readStudioMedia, useStudioImage } from './studio-image'
 import type { StudioEntry } from './use-studio-run'
 
 /** Reuse conversation scroll behavior so streaming never pulls a reader away from older messages. */
@@ -172,6 +172,35 @@ export function StudioResults(props: {
   )
 }
 
+/** 在图片接近会话视口时启动读取，保留占位避免滚动位置跳动。
+ * @param source 引用图片变化时重新观察对应占位元素。
+ * @return 占位元素引用和是否已接近视口。
+ */
+function useMediaVisibility(source?: File | string) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    const element = ref.current
+    if (!element) return
+    if (typeof IntersectionObserver === 'undefined') {
+      setVisible(true)
+      return
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true)
+          observer.disconnect()
+        }
+      },
+      { rootMargin: '600px' }
+    )
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [source])
+  return { ref, visible }
+}
+
 /** 同一条用户消息显示提示词和参考图，兼容本地预览与已保存的私有图片。 */
 function StudioUserMessage(props: {
   onQuoteImage?: (source: File | string) => void
@@ -179,18 +208,30 @@ function StudioUserMessage(props: {
   reference?: File | string
 }) {
   const { t } = useTranslation()
-  const { url } = useStudioImage(props.reference)
+  const { ref, visible } = useMediaVisibility(props.reference)
+  const { url, failed, retry } = useStudioImage(props.reference, visible, true)
   const source = props.reference
   const quote = props.onQuoteImage
   return (
     <div className='bg-primary/8 ms-auto w-fit max-w-[92%] space-y-2 rounded-2xl rounded-ee-md px-3.5 py-2.5 text-[0.9375rem] leading-relaxed md:max-w-[80%] md:px-4'>
-      {url && (
-        <img
-          src={url}
-          alt={t('Reference image')}
-          className='max-h-56 max-w-full rounded-lg object-contain'
-          decoding='async'
-        />
+      {source && (
+        <div
+          ref={ref}
+          className={url ? '' : 'bg-muted/45 h-32 w-40 rounded-lg'}
+        >
+          {url ? (
+            <img
+              src={url}
+              alt={t('Reference image')}
+              className='max-h-56 max-w-full rounded-lg object-contain'
+              decoding='async'
+            />
+          ) : failed ? (
+            <Button variant='ghost' size='sm' onClick={retry}>
+              {t('Retry')}
+            </Button>
+          ) : null}
+        </div>
       )}
       {source && quote && (
         <Button size='sm' variant='ghost' onClick={() => quote(source)}>
@@ -211,17 +252,57 @@ function StudioResultImage(props: {
 }) {
   const { t } = useTranslation()
   const source = props.item.image
-  const { url, format } = useStudioImage(source)
-  if (!url) return null
+  const { ref, visible } = useMediaVisibility(source)
+  const { url, format, failed, retry } = useStudioImage(source, visible, true)
+  const [downloading, setDownloading] = useState(false)
+  const [downloadFailed, setDownloadFailed] = useState(false)
+
+  /** 下载保留原始图片，缩略图仅用于会话展示。 */
+  async function downloadOriginal() {
+    if (!source || !url) return
+    setDownloading(true)
+    setDownloadFailed(false)
+    let objectUrl: string | undefined
+    try {
+      const blob = isStudioMedia(source)
+        ? await readStudioMedia(source, new AbortController().signal)
+        : undefined
+      objectUrl = blob ? URL.createObjectURL(blob) : undefined
+      const link = document.createElement('a')
+      link.href = objectUrl || url
+      link.download = `luobocode-${props.item.id}.${blob?.type.split('/')[1] || format || 'png'}`
+      link.click()
+    } catch {
+      setDownloadFailed(true)
+    } finally {
+      if (objectUrl) {
+        const urlToRevoke = objectUrl
+        setTimeout(() => URL.revokeObjectURL(urlToRevoke), 1000)
+      }
+      setDownloading(false)
+    }
+  }
+
   return (
-    <div className='space-y-3'>
-      <img
-        src={url}
-        alt={props.item.prompt}
-        className='bg-muted/45 max-h-[58dvh] max-w-full rounded-xl object-contain'
-        loading='lazy'
-        decoding='async'
-      />
+    <div ref={ref} className='space-y-3'>
+      {url ? (
+        <img
+          src={url}
+          alt={props.item.prompt}
+          className='bg-muted/45 max-h-[58dvh] max-w-full rounded-xl object-contain'
+          decoding='async'
+        />
+      ) : (
+        <div className='bg-muted/45 grid h-64 w-full place-items-center rounded-xl'>
+          {failed ? (
+            <Button variant='ghost' onClick={retry}>
+              {t('Retry')}
+            </Button>
+          ) : visible ? (
+            <span role='status'>{t('Loading...')}</span>
+          ) : null}
+        </div>
+      )}
       {props.onQuote && source && (
         <Button
           variant='outline'
@@ -231,16 +312,18 @@ function StudioResultImage(props: {
           {t('Quote image')}
         </Button>
       )}
-      <Button
-        variant='outline'
-        size='sm'
-        render={
-          <a href={url} download={`luobocode-${props.item.id}.${format}`} />
-        }
-      >
-        <Download aria-hidden='true' />
-        {t('Download')}
-      </Button>
+      {url && (
+        <Button
+          variant='outline'
+          size='sm'
+          onClick={downloadOriginal}
+          disabled={downloading}
+        >
+          <Download aria-hidden='true' />
+          {t('Download')}
+        </Button>
+      )}
+      {downloadFailed && <p role='alert'>{t('Request failed')}</p>}
     </div>
   )
 }

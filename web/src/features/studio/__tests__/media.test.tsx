@@ -20,6 +20,7 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import * as authSession from '@/lib/auth-session'
 
 import { useStudioImage } from '../studio-image'
 
@@ -30,6 +31,7 @@ afterEach(() => {
 
 /** 私有媒体下载失败后允许重试，成功后清除错误并释放对象 URL。 */
 it('exposes failed video retrieval and retries without submitting another generation', async () => {
+  vi.spyOn(authSession, 'getFreshAuthHeaders').mockResolvedValue({})
   const get = vi
     .spyOn(api, 'get')
     .mockRejectedValueOnce(new Error('offline'))
@@ -48,4 +50,29 @@ it('exposes failed video retrieval and retries without submitting another genera
   expect(get).toHaveBeenCalledTimes(2)
   hook.unmount()
   expect(revoke).toHaveBeenCalledWith('blob:retried-video')
+})
+
+/** 离屏图片不发请求，进入视口后请求缩略图。 */
+it('loads private previews only after they become visible', async () => {
+  vi.spyOn(authSession, 'getFreshAuthHeaders').mockResolvedValue({})
+  const get = vi.spyOn(api, 'get').mockResolvedValue({
+    data: new Blob(['image'], { type: 'image/png' }),
+  })
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:preview')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  const path =
+    '/api/retail/studio/media/11111111-1111-4111-8111-111111111111/result'
+  const hook = renderHook(
+    ({ visible }) => useStudioImage(path, visible, true),
+    {
+      initialProps: { visible: false },
+    }
+  )
+  expect(get).not.toHaveBeenCalled()
+  hook.rerender({ visible: true })
+  await waitFor(() => expect(hook.result.current.url).toBe('blob:preview'))
+  expect(get).toHaveBeenCalledWith(
+    path,
+    expect.objectContaining({ params: { preview: '1' } })
+  )
 })

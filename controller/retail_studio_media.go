@@ -3,6 +3,9 @@ package controller
 import (
 	"bufio"
 	"errors"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"mime"
 	"net/http"
@@ -16,12 +19,17 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/shirou/gopsutil/disk"
+	"golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
 )
 
 const studioMediaPrefix = "/api/retail/studio/media/"
 
 var errStudioMedia = errors.New("invalid studio image")
 var errStudioDisk = errors.New("insufficient studio storage")
+
+// Limit simultaneous full-image decodes to protect the small production host.
+var studioPreviewSlots = make(chan struct{}, 2)
 
 // readStudioIntent bounds multipart metadata separately and spools the single image to the account volume.
 func readStudioIntent(c *gin.Context, dir string, in *studioIntent) (*os.File, error) {
@@ -188,9 +196,67 @@ func ReadStudioMedia(c *gin.Context) {
 		historyError(c, 404)
 		return
 	}
+	// Previews are derived only after the owner and history checks above succeed.
+	if c.Query("preview") == "1" && role != "video" && serveStudioPreview(c, f, mimeType) {
+		return
+	}
 	ext := strings.TrimPrefix(strings.TrimPrefix(mimeType, "image/"), "video/")
 	c.Header("Content-Type", mimeType)
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": role + "." + ext}))
 	http.ServeContent(c.Writer, c.Request, role+"."+ext, time.Time{}, f)
+}
+
+// serveStudioPreview 缩小受保护的图片，过大或无法解码时交给调用方返回原图。
+// 并发数和像素数都有上限，避免历史图片集中加载时耗尽服务器内存。
+// @param c 已完成图片所属用户和历史有效性检查的请求。
+// @param f 已打开且保持原始内容不变的图片文件。
+// @param mimeType 原始图片的类型。
+// @return 成功发送缩略图时返回 true，其余情况由调用方读取原图。
+func serveStudioPreview(c *gin.Context, f *os.File, mimeType string) bool {
+	select {
+	case studioPreviewSlots <- struct{}{}:
+		defer func() { <-studioPreviewSlots }()
+	case <-c.Request.Context().Done():
+		return false
+	}
+	config, _, err := image.DecodeConfig(f)
+	if err != nil || config.Width <= 0 || config.Height <= 0 || int64(config.Width)*int64(config.Height) > 16000000 {
+		_, _ = f.Seek(0, io.SeekStart)
+		return false
+	}
+	const limit = 768
+	if config.Width <= limit && config.Height <= limit {
+		_, _ = f.Seek(0, io.SeekStart)
+		return false
+	}
+	if _, err = f.Seek(0, io.SeekStart); err != nil {
+		return false
+	}
+	original, _, err := image.Decode(f)
+	if err != nil {
+		_, _ = f.Seek(0, io.SeekStart)
+		return false
+	}
+	width, height := config.Width, config.Height
+	if width >= height {
+		height = max(1, height*limit/width)
+		width = limit
+	} else {
+		width = max(1, width*limit/height)
+		height = limit
+	}
+	preview := image.NewRGBA(image.Rect(0, 0, width, height))
+	draw.ApproxBiLinear.Scale(preview, preview.Bounds(), original, original.Bounds(), draw.Over, nil)
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("X-Content-Type-Options", "nosniff")
+	if mimeType == "image/jpeg" {
+		c.Header("Content-Type", "image/jpeg")
+		_ = jpeg.Encode(c.Writer, preview, &jpeg.Options{Quality: 82})
+	} else {
+		// PNG preserves transparent pixels in uploaded PNG and WebP references.
+		c.Header("Content-Type", "image/png")
+		_ = png.Encode(c.Writer, preview)
+	}
+	return true
 }

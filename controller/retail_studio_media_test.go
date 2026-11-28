@@ -2,6 +2,9 @@ package controller
 
 import (
 	"bytes"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -75,4 +78,26 @@ func TestStudioMediaExpiry(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestStudioPreviewPreservesTransparency 验证缩略图受尺寸限制且不丢失透明通道。
+func TestStudioPreviewPreservesTransparency(t *testing.T) {
+	original := image.NewNRGBA(image.Rect(0, 0, 1024, 512))
+	original.SetNRGBA(0, 0, color.NRGBA{R: 255, A: 128})
+	file, err := os.CreateTemp(t.TempDir(), "preview-*.png")
+	require.NoError(t, err)
+	defer file.Close()
+	require.NoError(t, png.Encode(file, original))
+	_, err = file.Seek(0, io.SeekStart)
+	require.NoError(t, err)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	require.True(t, serveStudioPreview(ctx, file, "image/png"))
+	require.Equal(t, "private, no-store", recorder.Header().Get("Cache-Control"))
+	preview, err := png.Decode(recorder.Body)
+	require.NoError(t, err)
+	require.Equal(t, image.Rect(0, 0, 768, 384), preview.Bounds())
+	_, _, _, alpha := preview.At(500, 300).RGBA()
+	require.Zero(t, alpha)
 }
