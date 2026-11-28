@@ -29,6 +29,9 @@ import { afterAll, afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
+import { api } from '@/lib/api'
+import * as authSession from '@/lib/auth-session'
+import { useAuthStore } from '@/stores/auth-store'
 import {
   DEFAULT_CURRENCY_CONFIG,
   useSystemConfigStore,
@@ -84,9 +87,15 @@ function DetailPreview(props: {
   isAdmin: boolean
   type?: number
   column?: string
+  requestId?: string
 }) {
   const table = useReactTable({
-    data: [makeLog(props.other, props.type)],
+    data: [
+      {
+        ...makeLog(props.other, props.type),
+        request_id: props.requestId ?? 'req-1',
+      },
+    ],
     columns: useCommonLogsColumns(props.isAdmin, false),
     getCoreRowModel: getCoreRowModel(),
   })
@@ -137,6 +146,42 @@ function renderPreview(other: LogOtherData, isAdmin = true, type?: number) {
   )
   return screen.getByRole('button', { name: /./ })
 }
+
+/** 旧消费日志只需本地请求号；用户主动打开后才读取视频，切换账号即撤掉入口。 */
+test('opens the saved video for its owner from a historical charge', async () => {
+  const id = '5db38275-48cd-4926-bf0a-04381fd25b48'
+  const auth = useAuthStore.getState().auth
+  auth.setUser({ id: 1, username: 'owner', role: 100 })
+  vi.spyOn(authSession, 'getFreshAuthHeaders').mockResolvedValue({})
+  const get = vi
+    .spyOn(api, 'get')
+    .mockResolvedValue({ data: new Blob(['mp4'], { type: 'video/mp4' }) })
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:log-video')
+  try {
+    render(
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={client}>
+          <DetailPreview other={{}} isAdmin requestId={`studio-video/${id}`} />
+        </QueryClientProvider>
+      </I18nextProvider>
+    )
+    const button = screen.getByRole('button', { name: 'Artifacts' })
+    expect(get).not.toHaveBeenCalled()
+    fireEvent.click(button)
+    const link = await screen.findByRole('button', { name: 'Download' })
+    expect(link).toHaveAttribute('href', 'blob:log-video')
+    expect(get).toHaveBeenCalledWith(
+      `/api/retail/studio/media/${id}/video`,
+      expect.objectContaining({ responseType: 'blob' })
+    )
+    act(() => auth.setUser({ id: 2, username: 'other', role: 100 }))
+    expect(screen.queryByRole('button', { name: 'Artifacts' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Download' })).toBeNull()
+  } finally {
+    act(() => auth.setUser(null))
+    vi.restoreAllMocks()
+  }
+})
 
 test('keeps log details open when the parent refreshes with unchanged data', async () => {
   const other = { model_price: 0.25 }

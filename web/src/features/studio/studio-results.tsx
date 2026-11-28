@@ -37,6 +37,7 @@ import { Button } from '@/components/ui/button'
 
 import { SelectionQuote } from './studio-annotations'
 import { isStudioMedia, readStudioMedia, useStudioImage } from './studio-image'
+import { StudioResultVideo } from './studio-result-video'
 import type { StudioEntry } from './use-studio-run'
 
 /** Reuse conversation scroll behavior so streaming never pulls a reader away from older messages. */
@@ -123,7 +124,13 @@ export function StudioResults(props: {
                 {item.image && (
                   <StudioResultImage item={item} onQuote={props.onQuoteImage} />
                 )}
-                {item.video && <StudioResultVideo item={item} />}
+                {item.video && (
+                  <StudioResultVideo
+                    id={String(item.id)}
+                    video={item.video}
+                    label={item.prompt}
+                  />
+                )}
                 {props.busy &&
                   index === props.entries.length - 1 &&
                   !item.content &&
@@ -219,18 +226,19 @@ function StudioUserMessage(props: {
           ref={ref}
           className={url ? '' : 'bg-muted/45 h-32 w-40 rounded-lg'}
         >
-          {url ? (
+          {url && (
             <img
               src={url}
               alt={t('Reference image')}
               className='max-h-56 max-w-full rounded-lg object-contain'
               decoding='async'
             />
-          ) : failed ? (
+          )}
+          {!url && failed && (
             <Button variant='ghost' size='sm' onClick={retry}>
               {t('Retry')}
             </Button>
-          ) : null}
+          )}
         </div>
       )}
       {source && quote && (
@@ -294,13 +302,12 @@ function StudioResultImage(props: {
         />
       ) : (
         <div className='bg-muted/45 grid h-64 w-full place-items-center rounded-xl'>
-          {failed ? (
+          {failed && (
             <Button variant='ghost' onClick={retry}>
               {t('Retry')}
             </Button>
-          ) : visible ? (
-            <span role='status'>{t('Loading...')}</span>
-          ) : null}
+          )}
+          {!failed && visible && <span role='status'>{t('Loading...')}</span>}
         </div>
       )}
       {props.onQuote && source && (
@@ -324,48 +331,6 @@ function StudioResultImage(props: {
         </Button>
       )}
       {downloadFailed && <p role='alert'>{t('Request failed')}</p>}
-    </div>
-  )
-}
-
-/** 使用账号鉴权读取视频，再用可撤销的本地 URL 播放和下载，链接中不包含访问凭据。
- * @param props 已由服务器验证并存储的私有视频记录。
- * @return 带播放控件和原始 MP4 下载的结果，读取期间显示加载状态。
- */
-function StudioResultVideo(props: { item: StudioEntry }) {
-  const { t } = useTranslation()
-  const { url, failed, retry } = useStudioImage(props.item.video)
-  if (failed) {
-    return (
-      <div className='space-y-3'>
-        <p role='alert'>
-          {t('Could not load the video. Retry to download the existing file.')}
-        </p>
-        <Button variant='outline' size='sm' onClick={retry}>
-          {t('Retry')}
-        </Button>
-      </div>
-    )
-  }
-  if (!url) return <p role='status'>{t('Loading...')}</p>
-  // 项目现有媒体组件只支持图片，原生 video 提供键盘操作、音量和全屏控件。
-  return (
-    <div className='space-y-3'>
-      <video
-        src={url}
-        controls
-        preload='metadata'
-        aria-label={props.item.prompt}
-        className='max-h-[58dvh] max-w-full rounded-xl'
-      />
-      <Button
-        variant='outline'
-        size='sm'
-        render={<a href={url} download={`luobocode-${props.item.id}.mp4`} />}
-      >
-        <Download aria-hidden='true' />
-        {t('Download')}
-      </Button>
     </div>
   )
 }
