@@ -194,7 +194,10 @@ it('downloads the streamed logs of the current filters as CSV', async () => {
   const success = vi.spyOn(toast, 'success')
   const user = userEvent.setup()
   const range = recentRange()
-  renderExport({ role: ROLE.USER, search: { ...range, model: 'gpt-4o', sessionId: 'thread-7' } })
+  renderExport({
+    role: ROLE.USER,
+    search: { ...range, model: 'gpt-4o', sessionId: 'thread-7' },
+  })
 
   await user.click(await screen.findByRole('button', { name: 'Export' }))
   await user.click(

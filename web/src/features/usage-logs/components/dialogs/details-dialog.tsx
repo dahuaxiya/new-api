@@ -702,7 +702,11 @@ export function DetailsDialog(props: DetailsDialogProps) {
         {/* Overview section - key identifiers */}
         <div className='min-w-0 space-y-1'>
           {props.log.session_id && (
-            <DetailRow label={t('Session ID')} value={props.log.session_id} mono />
+            <DetailRow
+              label={t('Session ID')}
+              value={props.log.session_id}
+              mono
+            />
           )}
           {props.log.request_id && (
             <DetailRow
