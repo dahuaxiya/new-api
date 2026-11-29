@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Download } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -31,8 +32,19 @@ export function StudioResultVideo(props: {
   id: string
   video: string
   label: string
+  onEdit?: (
+    source: string,
+    duration: number,
+    width: number,
+    height: number
+  ) => void
 }) {
   const { t } = useTranslation()
+  const [metadata, setMetadata] = useState<{
+    duration: number
+    width: number
+    height: number
+  }>()
   const { url, failed, retry } = useStudioImage(props.video)
   if (failed) {
     return (
@@ -53,10 +65,44 @@ export function StudioResultVideo(props: {
       <video
         src={url}
         controls
+        onLoadedMetadata={(event) => {
+          const video = event.currentTarget
+          setMetadata({
+            duration: video.duration,
+            width: video.videoWidth,
+            height: video.videoHeight,
+          })
+        }}
         preload='metadata'
         aria-label={props.label}
         className='max-h-[58dvh] max-w-full rounded-xl'
       />
+      {props.onEdit && metadata && (
+        <>
+          <Button
+            variant='outline'
+            size='sm'
+            disabled={
+              !Number.isFinite(metadata.duration) || metadata.duration > 8.7
+            }
+            onClick={() =>
+              props.onEdit?.(
+                props.video,
+                metadata.duration,
+                metadata.width,
+                metadata.height
+              )
+            }
+          >
+            {t('Edit video')}
+          </Button>
+          {metadata.duration > 8.7 && (
+            <p className='text-muted-foreground text-sm'>
+              {t('Video editing supports videos up to 8.7 seconds.')}
+            </p>
+          )}
+        </>
+      )}
       <Button
         variant='outline'
         size='sm'

@@ -701,14 +701,20 @@ func (q Quote) Charge(context int, counts [5]int) (decimal.Decimal, error) {
 
 // ChargeVideo 只接受上游确认的完成时长，超过预留规格时保留预扣并交人工核对。
 func (q Quote) ChargeVideo(seconds int) (decimal.Decimal, error) {
-	if q.Video == nil || q.Video.Validate() != nil || q.Model.Kind != "video" || seconds < 1 || seconds > q.Video.Duration {
+	return q.ChargeVideoDuration(decimal.NewFromInt(int64(seconds)))
+}
+
+// ChargeVideoDuration 按上游确认的秒数结算，支持视频编辑返回的小数时长。
+// 已冻结预留是硬上限，无效或超出预留的结果必须留待核账。
+func (q Quote) ChargeVideoDuration(seconds decimal.Decimal) (decimal.Decimal, error) {
+	if q.Video == nil || q.Video.Validate() != nil || q.Model.Kind != "video" || !seconds.IsPositive() || seconds.GreaterThan(decimal.NewFromInt(int64(q.Video.Duration))) {
 		return decimal.Zero, ErrUsage
 	}
 	unit, err := Amount(q.VideoUnitCNY)
 	if err != nil || !unit.IsPositive() {
 		return decimal.Zero, ErrUsage
 	}
-	return unit.Mul(decimal.NewFromInt(int64(seconds))).RoundCeil(8), nil
+	return unit.Mul(seconds).RoundCeil(8), nil
 }
 
 // ChargeImage prices image input separately from text using the published GPT Image ratio

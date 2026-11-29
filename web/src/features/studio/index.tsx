@@ -203,6 +203,8 @@ function StudioWorkspace(props: {
   const [optionsOpen, setOptionsOpen] = useState(false)
   const [reference, setReference] = useState<File | string>()
   const [videoImages, setVideoImages] = useState(emptyVideoImages)
+  const [videoSource, setVideoSource] = useState<string>()
+  const [videoSourceError, setVideoSourceError] = useState(false)
   const frameInput = useRef<HTMLInputElement>(null)
   const refsInput = useRef<HTMLInputElement>(null)
   const [quotes, setQuotes] = useState<TextQuote[]>([])
@@ -557,6 +559,8 @@ function StudioWorkspace(props: {
     clearDocuments()
     changeReference(undefined)
     setVideoImages(emptyVideoImages)
+    setVideoSource(undefined)
+    setVideoSourceError(false)
     setReferenceBlocked(false)
     run.reset(item)
     form.setValue('prompt', drafts.current.get(incoming) ?? '')
@@ -704,7 +708,18 @@ function StudioWorkspace(props: {
       running: true,
       entries: mode === 'video' ? [entry] : [...run.entries, entry],
     }
-    if (!run.send(record, input, parent, sentReference, videoImages)) return
+    if (
+      !run.send(
+        record,
+        input,
+        parent,
+        sentReference,
+        videoSource ? undefined : videoImages,
+        videoSource
+      )
+    ) {
+      return
+    }
     drafts.current.delete(parent ?? `${mode}:${selectedProductId}`)
     viewRevision.current++
     form.setValue('prompt', '')
@@ -712,6 +727,7 @@ function StudioWorkspace(props: {
     clearDocuments()
     changeReference(undefined)
     setVideoImages(emptyVideoImages)
+    setVideoSource(undefined)
     if (mobile) setOptionsOpen(false)
     // 标签页在服务器接收后被回收时，仍可用同一个 ID 恢复生成。
     writeCurrent(storageKey, record, record.id)
@@ -760,6 +776,7 @@ function StudioWorkspace(props: {
         <Label htmlFor='studio-video-duration'>{t('Duration (seconds)')}</Label>
         <Input
           id='studio-video-duration'
+          disabled={Boolean(videoSource)}
           className='w-20'
           type='number'
           min={1}
@@ -767,6 +784,7 @@ function StudioWorkspace(props: {
           {...form.register('videoDuration', { valueAsNumber: true })}
         />
         <NativeSelect
+          disabled={Boolean(videoSource)}
           aria-label={t('Video resolution')}
           {...form.register('videoResolution')}
         >
@@ -779,7 +797,9 @@ function StudioWorkspace(props: {
             ))}
         </NativeSelect>
         <NativeSelect
-          disabled={Boolean(videoImages.firstFrame && !hasVideoRefs)}
+          disabled={Boolean(
+            videoSource || (videoImages.firstFrame && !hasVideoRefs)
+          )}
           aria-label={t('Aspect ratio')}
           {...form.register('videoAspectRatio')}
         >
@@ -1031,6 +1051,24 @@ function StudioWorkspace(props: {
         sentReference={run.sentReference}
         busy={run.busy}
         mode={mode}
+        onEditVideo={(source, duration) => {
+          const match =
+            /^\/api\/retail\/studio\/media\/([a-f0-9-]+)\/video$/.exec(source)
+          if (
+            !match ||
+            !models.some((item) => item.id === 'grok-imagine-video')
+          ) {
+            setVideoSourceError(true)
+            return
+          }
+          // 编辑继承源视频规格，浏览器显示预留值，服务端重新读取文件并校验。
+          setVideoSourceError(false)
+          setVideoSource(match[1])
+          setVideoImages(emptyVideoImages)
+          form.setValue('model', 'grok-imagine-video')
+          form.setValue('videoDuration', Math.ceil(duration))
+          form.setValue('videoResolution', '720p')
+        }}
         onQuoteText={quoteText}
         onQuoteImage={
           canAttachImage
@@ -1113,7 +1151,25 @@ function StudioWorkspace(props: {
               </Button>
             </div>
           )}
-          {mode === 'video' && selectedVideo && (
+          {videoSourceError && (
+            <p role='alert' className='text-destructive text-sm'>
+              {t('The current group does not support editing this video.')}
+            </p>
+          )}
+          {videoSource && (
+            <div className='flex items-center gap-2 text-sm'>
+              <span>{t('Editing the selected video')}</span>
+              <Button
+                type='button'
+                variant='ghost'
+                size='sm'
+                onClick={() => setVideoSource(undefined)}
+              >
+                {t('Remove')}
+              </Button>
+            </div>
+          )}
+          {mode === 'video' && selectedVideo && !videoSource && (
             <StudioVideoImages
               key={`${draftEpoch}:${selectedProductId}:${model}`}
               frameInput={frameInput}
@@ -1245,7 +1301,9 @@ function StudioWorkspace(props: {
                   {mode === 'video' && selectedVideo ? (
                     <>
                       <DropdownMenuItem
-                        disabled={classicVideo && hasVideoRefs}
+                        disabled={
+                          Boolean(videoSource) || (classicVideo && hasVideoRefs)
+                        }
                         onClick={() => frameInput.current?.click()}
                       >
                         <ImageIcon />
@@ -1253,6 +1311,7 @@ function StudioWorkspace(props: {
                       </DropdownMenuItem>
                       <DropdownMenuItem
                         disabled={
+                          Boolean(videoSource) ||
                           videoImages.references.length >= 7 ||
                           (classicVideo && Boolean(videoImages.firstFrame))
                         }
@@ -1306,6 +1365,7 @@ function StudioWorkspace(props: {
                   {...form.register('model', {
                     onChange: () => {
                       changeReference(undefined)
+                      setVideoSource(undefined)
                       setVideoImages(emptyVideoImages)
                       setReferenceBlocked(false)
                     },

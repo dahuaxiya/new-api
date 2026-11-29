@@ -1,9 +1,11 @@
 package controller
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"image"
 	"io"
@@ -12,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,7 +22,9 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/retailprice"
+	mp4 "github.com/abema/go-mp4"
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 )
 
 const videoUnavailable = "The video is complete, but its file is unavailable. Open this record later to retry retrieval."
@@ -29,6 +34,65 @@ const videoReview = "The video could not be delivered. Funds remain reserved whi
 
 var studioVideoTaskID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 var studioVideoClient = &http.Client{Timeout: 90 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+
+// openStudioVideoSource 只从当前账号的未过期完成记录读取原视频。调用方持有账号锁，
+// 成功时负责关闭返回的文件，避免历史删除与打开文件之间发生竞争。
+func openStudioVideoSource(dir, id string) (*os.File, *retailprice.VideoRequest, error) {
+	key := filepath.Join(dir, id)
+	record, err := os.Open(key + ".record")
+	if err != nil {
+		return nil, nil, errStudioMedia
+	}
+	reader := bufio.NewReader(record)
+	head, err := readStudioHistoryHead(reader)
+	var row studioHistoryRecord
+	if err == nil {
+		err = common.DecodeJson(reader, &row)
+	}
+	record.Close()
+	if err != nil || head.ID != id || head.Mode != "video" || head.expired(time.Now()) ||
+		row.ID != id || row.Running || len(row.Entries) != 1 || !row.Entries[0].Complete ||
+		row.Entries[0].Video != studioMediaPrefix+id+"/video" {
+		return nil, nil, errStudioMedia
+	}
+	file, err := os.Open(key + ".video")
+	if err != nil {
+		return nil, nil, errStudioMedia
+	}
+	// 视频由制品下载流程校验并保存，仍需限定文件大小和实际时长，不能信任浏览器的元数据。
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 76<<20 {
+		file.Close()
+		return nil, nil, errStudioMedia
+	}
+	probe, err := mp4.Probe(file)
+	if err != nil || probe.Timescale == 0 || probe.Duration == 0 ||
+		probe.Duration > uint64(probe.Timescale)*87/10 {
+		file.Close()
+		return nil, nil, errStudioMedia
+	}
+	var width, height uint16
+	for _, track := range probe.Tracks {
+		if track.AVC != nil && !track.Encrypted {
+			width, height = track.AVC.Width, track.AVC.Height
+			break
+		}
+	}
+	if width == 0 || height == 0 {
+		file.Close()
+		return nil, nil, errStudioMedia
+	}
+	// 星行编辑任务的预扣和已核实样本均使用 720p 档位，即使源视频低于 480p。
+	resolution := "720p"
+	// 预留向上取整到完整秒，结算使用上游实际确认的时长。
+	duration := int((probe.Duration + uint64(probe.Timescale) - 1) / uint64(probe.Timescale))
+	spec := &retailprice.VideoRequest{Duration: duration, Resolution: resolution, AspectRatio: "16:9"}
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
+		file.Close()
+		return nil, nil, err
+	}
+	return file, spec, nil
+}
 
 // studioVideoImages 仅接受浏览器上传的栅格图片。附件参与请求指纹，但不写入账单、历史或恢复凭据。
 type studioVideoImages struct {
@@ -96,15 +160,17 @@ func (imgs *studioVideoImages) payload(model, prompt string, video *retailprice.
 
 // studioVideoState 不进入历史 API。任务号、冻结报价和费用凭据必须先落盘，恢复时只能查询已受理任务。
 type studioVideoState struct {
-	Phase      string            `json:"phase"`
-	TaskID     string            `json:"task_id,omitempty"`
-	ChannelID  int               `json:"channel_id"`
-	TokenID    int               `json:"token_id"`
-	Group      string            `json:"group"`
-	Quote      retailprice.Quote `json:"quote"`
-	RetryAfter int64             `json:"retry_after"`
-	Logged     bool              `json:"logged,omitempty"`
-	Duration   int               `json:"duration,omitempty"`
+	Phase         string            `json:"phase"`
+	TaskID        string            `json:"task_id,omitempty"`
+	ChannelID     int               `json:"channel_id"`
+	TokenID       int               `json:"token_id"`
+	Group         string            `json:"group"`
+	Quote         retailprice.Quote `json:"quote"`
+	RetryAfter    int64             `json:"retry_after"`
+	Logged        bool              `json:"logged,omitempty"`
+	Duration      int               `json:"duration,omitempty"`
+	DurationExact string            `json:"duration_exact,omitempty"`
+	Editing       bool              `json:"editing,omitempty"`
 }
 
 // studioVideoAccountingPending 保护未完成核账的持久化凭据，读取失败时也保留记录供排查。
@@ -177,7 +243,7 @@ func resumeStudioVideo(owner int, key string, row *studioHistoryRecord) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	worker := &studioWorker{cancel: cancel, video: true}
 	studioRuns.Store(key, worker)
-	go worker.executeVideo(ctx, owner, filepath.Dir(key), key, lock, row, nil, nil)
+	go worker.executeVideo(ctx, owner, filepath.Dir(key), key, lock, row, nil, nil, nil)
 	return true
 }
 
@@ -228,8 +294,69 @@ func studioVideoJSON(ctx context.Context, channelID int, method, path string, pa
 	return response.StatusCode, nil
 }
 
+// submitStudioVideoEdit 将源文件流式编码到上游请求，避免同时在内存中保留原视频及其 base64 副本。
+// 调用方负责关闭文件并在调用前持久化提交状态，网络异常不能触发自动重发。
+func submitStudioVideoEdit(ctx context.Context, channelID int, modelName, prompt string, source *os.File, output any) (int, error) {
+	secret, err := studioVideoSupply(channelID)
+	if err != nil {
+		return 0, err
+	}
+	info, err := source.Stat()
+	if err != nil {
+		return 0, err
+	}
+	fields, err := common.Marshal(gin.H{"model": modelName, "prompt": prompt})
+	if err != nil {
+		return 0, err
+	}
+	prefix := append(fields[:len(fields)-1], []byte(`,"video":{"url":"data:video/mp4;base64,`)...)
+	suffix := []byte(`"}}`)
+	reader, writer := io.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, err := writer.Write(prefix)
+		if err == nil {
+			encoder := base64.NewEncoder(base64.StdEncoding, writer)
+			_, err = io.Copy(encoder, source)
+			if closeErr := encoder.Close(); err == nil {
+				err = closeErr
+			}
+		}
+		if err == nil {
+			_, err = writer.Write(suffix)
+		}
+		_ = writer.CloseWithError(err)
+	}()
+	// 上游提前结束或请求取消时先解除写入阻塞，再等待编码协程退出，才能安全关闭源文件。
+	defer func() {
+		_ = reader.Close()
+		<-done
+	}()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://aixingxing.pro/xai/v1/videos/edits", reader)
+	if err != nil {
+		return 0, err
+	}
+	req.ContentLength = int64(len(prefix)) + int64(base64.StdEncoding.EncodedLen(int(info.Size()))) + int64(len(suffix))
+	req.Header.Set("Authorization", "Bearer "+secret)
+	req.Header.Set("Content-Type", "application/json")
+	response, err := studioVideoClient.Do(req)
+	if err != nil {
+		return 0, errors.New(videoUncertain)
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
+	if err != nil || len(raw) > 1<<20 || response.StatusCode != http.StatusOK || common.Unmarshal(raw, output) != nil {
+		return response.StatusCode, errors.New(videoUncertain)
+	}
+	return response.StatusCode, nil
+}
+
 // executeVideo 将一次生成与一笔预留绑定。提交状态写盘后永不自动重发，网络结果不明确时保留预留供核对。
-func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key string, lock *sync.Mutex, row *studioHistoryRecord, video *retailprice.VideoRequest, imgs *studioVideoImages) {
+func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key string, lock *sync.Mutex, row *studioHistoryRecord, video *retailprice.VideoRequest, imgs *studioVideoImages, source *os.File) {
+	if source != nil {
+		defer source.Close()
+	}
 	var state studioVideoState
 	var runErr error
 	last := &row.Entries[len(row.Entries)-1]
@@ -281,6 +408,11 @@ func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key str
 			return
 		}
 		state.Quote, state.ChannelID, state.Phase = *quote, quote.Channels[0], "prepared"
+		state.Editing = source != nil
+		if source != nil && state.Quote.VideoModel != "grok-imagine-video" {
+			runErr = common.NewMessage("Unable to load retail pricing")
+			return
+		}
 		if _, err = studioVideoSupply(state.ChannelID); err != nil {
 			runErr = common.NewMessage("Unable to load retail pricing")
 			return
@@ -313,7 +445,12 @@ func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key str
 		var accepted struct {
 			RequestID string `json:"request_id"`
 		}
-		status, err := studioVideoJSON(ctx, state.ChannelID, http.MethodPost, "/xai/v1/videos/generations", imgs.payload(state.Quote.VideoModel, last.Prompt, video), &accepted)
+		var status int
+		if source != nil {
+			status, err = submitStudioVideoEdit(ctx, state.ChannelID, state.Quote.VideoModel, last.Prompt, source, &accepted)
+		} else {
+			status, err = studioVideoJSON(ctx, state.ChannelID, http.MethodPost, "/xai/v1/videos/generations", imgs.payload(state.Quote.VideoModel, last.Prompt, video), &accepted)
+		}
 		if err != nil || !studioVideoTaskID.MatchString(accepted.RequestID) {
 			// 仅明确拒绝的请求退预留，超时、5xx、无任务号的成功响应都可能已被上游受理。
 			if status == 400 || status == 401 || status == 403 || status == 404 || status == 422 {
@@ -349,13 +486,17 @@ func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key str
 		var result struct {
 			Status string `json:"status"`
 			Video  struct {
-				Duration int    `json:"duration"`
-				URL      string `json:"url"`
+				Duration json.Number `json:"duration"`
+				URL      string      `json:"url"`
 			} `json:"video"`
 		}
 		// 已完成任务可能从上游过期。使用落盘的完成事实恢复结算与下载，不能重新生成或退款。
 		if state.Phase == "settled" || state.Phase == "completed" {
-			result.Status, result.Video.Duration = "done", state.Duration
+			result.Status = "done"
+			result.Video.Duration = json.Number(state.DurationExact)
+			if result.Video.Duration == "" {
+				result.Video.Duration = json.Number(strconv.Itoa(state.Duration))
+			}
 		} else {
 			_, err := studioVideoJSON(ctx, state.ChannelID, http.MethodGet, "/xai/v1/videos/"+state.TaskID, nil, &result)
 			if err != nil {
@@ -365,13 +506,22 @@ func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key str
 		}
 		switch result.Status {
 		case "done":
-			state.Duration = result.Video.Duration
+			duration, err := decimal.NewFromString(result.Video.Duration.String())
+			if err != nil {
+				runErr = errors.New(videoUncertain)
+				return
+			}
+			state.DurationExact = duration.String()
 			state.Phase = "completed"
 			if save() != nil {
 				runErr = errors.New(videoUncertain)
 				return
 			}
-			amount, err := state.Quote.ChargeVideo(result.Video.Duration)
+			// 星行编辑样本按向上取整的秒数结算；旧生成任务维持原有整数秒结算。
+			if state.Editing {
+				duration = duration.Ceil()
+			}
+			amount, err := state.Quote.ChargeVideoDuration(duration)
 			if err != nil {
 				runErr = errors.New(videoUncertain)
 				return
@@ -386,7 +536,7 @@ func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key str
 			// 恢复时查重，可重试日志库故障且不会因两次写入之间崩溃丢失消费日志。
 			if !state.Logged {
 				other := model.NewLogOther()
-				other.SetPublic("video_duration", state.Duration)
+				other.SetPublic("video_duration", json.Number(state.DurationExact))
 				other.SetPublic("video_resolution", state.Quote.Video.Resolution)
 				other.SetPublic("retail_charge_cny", amount.String())
 				other.SetAdmin("studio_run_id", row.ID)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -63,6 +64,55 @@ func TestStudioVideoValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestStudioVideoEditSubmission 验证流式请求中的视频与提示词完整，且上游提前拒绝时编码协程能够退出。
+func TestStudioVideoEditSubmission(t *testing.T) {
+	setupSecurityEnrollmentTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.GPTHostingBinding{}))
+	base := "https://aixingxing.pro"
+	require.NoError(t, model.DB.Create(&model.Channel{Id: 101, Name: "video", Type: 1, BaseURL: &base, Key: "test-only", Status: common.ChannelStatusEnabled}).Error)
+	previous := studioVideoClient
+	t.Cleanup(func() { studioVideoClient = previous })
+	source, err := os.CreateTemp(t.TempDir(), "source")
+	require.NoError(t, err)
+	defer source.Close()
+	content := bytes.Repeat([]byte("video-data"), 10000)
+	_, err = source.Write(content)
+	require.NoError(t, err)
+	_, err = source.Seek(0, io.SeekStart)
+	require.NoError(t, err)
+	studioVideoClient = &http.Client{Transport: retailPublicRatesTestTransport(func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, "/xai/v1/videos/edits", r.URL.Path)
+		var payload struct {
+			Prompt string `json:"prompt"`
+			Video  struct {
+				URL string `json:"url"`
+			} `json:"video"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+		require.Equal(t, "加上小猫", payload.Prompt)
+		require.Equal(t, "data:video/mp4;base64,"+base64.StdEncoding.EncodeToString(content), payload.Video.URL)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"request_id":"task_1"}`)), Header: make(http.Header)}, nil
+	})}
+	var accepted struct {
+		RequestID string `json:"request_id"`
+	}
+	_, err = submitStudioVideoEdit(context.Background(), 101, "grok-imagine-video", "加上小猫", source, &accepted)
+	require.NoError(t, err)
+	require.Equal(t, "task_1", accepted.RequestID)
+
+	_, err = source.Seek(0, io.SeekStart)
+	require.NoError(t, err)
+	studioVideoClient = &http.Client{Transport: retailPublicRatesTestTransport(func(r *http.Request) (*http.Response, error) {
+		// 不消费请求体，模拟上游在上传完成之前拒绝请求。
+		return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader("{}")), Header: make(http.Header)}, nil
+	})}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	status, err := submitStudioVideoEdit(ctx, 101, "grok-imagine-video", "修改", source, &accepted)
+	require.Equal(t, 400, status)
+	require.Error(t, err)
 }
 
 // TestStudioVideoImageInputs 验证两类图片向上游映射不同，并在收费前拒绝越界组合和非本地栅格内容。

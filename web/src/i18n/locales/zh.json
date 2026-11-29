@@ -1,6 +1,10 @@
 {
   "translation": {
     "Session ID": "会话 ID",
+    "Edit video": "修改视频",
+    "Video editing supports videos up to 8.7 seconds.": "目前支持修改不超过 8.7 秒的视频。",
+    "The current group does not support editing this video.": "当前分组不支持修改此视频，请切换到支持 grok-imagine-video 的分组。",
+    "Editing the selected video": "已选择原视频，输入提示词描述修改内容",
     "First frame": "首帧图",
     "Reference images": "参考图",
     "Remove first frame": "移除首帧图",

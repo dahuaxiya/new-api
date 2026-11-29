@@ -47,6 +47,12 @@ export function StudioResults(props: {
   busy: boolean
   onQuoteText: (text: string) => void
   onQuoteImage?: (source: File | string) => void
+  onEditVideo?: (
+    source: string,
+    duration: number,
+    width: number,
+    height: number
+  ) => void
   mode: 'text' | 'image' | 'video'
 }) {
   const { t } = useTranslation()
@@ -129,6 +135,7 @@ export function StudioResults(props: {
                     id={String(item.id)}
                     video={item.video}
                     label={item.prompt}
+                    onEdit={props.onEditVideo}
                   />
                 )}
                 {props.busy &&

@@ -39,6 +39,7 @@ type Intent = Pick<StudioForm, 'maxTokens' | 'size' | 'quality'> & {
   parent?: string
   video?: { duration: number; resolution: string; aspect_ratio: string }
   videoImages?: VideoImages
+  videoSource?: string
   outputFormat?: StudioForm['outputFormat']
   outputCompression?: number
 }
@@ -282,7 +283,8 @@ export function useStudioRun(
     input: StudioForm,
     parent?: string,
     reference?: File | string,
-    videoImages?: VideoImages
+    videoImages?: VideoImages,
+    videoSource?: string
   ) {
     // 校验与登记同步执行，快速双击即使发生在 React 重绘前也不会创建第二个付费请求。
     if (selected.current !== parent || (parent && jobs.current.has(parent))) {
@@ -290,6 +292,7 @@ export function useStudioRun(
     }
     selected.current = record.id
     const intent = {
+      ...(videoSource ? { videoSource } : {}),
       ...(record.mode === 'video' &&
       videoImages &&
       (videoImages.firstFrame || videoImages.references.length)

@@ -389,6 +389,50 @@ it('generates a video with selected duration and restores the chat model when sw
   )
 })
 
+/** 修改视频使用独立记录，提交源视频标识和提示词，保留原视频历史。 */
+it('edits a generated video without deleting the source', async () => {
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:video-result')
+  mount(true, { video: true })
+  await screen.findByLabelText('Model')
+  fireEvent.click(screen.getByRole('tab', { name: 'Video generation' }))
+  fireEvent.change(screen.getByLabelText('Model'), {
+    target: { value: 'grok-imagine-video' },
+  })
+  fireEvent.change(screen.getByLabelText('Prompt'), {
+    target: { value: 'Original video' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Generate video' }))
+  const video = await screen.findByLabelText('Original video')
+  Object.defineProperty(video, 'duration', { value: 8.5, configurable: true })
+  Object.defineProperty(video, 'videoWidth', { value: 640, configurable: true })
+  Object.defineProperty(video, 'videoHeight', {
+    value: 360,
+    configurable: true,
+  })
+  fireEvent.loadedMetadata(video)
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit video' }))
+  fireEvent.change(screen.getByLabelText('Prompt'), {
+    target: { value: 'Add a cat' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Generate video' }))
+  await waitFor(() => {
+    const requests = vi
+      .mocked(api.post)
+      .mock.calls.filter(([url]) => url.includes('/runs/'))
+    expect(requests).toHaveLength(2)
+    const source = requests[0][1] as { record: Conversation }
+    expect(requests[1][1]).toMatchObject({
+      videoSource: source.record.id,
+      video: { duration: 9, resolution: '720p' },
+      record: {
+        entries: [{ prompt: 'Add a cat', model: 'grok-imagine-video' }],
+      },
+    })
+    expect((requests[1][1] as { parent?: string }).parent).toBeUndefined()
+    expect(server.has(`1/${source.record.id}`)).toBe(true)
+  })
+})
+
 /** 模型切换后，旧型号不支持的分辨率必须自动回到可提交规格。 */
 it('sends the pinned frame separately from ordered references and removes unsupported 1080p', async () => {
   mount(true, { video: true })

@@ -44,6 +44,7 @@ type studioIntent struct {
 	OutputCompression *int                      `json:"outputCompression,omitempty"`
 	Video             *retailprice.VideoRequest `json:"video,omitempty"`
 	VideoImages       *studioVideoImages        `json:"videoImages,omitempty"`
+	VideoSource       string                    `json:"videoSource,omitempty"`
 	uploadedReference bool
 	chatImages        map[int]string
 }
@@ -95,6 +96,9 @@ func studioRunRequest(in *studioIntent) (string, []byte, error) {
 	if in.VideoImages != nil && row.Mode != "video" {
 		return "", nil, errStudioMedia
 	}
+	if in.VideoSource != "" && row.Mode != "video" {
+		return "", nil, errStudioMedia
+	}
 	switch row.Mode {
 	case "video":
 		// 视频只使用本轮显式提交的首帧和参考图；历史引用和其他模式的附件不能改变本轮规格。
@@ -103,6 +107,9 @@ func studioRunRequest(in *studioIntent) (string, []byte, error) {
 		}
 		if err := in.VideoImages.validate(last.Model, in.Video); err != nil {
 			return "", nil, err
+		}
+		if in.VideoSource != "" && (!historyID(in.VideoSource) || in.VideoSource == row.ID || last.Model != "grok-imagine-video" || in.VideoImages != nil) {
+			return "", nil, errors.New("invalid video source")
 		}
 		body["prompt"] = last.Prompt
 		path += "videos/generations"
@@ -303,6 +310,16 @@ func StartStudioRun(relay http.Handler) gin.HandlerFunc {
 			historyError(c, 429)
 			return
 		}
+		var videoSource *os.File
+		if in.VideoSource != "" {
+			// 在账号锁内打开源文件，之后即使历史记录被删除，已打开的文件仍属于本次请求。
+			videoSource, in.Video, err = openStudioVideoSource(dir, in.VideoSource)
+			if err != nil {
+				<-studioSlots
+				c.AbortWithStatusJSON(400, gin.H{"success": false, "message": "The source video must be available and no longer than 8.7 seconds."})
+				return
+			}
+		}
 		// Historical file names are resolved only after duplicate detection: the parent may already
 		// have been removed by the first successful attempt.
 		if in.Record.Mode == "text" {
@@ -319,6 +336,9 @@ func StartStudioRun(relay http.Handler) gin.HandlerFunc {
 		// The claim precedes all paid work. Only pre-dispatch failures can safely release it.
 		claim, err := os.OpenFile(key+".run", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {
+			if videoSource != nil {
+				videoSource.Close()
+			}
 			<-studioSlots
 			historyError(c, 500)
 			return
@@ -384,6 +404,9 @@ func StartStudioRun(relay http.Handler) gin.HandlerFunc {
 		if err != nil {
 			_ = deleteStudioRecord(key)
 			os.Remove(key + ".run")
+			if videoSource != nil {
+				videoSource.Close()
+			}
 			<-studioSlots
 			if errors.Is(err, errImageParent) {
 				historyError(c, 409)
@@ -404,7 +427,7 @@ func StartStudioRun(relay http.Handler) gin.HandlerFunc {
 		worker := &studioWorker{cancel: cancel, video: in.Record.Mode == "video"}
 		studioRuns.Store(key, worker)
 		if in.Record.Mode == "video" {
-			go worker.executeVideo(ctx, owner, dir, key, lock, &in.Record, in.Video, in.VideoImages)
+			go worker.executeVideo(ctx, owner, dir, key, lock, &in.Record, in.Video, in.VideoImages, videoSource)
 			c.JSON(202, gin.H{"success": true})
 			return
 		}

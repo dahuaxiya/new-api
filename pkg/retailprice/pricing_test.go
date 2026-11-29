@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/retailprice"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
 
@@ -50,6 +51,11 @@ func TestVideoQuoteFreezesBoundedUsage(t *testing.T) {
 	amount, err := frozen.ChargeVideo(3)
 	require.NoError(t, err)
 	require.Equal(t, "0.36", amount.String())
+	amount, err = frozen.ChargeVideoDuration(decimal.RequireFromString("2.709"))
+	require.NoError(t, err)
+	require.Equal(t, "0.32508", amount.String())
+	_, err = frozen.ChargeVideoDuration(decimal.RequireFromString("5.001"))
+	require.ErrorIs(t, err, retailprice.ErrUsage)
 	for _, duration := range []int{-1, 0, 6, 1000000} {
 		_, err = frozen.ChargeVideo(duration)
 		require.ErrorIs(t, err, retailprice.ErrUsage)

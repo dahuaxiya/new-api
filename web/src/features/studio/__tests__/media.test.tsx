@@ -16,13 +16,22 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 import * as authSession from '@/lib/auth-session'
 
 import { useStudioImage } from '../studio-image'
+import { StudioResultVideo } from '../studio-result-video'
 
 afterEach(() => {
   cleanup()
@@ -76,3 +85,43 @@ it('loads private previews only after they become visible', async () => {
     expect.objectContaining({ params: { preview: '1' } })
   )
 })
+
+/** 已生成视频在读取时长后可选为编辑素材，超长时应提示并禁用操作。 */
+it.each([
+  { duration: 8.5, enabled: true },
+  { duration: 10, enabled: false },
+])(
+  'offers editing according to the source duration $duration',
+  async ({ duration, enabled }) => {
+    vi.spyOn(authSession, 'getFreshAuthHeaders').mockResolvedValue({})
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: new Blob(['video'], { type: 'video/mp4' }),
+    })
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:video')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const onEdit = vi.fn()
+    const path =
+      '/api/retail/studio/media/11111111-1111-4111-8111-111111111111/video'
+    render(
+      <StudioResultVideo id='1' video={path} label='source' onEdit={onEdit} />
+    )
+    const video = await screen.findByLabelText('source')
+    Object.defineProperties(video, {
+      duration: { configurable: true, value: duration },
+      videoWidth: { configurable: true, value: 640 },
+      videoHeight: { configurable: true, value: 360 },
+    })
+    fireEvent.loadedMetadata(video)
+    const button = screen.getByRole('button', { name: 'Edit video' })
+    expect(button).toHaveProperty('disabled', !enabled)
+    if (enabled) {
+      fireEvent.click(button)
+      expect(onEdit).toHaveBeenCalledWith(path, duration, 640, 360)
+    } else {
+      expect(
+        screen.getByText('Video editing supports videos up to 8.7 seconds.')
+      ).toBeTruthy()
+      expect(onEdit).not.toHaveBeenCalled()
+    }
+  }
+)
