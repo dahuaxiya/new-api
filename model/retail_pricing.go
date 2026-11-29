@@ -149,6 +149,7 @@ func PublishRetailPriceBook(expected int64, book retailprice.Book, ratesOnly []r
 					next.PriceMode = prior.PriceMode
 				}
 			}
+			book.XingTariffs = current.XingTariffs           // Only server-verified supplier snapshots may set model tariffs.
 			book.SiteGroupRates = current.SiteGroupRates     // 价表导入沿用已登记的采购价归属。
 			book.CredentialGroups = current.CredentialGroups // Only the credential editor may establish ownership.
 			book.ModelSync = current.ModelSync               // Observation history is server-owned, never supplied by a price editor.

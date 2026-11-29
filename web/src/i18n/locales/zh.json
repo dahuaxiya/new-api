@@ -1,5 +1,10 @@
 {
   "translation": {
+    "Follow upstream model prices": "跟随上游模型单价",
+    "Use Xingxing peak and off-peak prices with the group margin. Each request keeps its quoted price.": "按星行峰谷价和本组毛利报价，每笔请求锁定当次价格。",
+    "New requests will use the local price book.": "新请求将使用本站价表。",
+    "New requests will use the upstream time-based price.": "新请求将使用上游分时价。",
+    "Pricing unavailable": "暂无有效报价",
     "Extension duration must be between 2 and 10 seconds.": "续写时长须为 2 到 10 秒。",
     "Images must total at most 5 MiB and keyframes must occupy distinct positions within the video.": "图片总大小不能超过 5 MiB，关键帧须位于视频内部且时间点不能重叠。",
     "Extension duration (seconds)": "续写时长（秒）",

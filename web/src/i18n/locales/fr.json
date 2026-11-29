@@ -1,5 +1,10 @@
 {
   "translation": {
+    "Follow upstream model prices": "Suivre les tarifs des modèles en amont",
+    "Use Xingxing peak and off-peak prices with the group margin. Each request keeps its quoted price.": "Les tarifs horaires de Xingxing et la marge du groupe fixent le prix de chaque requête.",
+    "New requests will use the local price book.": "Les nouvelles requêtes utiliseront le tarif local.",
+    "New requests will use the upstream time-based price.": "Les nouvelles requêtes utiliseront le tarif horaire du fournisseur.",
+    "Pricing unavailable": "Tarif indisponible",
     "Extension duration must be between 2 and 10 seconds.": "La durée de prolongation doit être comprise entre 2 et 10 secondes.",
     "Images must total at most 5 MiB and keyframes must occupy distinct positions within the video.": "Les images doivent totaliser au maximum 5 MiB et les images clés doivent occuper des positions distinctes dans la vidéo.",
     "Extension duration (seconds)": "Durée de prolongation (secondes)",

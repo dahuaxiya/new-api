@@ -1,5 +1,10 @@
 {
   "translation": {
+    "Follow upstream model prices": "Follow upstream model prices",
+    "Use Xingxing peak and off-peak prices with the group margin. Each request keeps its quoted price.": "Use Xingxing peak and off-peak prices with the group margin. Each request keeps its quoted price.",
+    "New requests will use the local price book.": "New requests will use the local price book.",
+    "New requests will use the upstream time-based price.": "New requests will use the upstream time-based price.",
+    "Pricing unavailable": "Pricing unavailable",
     "Extension duration must be between 2 and 10 seconds.": "Extension duration must be between 2 and 10 seconds.",
     "Images must total at most 5 MiB and keyframes must occupy distinct positions within the video.": "Images must total at most 5 MiB and keyframes must occupy distinct positions within the video.",
     "Extension duration (seconds)": "Extension duration (seconds)",

@@ -799,3 +799,40 @@ it('aligns each supply route with its own rate and eligible model-follow control
     )
   )
 })
+
+/** Opening the switch must not publish a price until the operator confirms the exact model. */
+it('confirms the model and sends only a versioned enrollment', async () => {
+  const row = {
+    product: 'official-6f7ac1823da81d2e',
+    product_name: 'deepseek',
+    model: 'deepseek-v4.1-flash',
+    enabled: false,
+    checked: 0,
+  }
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { ...state, model_tariff_choices: [row] } },
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true, data: { version: 3 } } })
+  mount()
+  fireEvent.click(
+    await screen.findByRole('switch', {
+      name: 'deepseek · deepseek-v4.1-flash',
+    })
+  )
+  expect(put).not.toHaveBeenCalled()
+  fireEvent.click(
+    within(await screen.findByRole('alertdialog')).getByRole('button', {
+      name: 'Confirm save',
+    })
+  )
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith('/api/retail/admin/pricing/model-tariff', {
+      product: row.product,
+      model: row.model,
+      enabled: true,
+      expected_version: 2,
+    })
+  )
+})

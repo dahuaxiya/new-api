@@ -192,7 +192,33 @@ export async function saveRetailSiteFeed(
   )
 }
 
+export type ModelTariffChoice = {
+  product: string
+  product_name: string
+  model: string
+  enabled: boolean
+  checked: number
+}
+
+/** Submit the chosen model only. The server reads all prices directly from the supplier. */
+export async function setModelTariff(
+  row: ModelTariffChoice,
+  version: number
+): Promise<void> {
+  requireServerSuccess(
+    (
+      await api.put('/api/retail/admin/pricing/model-tariff', {
+        product: row.product,
+        model: row.model,
+        enabled: !row.enabled,
+        expected_version: version,
+      })
+    ).data
+  )
+}
+
 export type RetailBindingState = {
+  model_tariff_choices?: ModelTariffChoice[]
   inventory_keys?: Array<{
     id: number
     owner_site_id: number
@@ -356,7 +382,9 @@ export async function getRetailPricing(
 export async function previewRetailPricing(
   book: RetailPriceBook
 ): Promise<RetailPricePreview[]> {
-  const response = await api.post('/api/retail/admin/pricing/preview', { book })
+  const response = await api.post('/api/retail/admin/pricing/preview', {
+    book,
+  })
   return requireServerSuccess(response.data).data
 }
 

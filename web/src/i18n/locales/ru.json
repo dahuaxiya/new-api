@@ -1,5 +1,10 @@
 {
   "translation": {
+    "Follow upstream model prices": "Следовать ценам моделей поставщика",
+    "Use Xingxing peak and off-peak prices with the group margin. Each request keeps its quoted price.": "Цена фиксируется для каждого запроса по тарифу Xingxing и марже группы.",
+    "New requests will use the local price book.": "Новые запросы будут использовать местный тариф.",
+    "New requests will use the upstream time-based price.": "Новые запросы будут использовать тариф поставщика по времени суток.",
+    "Pricing unavailable": "Цена недоступна",
     "Extension duration must be between 2 and 10 seconds.": "Длительность продолжения должна быть от 2 до 10 секунд.",
     "Images must total at most 5 MiB and keyframes must occupy distinct positions within the video.": "Общий размер изображений не должен превышать 5 МиБ, а ключевые кадры должны занимать разные позиции внутри видео.",
     "Extension duration (seconds)": "Длительность продолжения (секунды)",

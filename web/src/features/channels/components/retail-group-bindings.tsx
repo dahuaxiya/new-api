@@ -47,6 +47,8 @@ import { getServerErrorMessage } from '@/lib/server-error-message'
 import {
   getRetailGroupBindings,
   getRetailPublicRates,
+  setModelTariff,
+  type ModelTariffChoice,
   saveRetailGroupBindings,
   supportsRetailModelSync,
   syncRetailGroupBindings,
@@ -86,18 +88,29 @@ export function RetailGroupBindings(props: {
     )
   }
   return (
-    <BindingEditor
-      key={`${props.identity}:${query.data.version}:${reload}`}
-      state={query.data}
-      identity={props.identity}
-      onSaved={() => {
-        void query.refetch()
-        props.onSaved()
-      }}
-      onReload={async () => {
-        if ((await query.refetch()).isSuccess) setReload((n) => n + 1)
-      }}
-    />
+    <>
+      {Boolean(query.data.model_tariff_choices?.length) && (
+        <ModelTariffs
+          state={query.data}
+          onSaved={async () => {
+            await query.refetch()
+            props.onSaved()
+          }}
+        />
+      )}
+      <BindingEditor
+        key={`${props.identity}:${query.data.version}:${reload}`}
+        state={query.data}
+        identity={props.identity}
+        onSaved={() => {
+          void query.refetch()
+          props.onSaved()
+        }}
+        onReload={async () => {
+          if ((await query.refetch()).isSuccess) setReload((n) => n + 1)
+        }}
+      />
+    </>
   )
 }
 
@@ -1142,6 +1155,87 @@ function BindingEditor(props: {
         disabled={!valid}
         isLoading={mutation.isPending}
         handleConfirm={() => mutation.mutate('save')}
+      />
+    </section>
+  )
+}
+
+/** Display only supported model/group pairs. A failed save leaves the committed switch unchanged. */
+function ModelTariffs({
+  state,
+  onSaved,
+}: {
+  state: RetailBindingState
+  onSaved: () => Promise<void>
+}) {
+  const { t } = useTranslation()
+  const [selected, setSelected] = useState<ModelTariffChoice | null>(null)
+  const change = useMutation({
+    mutationFn: (row: ModelTariffChoice) => setModelTariff(row, state.version),
+    onSuccess: async () => {
+      setSelected(null)
+      await onSaved()
+    },
+    onError: (error) => handleServerError(error),
+  })
+  return (
+    <section
+      className='space-y-3 rounded-lg border p-4'
+      aria-label={t('Follow upstream model prices')}
+    >
+      <div>
+        <h3 className='font-medium'>{t('Follow upstream model prices')}</h3>
+        <p className='text-muted-foreground text-sm'>
+          {t(
+            'Use Xingxing peak and off-peak prices with the group margin. Each request keeps its quoted price.'
+          )}
+        </p>
+      </div>
+      {state.model_tariff_choices?.map((row) => (
+        <div
+          key={JSON.stringify([row.product, row.model])}
+          className='flex items-center justify-between gap-3 border-t pt-2'
+        >
+          <div className='min-w-0'>
+            <span className='text-muted-foreground text-xs'>
+              {row.product_name || row.product}
+            </span>
+            <p className='text-sm break-all'>{row.model}</p>
+            {row.enabled &&
+              (row.checked === 0 || state.server_time - row.checked >= 900) && (
+                <span className='text-destructive text-xs'>
+                  {t('Pricing unavailable')}
+                </span>
+              )}
+          </div>
+          <Switch
+            checked={row.enabled}
+            disabled={change.isPending}
+            aria-label={`${row.product_name || row.product} · ${row.model}`}
+            onCheckedChange={() => setSelected(row)}
+          />
+        </div>
+      ))}
+      <ConfirmDialog
+        open={selected !== null}
+        onOpenChange={(open) => {
+          if (!open && !change.isPending) setSelected(null)
+        }}
+        title={t('Follow upstream model prices')}
+        desc={
+          <>
+            {selected?.product_name || selected?.product} · {selected?.model}
+            <br />
+            {selected?.enabled
+              ? t('New requests will use the local price book.')
+              : t('New requests will use the upstream time-based price.')}
+          </>
+        }
+        confirmText={t('Confirm save')}
+        isLoading={change.isPending}
+        handleConfirm={() => {
+          if (selected) change.mutate(selected)
+        }}
       />
     </section>
   )

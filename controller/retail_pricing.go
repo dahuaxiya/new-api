@@ -134,6 +134,7 @@ func PreviewRetailPricing(c *gin.Context) {
 	input.Book.SiteFeeds, input.Book.RateSiteByChannel = current.SiteFeeds, current.RateSiteByChannel
 	input.Book.GroupBindings, input.Book.PublicRateSync = current.GroupBindings, current.PublicRateSync
 	// Match publication: catalog edits cannot replace independently saved following economics.
+	input.Book.XingTariffs = current.XingTariffs
 	input.Book.ModelSync = current.ModelSync
 	input.Book.SalePolicyManaged = current.SalePolicyManaged
 	if current.SalePolicyManaged || (len(current.GroupBindings) > 0 && current.ReceiptRatio != "") {

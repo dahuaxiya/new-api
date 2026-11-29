@@ -3,7 +3,9 @@ package retailprice_test
 import (
 	"os"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/retailprice"
@@ -455,4 +457,63 @@ func TestGroupTextDeposit(t *testing.T) {
 	actual, err := quote.Charge(100, [5]int{100, 20, 0, 0, 0})
 	require.NoError(t, err)
 	require.Equal(t, "0.00042", actual.String())
+}
+
+// TestXingTariffQuote exercises a real cap-checked quote on either side of the Shanghai peak boundary.
+func TestXingTariffQuote(t *testing.T) {
+	const expr = `weekday("Asia/Shanghai") >= 1 && weekday("Asia/Shanghai") <= 5 && ((hour("Asia/Shanghai") >= 9 && hour("Asia/Shanghai") < 12) || (hour("Asia/Shanghai") >= 14 && hour("Asia/Shanghai") < 18)) && !((month("Asia/Shanghai") == 11 && day("Asia/Shanghai") >= 25 && day("Asia/Shanghai") <= 25)) ? tier("peak", p * 2 + cr * 0.04 + c * 8) : tier("off_peak", p * 1 + cr * 0.02 + c * 4)`
+	const name = "deepseek-v4.1-flash"
+	const group = "满血ds官key"
+	b, k := fixture(t)
+	base := time.Date(2026, 11, 30, 0, 59, 59, 0, time.UTC).Unix()
+	rule, err := retailprice.ParseXingTariff(expr)
+	require.NoError(t, err)
+	rule.Group, rule.Model, rule.Channel, rule.Checked = group, name, 101, base
+	for _, bad := range []string{expr + " + 1", strings.Replace(expr, "cr * 0.04", "cr * -1", 1), strings.Replace(expr, "<= 25", "<= 99", 1)} {
+		_, e := retailprice.ParseXingTariff(bad)
+		require.Error(t, e)
+	}
+	b.Models[0].ID = name
+	b.Products[0].Public = true
+	b.Products[0].BindingGroup = "ds"
+	b.Products[0].RateSourceChannelID = 101
+	b.Products[0].Routes[0].Models = map[string]string{name: name}
+	b.GroupBindings = []retailprice.GroupBinding{{LocalGroup: "ds", ChannelID: 101, UpstreamGroup: group}}
+	b.PublicRateSync = retailprice.PublicRateSync{Enabled: true, Snapshot: &retailprice.PublicRateSnapshot{Source: "https://aixingxing.pro/api/public/rates", UpdatedAt: base, FetchedAt: base, Groups: []retailprice.PublicRate{{Group: group, Multiplier: "0.55"}}}}
+	b.RateSiteByChannel = map[int]int{101: 1}
+	b.SiteFeeds = map[int]retailprice.SiteRateFeed{1: {URL: b.PublicRateSync.Snapshot.Source, Snapshot: b.PublicRateSync.Snapshot}}
+	b.XingTariffs = map[string]map[string]retailprice.XingTariff{"standard": {name: rule}}
+	k.Caps[name] = k.Caps["gpt-4o"]
+	quote := func(now int64) (*retailprice.Quote, error) {
+		return b.MakeQuote(2, "default", k, name, 10, []int{101}, now, 10)
+	}
+	// 相同模型和组名不足以证明渠道属于星行。撤销站点映射后不能跨站继续报价。
+	delete(b.RateSiteByChannel, 101)
+	_, e := quote(base)
+	require.ErrorIs(t, e, retailprice.ErrExpired)
+	b.RateSiteByChannel[101] = 1
+	early, e := quote(base)
+	require.NoError(t, e)
+	late, e := quote(base + 1)
+	require.NoError(t, e)
+	require.Equal(t, "0.6875", early.Sale[0].Prices.Input)
+	require.Equal(t, "1.375", late.Sale[0].Prices.Input)
+	require.Equal(t, "0.0275", late.Sale[0].Prices.CacheRead)
+	require.Equal(t, "5.5", late.Sale[0].Prices.Output)
+	// A completed off-peak request settles at its accepted price even after the new peak quote exists.
+	fee, e := early.Charge(100, [5]int{100, 5, 0, 0, 0})
+	require.NoError(t, e)
+	require.Equal(t, "0.0000825", fee.String())
+	k.Caps[name] = retailprice.Prices{Input: "1", Output: "10", CacheRead: "1", CacheWrite: "2", CacheWrite1h: "2"}
+	_, e = quote(base + 1)
+	require.ErrorIs(t, e, retailprice.ErrCap)
+	_, e = quote(base + retailprice.XingTariffTTL)
+	require.ErrorIs(t, e, retailprice.ErrExpired)
+	for _, day := range []int{25, 28} {
+		now := time.Date(2026, 11, day, 2, 0, 0, 0, time.UTC).Unix()
+		rule.Checked = now
+		m, e := rule.Effective(b.Models[0], now)
+		require.NoError(t, e)
+		require.Equal(t, "1", m.Tiers[0].Prices.Input)
+	}
 }

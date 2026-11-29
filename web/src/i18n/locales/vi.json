@@ -1,5 +1,10 @@
 {
   "translation": {
+    "Follow upstream model prices": "Theo giá mô hình của nhà cung cấp",
+    "Use Xingxing peak and off-peak prices with the group margin. Each request keeps its quoted price.": "Dùng giá theo khung giờ của Xingxing và biên lợi nhuận nhóm. Giá được chốt cho từng yêu cầu.",
+    "New requests will use the local price book.": "Yêu cầu mới sẽ dùng bảng giá nội bộ.",
+    "New requests will use the upstream time-based price.": "Yêu cầu mới sẽ dùng giá theo giờ của nhà cung cấp.",
+    "Pricing unavailable": "Chưa có giá",
     "Extension duration must be between 2 and 10 seconds.": "Thời lượng nối thêm phải từ 2 đến 10 giây.",
     "Images must total at most 5 MiB and keyframes must occupy distinct positions within the video.": "Tổng dung lượng ảnh tối đa 5 MiB và các khung hình chính phải ở những vị trí khác nhau trong video.",
     "Extension duration (seconds)": "Thời lượng nối thêm (giây)",

@@ -67,8 +67,25 @@ func GetRetailGroupBindings(c *gin.Context) {
 		}
 	}
 	slices.Sort(groups)
+	type choice struct {
+		Product     string `json:"product"`
+		ProductName string `json:"product_name"`
+		Model       string `json:"model"`
+		Enabled     bool   `json:"enabled"`
+		Checked     int64  `json:"checked"`
+	}
+	choices := []choice{}
+	for _, p := range book.Products {
+		for _, m := range book.Models {
+			rule, on := book.XingTariffs[p.ID][m.ID]
+			_, _, _, ok := book.XingTarget(p, m.ID)
+			if on || (ok && len(m.Tiers) == 1 && (m.Kind == "" || m.Kind == "text")) {
+				choices = append(choices, choice{Product: p.ID, ProductName: p.Name, Model: m.ID, Enabled: on, Checked: rule.Checked})
+			}
+		}
+	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{
-		"inventory_keys":       keys,
+		"model_tariff_choices": choices, "inventory_keys": keys,
 		"rate_source_channels": sources, "rate_site_by_channel": book.RateSiteByChannel, "rate_channels": rateChannels, "site_feeds": book.SiteFeeds,
 		"credential_groups": book.RegisteredGroups(), "version": version, "bindings": book.GroupBindings, "model_sync": book.ModelSync, "sync": book.PublicRateSync,
 		"group_margins": margins, "local_groups": groups, "channels": channels, "routing_channels": routingChannels, "server_time": time.Now().Unix(),

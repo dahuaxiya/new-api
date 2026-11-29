@@ -153,7 +153,9 @@ func (b Book) RegisteredGroups() map[int]string {
 
 // Book stores an immutable pricing version. Wallet conversion is explicit and never a display FX rate.
 type Book struct {
-	UnavailableRateChannels map[int]bool `json:"-"` // 请求时按当前供货授权计算，禁止从客户端价表导入。
+	// 分组与模型双重隔离；客户端发布普通价表不能覆盖跟价授权。
+	XingTariffs             map[string]map[string]XingTariff `json:"xing_model_tariffs,omitempty"`
+	UnavailableRateChannels map[int]bool                     `json:"-"` // 请求时按当前供货授权计算，禁止从客户端价表导入。
 	// 手工采购价按上游站点和分组登记。线路引用同一费率表项，更新金额即对所有引用生效。
 	SiteFeeds         map[int]SiteRateFeed      `json:"site_rate_feeds,omitempty"`
 	RateSiteByChannel map[int]int               `json:"rate_site_by_channel,omitempty"`
@@ -499,6 +501,18 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 	if video != nil && (official.Video == nil || video.Duration > official.Video.MaxDuration || official.Video.Prices[video.Resolution] == "") {
 		return nil, ErrUsage
 	}
+	follow, following := b.XingTariffs[product.ID][modelName]
+	if following {
+		ch, group, id, ok := b.XingTarget(*product, modelName)
+		if !ok || ch != follow.Channel || group != follow.Group || id != follow.Model {
+			return nil, ErrExpired
+		}
+		effective, err := follow.Effective(*official, now)
+		if err != nil {
+			return nil, err
+		}
+		official = &effective
+	}
 	if official.ValidUntil <= now {
 		return nil, ErrExpired
 	}
@@ -542,6 +556,10 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 		bindingGroup = product.BindingGroup
 	}
 	for _, route := range product.Routes {
+		// 其他渠道可能有不同采购价，不能用当前星行快照为备用线路承诺售价。
+		if following && route.ChannelID != follow.Channel {
+			continue
+		}
 		if route.Models[modelName] == "" || b.UnavailableRateChannels[route.ChannelID] || !slices.Contains(eligible, route.ChannelID) {
 			continue
 		}

@@ -189,6 +189,7 @@ func mutateRetailPriceBookIn(db *gorm.DB, ctx context.Context, expected int64, a
 		if common.UnmarshalJsonStr(state.Payload, &book) != nil {
 			return retailprice.ErrConfig
 		}
+		oldTariffs := cloneXingTariffs(book.XingTariffs)
 		oldSync := book.PublicRateSync
 		oldFeeds := maps.Clone(book.SiteFeeds)
 		oldSites := maps.Clone(book.RateSiteByChannel)
@@ -225,7 +226,7 @@ func mutateRetailPriceBookIn(db *gorm.DB, ctx context.Context, expected int64, a
 			return nil
 		}
 		// 仅取回时间或发布时刻变化时续期，避免让正在编辑的表单每分钟失效。
-		samePrices := renewal && sameSyncTariff(oldSync, book.PublicRateSync) && maps.Equal(oldSites, book.RateSiteByChannel) && maps.EqualFunc(oldFeeds, book.SiteFeeds, func(a, b retailprice.SiteRateFeed) bool {
+		samePrices := renewal && sameXingTariffs(oldTariffs, book.XingTariffs) && sameSyncTariff(oldSync, book.PublicRateSync) && maps.Equal(oldSites, book.RateSiteByChannel) && maps.EqualFunc(oldFeeds, book.SiteFeeds, func(a, b retailprice.SiteRateFeed) bool {
 			return a.URL == b.URL && sameSyncTariff(retailprice.PublicRateSync{Enabled: a.Follow, LastError: a.LastError, Snapshot: a.Snapshot}, retailprice.PublicRateSync{Enabled: b.Follow, LastError: b.LastError, Snapshot: b.Snapshot})
 		})
 		if !samePrices {
