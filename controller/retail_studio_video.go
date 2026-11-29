@@ -37,7 +37,7 @@ var studioVideoClient = &http.Client{Timeout: 90 * time.Second, CheckRedirect: f
 
 // openStudioVideoSource 只从当前账号的未过期完成记录读取原视频。调用方持有账号锁，
 // 成功时负责关闭返回的文件，避免历史删除与打开文件之间发生竞争。
-func openStudioVideoSource(dir, id string) (*os.File, *retailprice.VideoRequest, error) {
+func openStudioVideoSource(dir, id, operation string) (*os.File, *retailprice.VideoRequest, error) {
 	key := filepath.Join(dir, id)
 	record, err := os.Open(key + ".record")
 	if err != nil {
@@ -67,7 +67,8 @@ func openStudioVideoSource(dir, id string) (*os.File, *retailprice.VideoRequest,
 	}
 	probe, err := mp4.Probe(file)
 	if err != nil || probe.Timescale == 0 || probe.Duration == 0 ||
-		probe.Duration > uint64(probe.Timescale)*87/10 {
+		(operation != "extend" && probe.Duration > uint64(probe.Timescale)*87/10) ||
+		(operation == "extend" && (probe.Duration < uint64(probe.Timescale)*2 || probe.Duration > uint64(probe.Timescale)*15)) {
 		file.Close()
 		return nil, nil, errStudioMedia
 	}
@@ -96,8 +97,17 @@ func openStudioVideoSource(dir, id string) (*os.File, *retailprice.VideoRequest,
 
 // studioVideoImages 仅接受浏览器上传的栅格图片。附件参与请求指纹，但不写入账单、历史或恢复凭据。
 type studioVideoImages struct {
-	FirstFrame string   `json:"firstFrame,omitempty"`
-	References []string `json:"references,omitempty"`
+	FirstFrame string                `json:"firstFrame,omitempty"`
+	References []string              `json:"references,omitempty"`
+	LastFrame  string                `json:"lastFrame,omitempty"`
+	Keyframes  []studioVideoKeyframe `json:"keyframes,omitempty"`
+	Voices     []string              `json:"voices,omitempty"`
+	Silent     bool                  `json:"silent,omitempty"`
+}
+
+type studioVideoKeyframe struct {
+	Image     string  `json:"image"`
+	Timestamp float64 `json:"timestamp"`
 }
 
 // validate 在预留钱包前校验图片内容、总大小及供应商实际支持的组合。
@@ -106,13 +116,42 @@ func (imgs *studioVideoImages) validate(model string, spec *retailprice.VideoReq
 		return nil
 	}
 	count := len(imgs.References)
-	if count > 7 || (count == 0 && imgs.FirstFrame == "") {
+	if count > 7 || len(imgs.Keyframes) > 4 || len(imgs.Voices) > 3 {
 		return errStudioMedia
 	}
-	if count > 0 && (spec.Resolution == "1080p" || (model == "grok-imagine-video" && (imgs.FirstFrame != "" || spec.Duration > 10))) {
+	// Reference-to-video, including pinned frames or voices, is limited to 720p.
+	if spec.Resolution == "1080p" && (count > 0 || imgs.LastFrame != "" || len(imgs.Keyframes) > 0 || len(imgs.Voices) > 0) {
 		return errStudioMedia
+	}
+	if count > 0 && model == "grok-imagine-video" && (imgs.FirstFrame != "" || spec.Duration > 10) {
+		return errStudioMedia
+	}
+	if model != "grok-imagine-video-1.5" && (imgs.LastFrame != "" || len(imgs.Keyframes) > 0 || len(imgs.Voices) > 0 || imgs.Silent) {
+		return errStudioMedia
+	}
+	if imgs.Silent && len(imgs.Voices) > 0 {
+		return errStudioMedia
+	}
+	for _, voice := range imgs.Voices {
+		switch strings.ToLower(voice) {
+		case "eve", "ara", "rex", "sal", "leo":
+		default:
+			return errStudioMedia
+		}
 	}
 	sources := append([]string(nil), imgs.References...)
+	if imgs.LastFrame != "" {
+		sources = append(sources, imgs.LastFrame)
+	}
+	slots := map[int]bool{}
+	for _, frame := range imgs.Keyframes {
+		slot := int(frame.Timestamp*3 + 0.5)
+		if frame.Timestamp <= 0 || frame.Timestamp >= float64(spec.Duration) || slot <= 0 || float64(slot)/3 >= float64(spec.Duration) || slots[slot] {
+			return errStudioMedia
+		}
+		slots[slot] = true
+		sources = append(sources, frame.Image)
+	}
 	if imgs.FirstFrame != "" {
 		sources = append(sources, imgs.FirstFrame)
 	}
@@ -144,9 +183,29 @@ func (imgs *studioVideoImages) payload(model, prompt string, video *retailprice.
 	}
 	if imgs.FirstFrame != "" {
 		body["image"] = gin.H{"url": imgs.FirstFrame}
-		if len(imgs.References) == 0 {
+		if len(imgs.References) == 0 && imgs.LastFrame == "" && len(imgs.Keyframes) == 0 && len(imgs.Voices) == 0 {
 			delete(body, "aspect_ratio")
 		}
+	}
+	if imgs.LastFrame != "" {
+		body["last_frame"] = gin.H{"url": imgs.LastFrame}
+	}
+	if len(imgs.Keyframes) > 0 {
+		frames := make([]gin.H, 0, len(imgs.Keyframes))
+		for _, frame := range imgs.Keyframes {
+			frames = append(frames, gin.H{"image": gin.H{"url": frame.Image}, "timestamp_s": frame.Timestamp})
+		}
+		body["keyframes"] = frames
+	}
+	if len(imgs.Voices) > 0 {
+		voices := make([]gin.H, 0, len(imgs.Voices))
+		for _, voice := range imgs.Voices {
+			voices = append(voices, gin.H{"voice_id": voice})
+		}
+		body["reference_audios"] = voices
+	}
+	if imgs.Silent {
+		body["generate_audio"] = false
 	}
 	if len(imgs.References) > 0 {
 		refs := make([]gin.H, 0, len(imgs.References))
@@ -171,6 +230,7 @@ type studioVideoState struct {
 	Duration      int               `json:"duration,omitempty"`
 	DurationExact string            `json:"duration_exact,omitempty"`
 	Editing       bool              `json:"editing,omitempty"`
+	Extending     bool              `json:"extending,omitempty"`
 }
 
 // studioVideoAccountingPending 保护未完成核账的持久化凭据，读取失败时也保留记录供排查。
@@ -243,7 +303,7 @@ func resumeStudioVideo(owner int, key string, row *studioHistoryRecord) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	worker := &studioWorker{cancel: cancel, video: true}
 	studioRuns.Store(key, worker)
-	go worker.executeVideo(ctx, owner, filepath.Dir(key), key, lock, row, nil, nil, nil)
+	go worker.executeVideo(ctx, owner, filepath.Dir(key), key, lock, row, nil, nil, nil, "")
 	return true
 }
 
@@ -296,7 +356,7 @@ func studioVideoJSON(ctx context.Context, channelID int, method, path string, pa
 
 // submitStudioVideoEdit 将源文件流式编码到上游请求，避免同时在内存中保留原视频及其 base64 副本。
 // 调用方负责关闭文件并在调用前持久化提交状态，网络异常不能触发自动重发。
-func submitStudioVideoEdit(ctx context.Context, channelID int, modelName, prompt string, source *os.File, output any) (int, error) {
+func submitStudioVideoEdit(ctx context.Context, channelID int, modelName, prompt string, source *os.File, operation string, duration int, output any) (int, error) {
 	secret, err := studioVideoSupply(channelID)
 	if err != nil {
 		return 0, err
@@ -308,6 +368,12 @@ func submitStudioVideoEdit(ctx context.Context, channelID int, modelName, prompt
 	fields, err := common.Marshal(gin.H{"model": modelName, "prompt": prompt})
 	if err != nil {
 		return 0, err
+	}
+	if operation == "extend" {
+		fields, err = common.Marshal(gin.H{"model": modelName, "prompt": prompt, "duration": duration})
+		if err != nil {
+			return 0, err
+		}
 	}
 	prefix := append(fields[:len(fields)-1], []byte(`,"video":{"url":"data:video/mp4;base64,`)...)
 	suffix := []byte(`"}}`)
@@ -333,7 +399,11 @@ func submitStudioVideoEdit(ctx context.Context, channelID int, modelName, prompt
 		_ = reader.Close()
 		<-done
 	}()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://aixingxing.pro/xai/v1/videos/edits", reader)
+	endpoint := "https://aixingxing.pro/xai/v1/videos/edits"
+	if operation == "extend" {
+		endpoint = "https://aixingxing.pro/xai/v1/videos/extensions"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, reader)
 	if err != nil {
 		return 0, err
 	}
@@ -353,7 +423,7 @@ func submitStudioVideoEdit(ctx context.Context, channelID int, modelName, prompt
 }
 
 // executeVideo 将一次生成与一笔预留绑定。提交状态写盘后永不自动重发，网络结果不明确时保留预留供核对。
-func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key string, lock *sync.Mutex, row *studioHistoryRecord, video *retailprice.VideoRequest, imgs *studioVideoImages, source *os.File) {
+func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key string, lock *sync.Mutex, row *studioHistoryRecord, video *retailprice.VideoRequest, imgs *studioVideoImages, source *os.File, operation string) {
 	if source != nil {
 		defer source.Close()
 	}
@@ -408,7 +478,8 @@ func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key str
 			return
 		}
 		state.Quote, state.ChannelID, state.Phase = *quote, quote.Channels[0], "prepared"
-		state.Editing = source != nil
+		state.Editing = source != nil && operation != "extend"
+		state.Extending = source != nil && operation == "extend"
 		if source != nil && state.Quote.VideoModel != "grok-imagine-video" {
 			runErr = common.NewMessage("Unable to load retail pricing")
 			return
@@ -447,7 +518,7 @@ func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key str
 		}
 		var status int
 		if source != nil {
-			status, err = submitStudioVideoEdit(ctx, state.ChannelID, state.Quote.VideoModel, last.Prompt, source, &accepted)
+			status, err = submitStudioVideoEdit(ctx, state.ChannelID, state.Quote.VideoModel, last.Prompt, source, operation, video.Duration, &accepted)
 		} else {
 			status, err = studioVideoJSON(ctx, state.ChannelID, http.MethodPost, "/xai/v1/videos/generations", imgs.payload(state.Quote.VideoModel, last.Prompt, video), &accepted)
 		}
@@ -507,7 +578,7 @@ func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key str
 		switch result.Status {
 		case "done":
 			duration, err := decimal.NewFromString(result.Video.Duration.String())
-			if err != nil {
+			if err != nil || !duration.IsPositive() || state.Quote.Video == nil {
 				runErr = errors.New(videoUncertain)
 				return
 			}
@@ -520,6 +591,10 @@ func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key str
 			// 星行编辑样本按向上取整的秒数结算；旧生成任务维持原有整数秒结算。
 			if state.Editing {
 				duration = duration.Ceil()
+			}
+			// 续写返回总时长，上游只按追加秒数收费。冻结报价持久化了追加秒数，恢复时也使用同一值。
+			if state.Extending {
+				duration = decimal.NewFromInt(int64(state.Quote.Video.Duration))
 			}
 			amount, err := state.Quote.ChargeVideoDuration(duration)
 			if err != nil {
@@ -537,6 +612,9 @@ func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key str
 			if !state.Logged {
 				other := model.NewLogOther()
 				other.SetPublic("video_duration", json.Number(state.DurationExact))
+				if state.Extending {
+					other.SetPublic("video_extension_seconds", state.Quote.Video.Duration)
+				}
 				other.SetPublic("video_resolution", state.Quote.Video.Resolution)
 				other.SetPublic("retail_charge_cny", amount.String())
 				other.SetAdmin("studio_run_id", row.ID)

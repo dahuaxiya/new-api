@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Extension duration must be between 2 and 10 seconds.": "Extension duration must be between 2 and 10 seconds.",
+    "Images must total at most 5 MiB and keyframes must occupy distinct positions within the video.": "Images must total at most 5 MiB and keyframes must occupy distinct positions within the video.",
+    "Extension duration (seconds)": "Extension duration (seconds)",
+    "Extending the selected video": "Extending the selected video",
+    "Extend video": "Extend video",
+    "Last frame": "Last frame",
+    "Remove last frame": "Remove last frame",
+    "Keyframe": "Keyframe",
+    "Voice": "Voice",
+    "Silent": "Silent",
     "Session ID": "Session ID",
     "First frame": "First frame",
     "Reference images": "Reference images",

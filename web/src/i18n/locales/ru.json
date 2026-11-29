@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Extension duration must be between 2 and 10 seconds.": "Длительность продолжения должна быть от 2 до 10 секунд.",
+    "Images must total at most 5 MiB and keyframes must occupy distinct positions within the video.": "Общий размер изображений не должен превышать 5 МиБ, а ключевые кадры должны занимать разные позиции внутри видео.",
+    "Extension duration (seconds)": "Длительность продолжения (секунды)",
+    "Extending the selected video": "Исходное видео выбрано, введите описание продолжения",
+    "Extend video": "Продолжить видео",
+    "Last frame": "Последний кадр",
+    "Remove last frame": "Удалить последний кадр",
+    "Keyframe": "Ключевой кадр",
+    "Voice": "Голос",
+    "Silent": "Без звука",
     "Session ID": "ID сеанса",
     "First frame": "Первый кадр",
     "Reference images": "Референсные изображения",

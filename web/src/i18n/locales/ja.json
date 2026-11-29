@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Extension duration must be between 2 and 10 seconds.": "延長時間は2〜10秒にしてください。",
+    "Images must total at most 5 MiB and keyframes must occupy distinct positions within the video.": "画像は合計5 MiB以内にし、キーフレームを動画内の異なる位置に設定してください。",
+    "Extension duration (seconds)": "延長時間（秒）",
+    "Extending the selected video": "元の動画を選択しました。延長の指示を入力してください",
+    "Extend video": "動画を延長",
+    "Last frame": "最終フレーム",
+    "Remove last frame": "最終フレームを削除",
+    "Keyframe": "キーフレーム",
+    "Voice": "音声",
+    "Silent": "無音",
     "Session ID": "セッション ID",
     "First frame": "開始フレーム",
     "Reference images": "参照画像",

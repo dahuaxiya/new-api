@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Extension duration must be between 2 and 10 seconds.": "续写时长须为 2 到 10 秒。",
+    "Images must total at most 5 MiB and keyframes must occupy distinct positions within the video.": "图片总大小不能超过 5 MiB，关键帧须位于视频内部且时间点不能重叠。",
+    "Extension duration (seconds)": "续写时长（秒）",
+    "Extending the selected video": "已选择原视频，输入续写提示词",
+    "Extend video": "续写视频",
+    "Last frame": "末帧图",
+    "Remove last frame": "移除末帧图",
+    "Keyframe": "关键帧",
+    "Voice": "声音",
+    "Silent": "静音",
     "Session ID": "会话 ID",
     "Edit video": "修改视频",
     "Video editing supports videos up to 8.7 seconds.": "目前支持修改不超过 8.7 秒的视频。",

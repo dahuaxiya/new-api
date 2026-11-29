@@ -32,6 +32,12 @@ export function StudioResultVideo(props: {
   id: string
   video: string
   label: string
+  onExtend?: (
+    source: string,
+    duration: number,
+    width: number,
+    height: number
+  ) => void
   onEdit?: (
     source: string,
     duration: number,
@@ -102,6 +108,27 @@ export function StudioResultVideo(props: {
             </p>
           )}
         </>
+      )}
+      {props.onExtend && metadata && (
+        <Button
+          variant='outline'
+          size='sm'
+          disabled={
+            !Number.isFinite(metadata.duration) ||
+            metadata.duration < 2 ||
+            metadata.duration > 15
+          }
+          onClick={() =>
+            props.onExtend?.(
+              props.video,
+              metadata.duration,
+              metadata.width,
+              metadata.height
+            )
+          }
+        >
+          {t('Extend video')}
+        </Button>
       )}
       <Button
         variant='outline'

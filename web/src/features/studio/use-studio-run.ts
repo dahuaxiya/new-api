@@ -40,6 +40,7 @@ type Intent = Pick<StudioForm, 'maxTokens' | 'size' | 'quality'> & {
   video?: { duration: number; resolution: string; aspect_ratio: string }
   videoImages?: VideoImages
   videoSource?: string
+  videoOperation?: string
   outputFormat?: StudioForm['outputFormat']
   outputCompression?: number
 }
@@ -284,7 +285,8 @@ export function useStudioRun(
     parent?: string,
     reference?: File | string,
     videoImages?: VideoImages,
-    videoSource?: string
+    videoSource?: string,
+    videoOperation?: string
   ) {
     // 校验与登记同步执行，快速双击即使发生在 React 重绘前也不会创建第二个付费请求。
     if (selected.current !== parent || (parent && jobs.current.has(parent))) {
@@ -292,10 +294,15 @@ export function useStudioRun(
     }
     selected.current = record.id
     const intent = {
-      ...(videoSource ? { videoSource } : {}),
+      ...(videoSource ? { videoSource, videoOperation } : {}),
       ...(record.mode === 'video' &&
       videoImages &&
-      (videoImages.firstFrame || videoImages.references.length)
+      (videoImages.firstFrame ||
+        videoImages.references.length ||
+        videoImages.lastFrame ||
+        videoImages.keyframes?.length ||
+        videoImages.voices?.length ||
+        videoImages.silent)
         ? { videoImages }
         : {}),
       // Image history and original files are already on the server. Send only the new turn.

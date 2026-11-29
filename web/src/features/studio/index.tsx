@@ -204,6 +204,7 @@ function StudioWorkspace(props: {
   const [reference, setReference] = useState<File | string>()
   const [videoImages, setVideoImages] = useState(emptyVideoImages)
   const [videoSource, setVideoSource] = useState<string>()
+  const [videoOperation, setVideoOperation] = useState<'' | 'extend'>('')
   const [videoSourceError, setVideoSourceError] = useState(false)
   const frameInput = useRef<HTMLInputElement>(null)
   const refsInput = useRef<HTMLInputElement>(null)
@@ -396,6 +397,11 @@ function StudioWorkspace(props: {
   const selectedModelId = selected?.id
   const selectedVideo = selected?.video
   const hasVideoRefs = videoImages.references.length > 0
+  const hasVideoGuidance =
+    hasVideoRefs ||
+    Boolean(videoImages.lastFrame) ||
+    Boolean(videoImages.keyframes?.length) ||
+    Boolean(videoImages.voices?.length)
   const classicVideo = model === 'grok-imagine-video'
   const maxVideoDuration =
     hasVideoRefs && classicVideo
@@ -406,7 +412,7 @@ function StudioWorkspace(props: {
     // 两个 Grok 视频型号的分辨率不同，切换型号后清掉不可提交的旧规格。
     if (
       !selectedVideo.prices[form.getValues('videoResolution') ?? '480p'] ||
-      (hasVideoRefs && form.getValues('videoResolution') === '1080p')
+      (hasVideoGuidance && form.getValues('videoResolution') === '1080p')
     ) {
       const resolution = (['480p', '720p', '1080p'] as const).find(
         (value) => selectedVideo.prices[value]
@@ -416,7 +422,7 @@ function StudioWorkspace(props: {
     if ((form.getValues('videoDuration') ?? 1) > maxVideoDuration) {
       form.setValue('videoDuration', maxVideoDuration)
     }
-  }, [mode, selectedVideo, form, hasVideoRefs, maxVideoDuration])
+  }, [mode, selectedVideo, form, hasVideoGuidance, maxVideoDuration])
   useEffect(() => {
     if (mode !== 'image' || !selectedModelId || extendedImage) return
     // Synchronize the form after its current options become unavailable.
@@ -560,6 +566,7 @@ function StudioWorkspace(props: {
     changeReference(undefined)
     setVideoImages(emptyVideoImages)
     setVideoSource(undefined)
+    setVideoOperation('')
     setVideoSourceError(false)
     setReferenceBlocked(false)
     run.reset(item)
@@ -637,7 +644,7 @@ function StudioWorkspace(props: {
       mode === 'video' &&
       (!selected.video ||
         !selected.video.prices[input.videoResolution ?? '480p'] ||
-        (hasVideoRefs && input.videoResolution === '1080p') ||
+        (hasVideoGuidance && input.videoResolution === '1080p') ||
         (input.videoDuration ?? 1) > maxVideoDuration)
     ) {
       setOptionsOpen(true)
@@ -645,6 +652,55 @@ function StudioWorkspace(props: {
         message: t('Select a supported video duration and resolution.'),
       })
       return
+    }
+    if (
+      mode === 'video' &&
+      videoSource &&
+      videoOperation === 'extend' &&
+      ((input.videoDuration ?? 0) < 2 || (input.videoDuration ?? 0) > 10)
+    ) {
+      setOptionsOpen(true)
+      form.setError('videoDuration', {
+        message: t('Extension duration must be between 2 and 10 seconds.'),
+      })
+      return
+    }
+    if (mode === 'video' && !videoSource) {
+      const images = [
+        videoImages.firstFrame,
+        videoImages.lastFrame,
+        ...videoImages.references,
+        ...(videoImages.keyframes ?? []).map((frame) => frame.image),
+      ].filter((image): image is string => Boolean(image))
+      const total = images.reduce((sum, image) => {
+        const data = image.slice(image.indexOf(',') + 1)
+        return (
+          sum + (data.length * 3) / 4 - (data.match(/=*$/)?.[0].length ?? 0)
+        )
+      }, 0)
+      const slots = new Set<number>()
+      const invalidFrame = (videoImages.keyframes ?? []).some((frame) => {
+        const slot = Math.round(frame.timestamp * 3)
+        if (
+          !Number.isFinite(frame.timestamp) ||
+          slot <= 0 ||
+          slot / 3 >= (input.videoDuration ?? 1) ||
+          slots.has(slot)
+        ) {
+          return true
+        }
+        slots.add(slot)
+        return false
+      })
+      if (total > 5 * 1024 * 1024 || invalidFrame) {
+        form.setError('prompt', {
+          type: 'videoGuidance',
+          message: t(
+            'Images must total at most 5 MiB and keyframes must occupy distinct positions within the video.'
+          ),
+        })
+        return
+      }
     }
     if (mode === 'image') {
       // A model change can hide advanced settings that the new model does not support.
@@ -715,7 +771,8 @@ function StudioWorkspace(props: {
         parent,
         sentReference,
         videoSource ? undefined : videoImages,
-        videoSource
+        videoSource,
+        videoSource ? videoOperation : ''
       )
     ) {
       return
@@ -728,6 +785,7 @@ function StudioWorkspace(props: {
     changeReference(undefined)
     setVideoImages(emptyVideoImages)
     setVideoSource(undefined)
+    setVideoOperation('')
     if (mobile) setOptionsOpen(false)
     // 标签页在服务器接收后被回收时，仍可用同一个 ID 恢复生成。
     writeCurrent(storageKey, record, record.id)
@@ -773,14 +831,18 @@ function StudioWorkspace(props: {
   if (mode === 'video') {
     generationOptions = (
       <div className='flex flex-wrap items-center gap-2'>
-        <Label htmlFor='studio-video-duration'>{t('Duration (seconds)')}</Label>
+        <Label htmlFor='studio-video-duration'>
+          {videoOperation === 'extend'
+            ? t('Extension duration (seconds)')
+            : t('Duration (seconds)')}
+        </Label>
         <Input
           id='studio-video-duration'
-          disabled={Boolean(videoSource)}
+          disabled={Boolean(videoSource) && videoOperation !== 'extend'}
           className='w-20'
           type='number'
-          min={1}
-          max={maxVideoDuration}
+          min={videoOperation === 'extend' ? 2 : 1}
+          max={videoOperation === 'extend' ? 10 : maxVideoDuration}
           {...form.register('videoDuration', { valueAsNumber: true })}
         />
         <NativeSelect
@@ -789,7 +851,7 @@ function StudioWorkspace(props: {
           {...form.register('videoResolution')}
         >
           {Object.keys(selected?.video?.prices ?? { '480p': '' })
-            .filter((r) => !hasVideoRefs || r !== '1080p')
+            .filter((r) => !hasVideoGuidance || r !== '1080p')
             .map((resolution) => (
               <NativeSelectOption key={resolution} value={resolution}>
                 {resolution}
@@ -798,7 +860,12 @@ function StudioWorkspace(props: {
         </NativeSelect>
         <NativeSelect
           disabled={Boolean(
-            videoSource || (videoImages.firstFrame && !hasVideoRefs)
+            videoSource ||
+            (videoImages.firstFrame &&
+              !hasVideoRefs &&
+              !videoImages.lastFrame &&
+              !videoImages.keyframes?.length &&
+              !videoImages.voices?.length)
           )}
           aria-label={t('Aspect ratio')}
           {...form.register('videoAspectRatio')}
@@ -1051,6 +1118,24 @@ function StudioWorkspace(props: {
         sentReference={run.sentReference}
         busy={run.busy}
         mode={mode}
+        onExtendVideo={(source) => {
+          const match =
+            /^\/api\/retail\/studio\/media\/([a-f0-9-]+)\/video$/.exec(source)
+          if (
+            !match ||
+            !models.some((item) => item.id === 'grok-imagine-video')
+          ) {
+            setVideoSourceError(true)
+            return
+          }
+          setVideoSourceError(false)
+          setVideoSource(match[1])
+          setVideoOperation('extend')
+          setVideoImages(emptyVideoImages)
+          form.setValue('model', 'grok-imagine-video')
+          form.setValue('videoDuration', 2)
+          form.setValue('videoResolution', '720p')
+        }}
         onEditVideo={(source, duration) => {
           const match =
             /^\/api\/retail\/studio\/media\/([a-f0-9-]+)\/video$/.exec(source)
@@ -1064,6 +1149,7 @@ function StudioWorkspace(props: {
           // 编辑继承源视频规格，浏览器显示预留值，服务端重新读取文件并校验。
           setVideoSourceError(false)
           setVideoSource(match[1])
+          setVideoOperation('')
           setVideoImages(emptyVideoImages)
           form.setValue('model', 'grok-imagine-video')
           form.setValue('videoDuration', Math.ceil(duration))
@@ -1158,12 +1244,19 @@ function StudioWorkspace(props: {
           )}
           {videoSource && (
             <div className='flex items-center gap-2 text-sm'>
-              <span>{t('Editing the selected video')}</span>
+              <span>
+                {videoOperation === 'extend'
+                  ? t('Extending the selected video')
+                  : t('Editing the selected video')}
+              </span>
               <Button
                 type='button'
                 variant='ghost'
                 size='sm'
-                onClick={() => setVideoSource(undefined)}
+                onClick={() => {
+                  setVideoSource(undefined)
+                  setVideoOperation('')
+                }}
               >
                 {t('Remove')}
               </Button>
@@ -1172,6 +1265,8 @@ function StudioWorkspace(props: {
           {mode === 'video' && selectedVideo && !videoSource && (
             <StudioVideoImages
               key={`${draftEpoch}:${selectedProductId}:${model}`}
+              advanced={model === 'grok-imagine-video-1.5'}
+              duration={form.watch('videoDuration') ?? 1}
               frameInput={frameInput}
               refsInput={refsInput}
               value={videoImages}
@@ -1277,7 +1372,9 @@ function StudioWorkspace(props: {
           />
           {form.formState.errors.prompt && (
             <p role='alert' className='text-destructive text-sm'>
-              {t('Enter a prompt of up to 32,000 characters.')}
+              {form.formState.errors.prompt.type === 'videoGuidance'
+                ? form.formState.errors.prompt.message
+                : t('Enter a prompt of up to 32,000 characters.')}
             </p>
           )}
           <div className='flex min-w-0 flex-wrap items-center gap-0.5 sm:gap-1'>
@@ -1366,6 +1463,7 @@ function StudioWorkspace(props: {
                     onChange: () => {
                       changeReference(undefined)
                       setVideoSource(undefined)
+                      setVideoOperation('')
                       setVideoImages(emptyVideoImages)
                       setReferenceBlocked(false)
                     },

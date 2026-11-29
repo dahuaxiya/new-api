@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Extension duration must be between 2 and 10 seconds.": "續寫時長須為 2 到 10 秒。",
+    "Images must total at most 5 MiB and keyframes must occupy distinct positions within the video.": "圖片總大小不能超過 5 MiB，關鍵影格須位於影片內部且時間點不能重疊。",
+    "Extension duration (seconds)": "續寫時長（秒）",
+    "Extending the selected video": "已選擇原影片，輸入續寫提示詞",
+    "Extend video": "續寫影片",
+    "Last frame": "末影格",
+    "Remove last frame": "移除末影格",
+    "Keyframe": "關鍵影格",
+    "Voice": "聲音",
+    "Silent": "靜音",
     "Session ID": "工作階段 ID",
     "First frame": "首幀圖",
     "Reference images": "參考圖",

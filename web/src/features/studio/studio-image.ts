@@ -143,5 +143,12 @@ export async function referenceType(file: File) {
   return undefined
 }
 
-export type VideoImages = { firstFrame?: string; references: string[] }
+export type VideoImages = {
+  firstFrame?: string
+  references: string[]
+  lastFrame?: string
+  keyframes?: { image: string; timestamp: number }[]
+  voices?: string[]
+  silent?: boolean
+}
 export const emptyVideoImages: VideoImages = { references: [] }

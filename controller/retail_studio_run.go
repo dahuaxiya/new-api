@@ -44,6 +44,7 @@ type studioIntent struct {
 	OutputCompression *int                      `json:"outputCompression,omitempty"`
 	Video             *retailprice.VideoRequest `json:"video,omitempty"`
 	VideoImages       *studioVideoImages        `json:"videoImages,omitempty"`
+	VideoOperation    string                    `json:"videoOperation,omitempty"`
 	VideoSource       string                    `json:"videoSource,omitempty"`
 	uploadedReference bool
 	chatImages        map[int]string
@@ -96,7 +97,7 @@ func studioRunRequest(in *studioIntent) (string, []byte, error) {
 	if in.VideoImages != nil && row.Mode != "video" {
 		return "", nil, errStudioMedia
 	}
-	if in.VideoSource != "" && row.Mode != "video" {
+	if (in.VideoSource != "" || in.VideoOperation != "") && row.Mode != "video" {
 		return "", nil, errStudioMedia
 	}
 	switch row.Mode {
@@ -107,6 +108,9 @@ func studioRunRequest(in *studioIntent) (string, []byte, error) {
 		}
 		if err := in.VideoImages.validate(last.Model, in.Video); err != nil {
 			return "", nil, err
+		}
+		if (in.VideoOperation != "" && in.VideoOperation != "extend") || (in.VideoOperation == "extend" && (in.VideoSource == "" || in.Video.Duration < 2 || in.Video.Duration > 10)) {
+			return "", nil, errors.New("invalid video operation")
 		}
 		if in.VideoSource != "" && (!historyID(in.VideoSource) || in.VideoSource == row.ID || last.Model != "grok-imagine-video" || in.VideoImages != nil) {
 			return "", nil, errors.New("invalid video source")
@@ -313,10 +317,17 @@ func StartStudioRun(relay http.Handler) gin.HandlerFunc {
 		var videoSource *os.File
 		if in.VideoSource != "" {
 			// 在账号锁内打开源文件，之后即使历史记录被删除，已打开的文件仍属于本次请求。
-			videoSource, in.Video, err = openStudioVideoSource(dir, in.VideoSource)
+			var sourceSpec *retailprice.VideoRequest
+			videoSource, sourceSpec, err = openStudioVideoSource(dir, in.VideoSource, in.VideoOperation)
+			if err == nil {
+				if in.VideoOperation == "extend" {
+					sourceSpec.Duration = in.Video.Duration
+				}
+				in.Video = sourceSpec
+			}
 			if err != nil {
 				<-studioSlots
-				c.AbortWithStatusJSON(400, gin.H{"success": false, "message": "The source video must be available and no longer than 8.7 seconds."})
+				c.AbortWithStatusJSON(400, gin.H{"success": false, "message": "The source video is unavailable or outside the supported duration for this operation."})
 				return
 			}
 		}
@@ -427,7 +438,7 @@ func StartStudioRun(relay http.Handler) gin.HandlerFunc {
 		worker := &studioWorker{cancel: cancel, video: in.Record.Mode == "video"}
 		studioRuns.Store(key, worker)
 		if in.Record.Mode == "video" {
-			go worker.executeVideo(ctx, owner, dir, key, lock, &in.Record, in.Video, in.VideoImages, videoSource)
+			go worker.executeVideo(ctx, owner, dir, key, lock, &in.Record, in.Video, in.VideoImages, videoSource, in.VideoOperation)
 			c.JSON(202, gin.H{"success": true})
 			return
 		}

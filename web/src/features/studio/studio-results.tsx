@@ -47,6 +47,12 @@ export function StudioResults(props: {
   busy: boolean
   onQuoteText: (text: string) => void
   onQuoteImage?: (source: File | string) => void
+  onExtendVideo?: (
+    source: string,
+    duration: number,
+    width: number,
+    height: number
+  ) => void
   onEditVideo?: (
     source: string,
     duration: number,
@@ -136,6 +142,7 @@ export function StudioResults(props: {
                     video={item.video}
                     label={item.prompt}
                     onEdit={props.onEditVideo}
+                    onExtend={props.onExtendVideo}
                   />
                 )}
                 {props.busy &&

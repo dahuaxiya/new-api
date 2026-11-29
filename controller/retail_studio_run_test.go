@@ -98,9 +98,23 @@ func TestStudioVideoEditSubmission(t *testing.T) {
 	var accepted struct {
 		RequestID string `json:"request_id"`
 	}
-	_, err = submitStudioVideoEdit(context.Background(), 101, "grok-imagine-video", "加上小猫", source, &accepted)
+	_, err = submitStudioVideoEdit(context.Background(), 101, "grok-imagine-video", "加上小猫", source, "", 0, &accepted)
 	require.NoError(t, err)
 	require.Equal(t, "task_1", accepted.RequestID)
+
+	_, err = source.Seek(0, io.SeekStart)
+	require.NoError(t, err)
+	studioVideoClient = &http.Client{Transport: retailPublicRatesTestTransport(func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, "/xai/v1/videos/extensions", r.URL.Path)
+		var payload map[string]any
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+		require.Equal(t, float64(2), payload["duration"])
+		require.NotContains(t, payload, "resolution")
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"request_id":"task_2"}`)), Header: make(http.Header)}, nil
+	})}
+	_, err = submitStudioVideoEdit(context.Background(), 101, "grok-imagine-video", "继续", source, "extend", 2, &accepted)
+	require.NoError(t, err)
+	require.Equal(t, "task_2", accepted.RequestID)
 
 	_, err = source.Seek(0, io.SeekStart)
 	require.NoError(t, err)
@@ -110,7 +124,7 @@ func TestStudioVideoEditSubmission(t *testing.T) {
 	})}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	status, err := submitStudioVideoEdit(ctx, 101, "grok-imagine-video", "修改", source, &accepted)
+	status, err := submitStudioVideoEdit(ctx, 101, "grok-imagine-video", "修改", source, "", 0, &accepted)
 	require.Equal(t, 400, status)
 	require.Error(t, err)
 }
@@ -119,6 +133,18 @@ func TestStudioVideoEditSubmission(t *testing.T) {
 func TestStudioVideoImageInputs(t *testing.T) {
 	const pixel = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jx1sAAAAASUVORK5CYII="
 	spec := &retailprice.VideoRequest{Duration: 1, Resolution: "480p", AspectRatio: "16:9"}
+	advanced := &studioVideoImages{LastFrame: pixel, Keyframes: []studioVideoKeyframe{{Image: pixel, Timestamp: 0.5}}, Voices: []string{"eve"}}
+	require.NoError(t, advanced.validate("grok-imagine-video-1.5", spec))
+	require.Contains(t, advanced.payload("grok-imagine-video-1.5", "p", spec), "keyframes")
+	require.Error(t, advanced.validate("grok-imagine-video", spec))
+	advanced.Silent = true
+	require.Error(t, advanced.validate("grok-imagine-video-1.5", spec))
+	advanced.Silent = false
+	spec.Resolution = "1080p"
+	require.Error(t, advanced.validate("grok-imagine-video-1.5", spec))
+	spec.Resolution = "480p"
+	advanced.Keyframes = append(advanced.Keyframes, studioVideoKeyframe{Image: pixel, Timestamp: 0.6})
+	require.Error(t, advanced.validate("grok-imagine-video-1.5", spec))
 	images := &studioVideoImages{FirstFrame: pixel, References: []string{pixel}}
 	require.NoError(t, images.validate("grok-imagine-video-1.5", spec))
 	payload := images.payload("grok-imagine-video-1.5", "prompt", spec)
