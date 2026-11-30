@@ -236,62 +236,99 @@ func retailCodexImageMessage(encoded, format, text string) map[string]any {
 // 放大体积并抬高 token 费用；这里的说明只是上下文线索，不需要保存完整载荷。
 const retailCodexNoteLimit = 2000
 
-// retailCodexItemNote 把 Codex 私有工具记录折成一条 assistant 文本说明。
-// 说明里只保留理解上下文必需的信息：该记录曾被使用这一事实，以及可能影响当前任务的说明文字。
-// 调用参数、工具输出、审批 token 和加密态都不转发；是否需要工具只看本轮顶层 tools，
-// 历史记录不能扩大采购能力，这一点与 additional_tools 的处理保持一致。
+// retailCodexItemNote 将已识别的 Codex 历史条目重建为普通 assistant 消息，供后续计量和转发。
+// 工具调用只提取具名标量字段；子代理通过 input_text 交付结果，其余私有载荷留在客户端。
 func retailCodexItemNote(item gjson.Result) (common.RawMessage, error) {
-	kind := item.Get("type").Str
-	var parts []string
+	kind := retailCodexScalarNote(item.Get("type"))
+	if kind == "" {
+		kind = "unknown"
+	}
+	note := kind
 	switch kind {
 	case "tool_search_call", "tool_search_output":
-		parts = append(parts, retailCodexNoteText(item.Get("arguments")), retailCodexNoteText(item.Get("query")))
+		// Codex 的调用把关键词放在 arguments.query，旧记录使用顶层 query。
+		// 只读取这两个字符串叶子，参数对象和搜索结果可能包含本地私有数据。
+		query := ""
+		if kind == "tool_search_call" {
+			query = retailCodexScalarNote(item.Get("arguments.query"))
+		}
+		if query == "" {
+			query = retailCodexScalarNote(item.Get("query"))
+		}
+		if query != "" {
+			note += " for " + query
+		}
 	case "agent_message":
-		parts = append(parts, retailCodexNoteText(item.Get("content")))
-	case "mcp_call", "mcp_list_tools", "local_shell_call":
-		name := item.Get("name").Str
+		if text := retailCodexAgentText(item.Get("content")); text != "" {
+			note = text
+		}
+	case "mcp_call", "mcp_list_tools", "mcp_approval_request", "local_shell_call":
+		name := retailCodexScalarNote(item.Get("name"))
 		if name == "" {
-			name = item.Get("server_label").Str
+			name = retailCodexScalarNote(item.Get("server_label"))
 		}
 		if name != "" {
-			parts = append(parts, kind+" "+name)
+			note = kind + " " + name
 		}
-	case "mcp_approval_request", "mcp_approval_response":
+	}
+	if kind == "mcp_approval_request" || kind == "mcp_approval_response" {
 		if approved := item.Get("approve"); approved.Type == gjson.True {
-			parts = append(parts, "approved by the user")
+			note += " approved by the user"
 		} else if approved.Type == gjson.False {
-			parts = append(parts, "rejected by the user")
+			note += " rejected by the user"
 		}
-	}
-	note := ""
-	for _, part := range parts {
-		if part = strings.TrimSpace(part); part != "" {
-			note += part + "\n"
-		}
-	}
-	if note = strings.TrimSpace(note); note == "" {
-		// 没有可读文字时也保留该记录曾经发生过这一事实，否则模型会误以为从未调用过工具。
-		note = kind
-	}
-	if utf8.RuneCountInString(note) > retailCodexNoteLimit {
-		note = string([]rune(note)[:retailCodexNoteLimit]) + "…"
 	}
 	return common.Marshal(map[string]string{"role": "assistant", "content": "Earlier Codex " + kind + " record:\n" + note})
 }
 
-// retailCodexNoteText 从字符串或结构化载荷里取出可读文字。媒体与二进制字段一律不取，
-// 历史截图或文件内容不能借这条通道绕过媒体许可和大小限制。
-func retailCodexNoteText(value gjson.Result) string {
-	if !value.Exists() {
+// retailCodexAgentText 按顺序提取子代理发给主代理的 input_text，返回空串时调用方只记录事件类型。
+// 多段正文共用一个字符预算，避免完整复制长会话中的大段输出。
+func retailCodexAgentText(content gjson.Result) string {
+	if !content.IsArray() {
+		// 历史上的无类型字符串或对象无法区分正文和私有载荷。
 		return ""
 	}
-	if value.Type == gjson.String {
-		return value.Str
+	var body []rune
+	content.ForEach(func(_, part gjson.Result) bool {
+		if part.Get("type").Str != "input_text" {
+			return true
+		}
+		text := part.Get("text")
+		if text.Type != gjson.String || text.Str == "" {
+			return true
+		}
+		if len(body) > 0 {
+			body = append(body, '\n')
+		}
+		for _, char := range text.Str {
+			if len(body) >= retailCodexNoteLimit {
+				// 遇到第一个放不下的字符才加省略号，恰好满额的完整结果不标记截断。
+				body = append(body[:retailCodexNoteLimit], '…')
+				return false
+			}
+			body = append(body, char)
+		}
+		return true
+	})
+	return string(body)
+}
+
+// retailCodexNoteFieldLimit 限制参与说明的单个字段长度（字节）。工具名、服务名由客户端提供，
+// 不设上限时说明长度和内存占用都会随上游数据放大。
+const retailCodexNoteFieldLimit = 256
+
+// retailCodexScalarNote 只接受短字符串原文。对象和数组可能夹带文件内容、密钥或地址，一律不取。
+func retailCodexScalarNote(value gjson.Result) string {
+	if value.Type != gjson.String {
+		return ""
 	}
-	for _, path := range []string{"text", "output", "query", "content"} {
-		if text := value.Get(path); text.Type == gjson.String {
-			return text.Str
+	text := value.Str
+	if len(text) > retailCodexNoteFieldLimit {
+		// 按 rune 边界截断，避免把多字节字符切成非法 UTF-8。
+		text = text[:retailCodexNoteFieldLimit]
+		for len(text) > 0 && !utf8.ValidString(text) {
+			text = text[:len(text)-1]
 		}
 	}
-	return ""
+	return strings.TrimSpace(text)
 }

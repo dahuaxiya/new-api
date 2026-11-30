@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/gin-gonic/gin"
@@ -68,18 +69,29 @@ func TestRetailCodexHistoryRejectsIncompleteResult(t *testing.T) {
 }
 
 // TestRetailCodexToolItems 验证 Codex 的工具搜索、MCP 与子代理记录被折成标准消息，
-// 并且不再把原始条目（含媒体）交给价格守卫。
+// 子代理的文本按原顺序保留，工具私有参数、输出和媒体均不进入普通消息。
 func TestRetailCodexToolItems(t *testing.T) {
+	const (
+		secretArg    = "LEASE-SECRET-ARGUMENTS"
+		secretOutput = "LEASE-SECRET-OUTPUT"
+		secretToken  = "LEASE-SECRET-TOKEN"
+		secretImage  = "LEASE-SECRET-IMAGE"
+		secretAgent  = "LEASE-SECRET-AGENT"
+	)
 	input := `[{"role":"user","content":"go"},` +
-		`{"type":"tool_search_call","call_id":"c1","status":"completed","arguments":{"query":"linear issues"},"execution":"client"},` +
-		`{"type":"tool_search_output","call_id":"c1","status":"completed","tools":[],"execution":"client"},` +
-		`{"type":"mcp_call","id":"m1","server_label":"linear","name":"search_issues","arguments":"{\"q\":\"auth\"}","output":"found 2"},` +
-		`{"type":"mcp_list_tools","id":"m2","server_label":"linear","tools":[{"name":"search_issues"}]},` +
-		`{"type":"mcp_approval_request","id":"m3","server_label":"linear","name":"delete"},{` + `"type":"mcp_approval_response","approval_request_id":"m3","approve":false},` +
-		`{"type":"local_shell_call","call_id":"s1","status":"completed","action":{"type":"exec","command":["ls"]}},` +
-		`{"type":"local_shell_call_output","call_id":"s1","output":"a.txt"},` +
-		`{"type":"agent_message","id":"a1","content":"sub agent finished","author":"child"},` +
-		`{"type":"agent_message","id":"a2","content":{"text":"x","image_url":{"url":"https://example.com/a.png"}}}]`
+		`{"type":"tool_search_call","call_id":"c1","status":"completed","query":"old query","arguments":{"query":"linear issues","output":"` + secretOutput + `","token":"` + secretArg + `"},"execution":"client"},` +
+		`{"type":"tool_search_output","call_id":"c1","status":"completed","tools":[],"execution":"client","output":"` + secretOutput + `"},` +
+		`{"type":"mcp_call","id":"m1","server_label":"linear","name":"search_issues","arguments":"{\"q\":\"` + secretArg + `\"}","output":"` + secretOutput + `","approval_token":"` + secretToken + `"},` +
+		`{"type":"mcp_list_tools","id":"m2","server_label":"linear","tools":[{"name":"` + secretOutput + `"}]},` +
+		`{"type":"mcp_approval_request","id":"m3","server_label":"linear","name":"delete","approval_token":"` + secretToken + `"},` +
+		`{"type":"mcp_approval_response","approval_request_id":"m3","approve":false,"approval_token":"` + secretToken + `"},` +
+		`{"type":"local_shell_call","call_id":"s1","status":"completed","action":{"type":"exec","command":["cat","` + secretOutput + `"]}},` +
+		`{"type":"local_shell_call_output","call_id":"s1","output":"` + secretOutput + `"},` +
+		`{"type":"agent_message","id":"a1","content":"` + secretAgent + `","author":"child"},` +
+		`{"type":"agent_message","id":"a2","content":{"text":"` + secretAgent + `","image_url":{"url":"https://example.com/` + secretImage + `"}}},` +
+		`{"type":"agent_message","content":[{"type":"input_text","text":"检查结束"},{"type":"input_image","text":"` + secretAgent + `","image_url":"` + secretImage + `"},{"type":"input_text","text":{"output":"` + secretOutput + `"}},{"type":"input_text","text":"找到七条记录","annotations":"` + secretToken + `"}]},` +
+		`{"type":"tool_search_call","arguments":"` + secretArg + `"},` +
+		`{"type":"tool_search_call","arguments":{"output":"` + secretOutput + `"}}]`
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"model":"test","tools":[],"input":`+input+`}`))
@@ -90,30 +102,61 @@ func TestRetailCodexToolItems(t *testing.T) {
 	raw, err := storage.Bytes()
 	require.NoError(t, err)
 	root := gjson.ParseBytes(raw)
-	// 每条私有记录都换成普通消息，正文里不再出现契约外的类型名。
-	for index, item := range root.Get("input").Array() {
-		require.False(t, item.Get("type").Exists() && item.Get("type").Str != "message", "input.%d 仍保留了 %s", index, item.Get("type").Str)
+	items := root.Get("input").Array()
+	// 私有条目全部换成普通消息：条数不变、顺序不变、不再带契约外的类型。
+	require.Len(t, items, 14)
+	require.Equal(t, "go", items[0].Get("content").Str)
+	for index, item := range items[1:] {
+		require.False(t, item.Get("type").Exists(), "input.%d 仍保留了 %q", index+1, item.Get("type").Str)
+		require.Equal(t, "assistant", item.Get("role").Str)
 	}
-	require.Contains(t, root.Get("input.1.content").Str, "linear issues")
-	require.Contains(t, root.Get("input.3.content").Str, "mcp_call search_issues")
-	require.Contains(t, root.Get("input.6.content").Str, "rejected by the user")
-	require.Contains(t, root.Get("input.9.content").Str, "sub agent finished")
-	// 结构化正文只取文字，图片地址不能经这条通道进入上下文。
-	require.NotContains(t, string(raw), "example.com/a.png")
+	// 只保留定位记录所需的类型、工具名和客户端搜索关键词。
+	require.Equal(t, "Earlier Codex tool_search_call record:\ntool_search_call for linear issues", items[1].Get("content").Str)
+	require.Equal(t, "Earlier Codex mcp_call record:\nmcp_call search_issues", items[3].Get("content").Str)
+	require.Equal(t, "Earlier Codex mcp_approval_response record:\nmcp_approval_response rejected by the user", items[6].Get("content").Str)
+	require.Equal(t, "Earlier Codex agent_message record:\nagent_message", items[9].Get("content").Str)
+	require.Equal(t, "Earlier Codex agent_message record:\n检查结束\n找到七条记录", items[11].Get("content").Str)
+	for _, index := range []int{12, 13} {
+		require.Equal(t, "Earlier Codex tool_search_call record:\ntool_search_call", items[index].Get("content").Str)
+	}
+	// 只允许重建已知文本字段，其他字符串即使名叫 text 或 output 也属于私有载荷。
+	for _, secret := range []string{secretArg, secretOutput, secretToken, secretImage, secretAgent} {
+		require.NotContains(t, string(raw), secret)
+	}
 	// 归一化后的请求可以通过价格守卫完成媒体与类型检查。
 	require.NoError(t, validateRetailChat(raw, nil, true, ""))
 }
 
-// TestRetailCodexItemNoteBounds 验证单条说明有长度上限，避免历史回放按轮次放大体积。
+// TestRetailCodexItemNoteBounds 验证单条说明只由带长度上限的字段拼成，且没有可用字段时仍保留记录事实。
 func TestRetailCodexItemNoteBounds(t *testing.T) {
-	long := strings.Repeat("甲", retailCodexNoteLimit+50)
-	got, err := retailCodexItemNote(gjson.Parse(`{"type":"agent_message","content":"` + long + `"}`))
+	const agentPrefix = "Earlier Codex agent_message record:\n"
+	agentText := strings.Repeat("甲", retailCodexNoteLimit-2)
+	for _, sample := range []struct{ last, want string }{
+		{"乙", agentText + "\n乙"},
+		{"乙丙", agentText + "\n乙…"},
+	} {
+		item := gjson.Parse(`{"type":"agent_message","content":[{"type":"input_text","text":"` + agentText + `"},{"type":"input_text","text":"` + sample.last + `"}]}`)
+		message, err := retailCodexItemNote(item)
+		require.NoError(t, err)
+		require.Equal(t, agentPrefix+sample.want, gjson.GetBytes(message, "content").Str)
+	}
+	prefix := "Earlier Codex tool_search_call record:\n"
+	long := strings.Repeat("甲", 600)
+	got, err := retailCodexItemNote(gjson.Parse(`{"type":"tool_search_call","query":"` + long + `"}`))
 	require.NoError(t, err)
-	note := gjson.GetBytes(got, "content").Str
-	require.LessOrEqual(t, len([]rune(note)), retailCodexNoteLimit+len([]rune("Earlier Codex agent_message record:\n"))+1)
-	// 没有可读文字时也要保留“发生过”这一事实，且不回显原始载荷。
+	// 关键词按字节上限截断在 rune 边界，结果必须是原始文本的精确前缀。
+	require.Equal(t, prefix+"tool_search_call for "+strings.Repeat("甲", retailCodexNoteFieldLimit/3), gjson.GetBytes(got, "content").Str)
+	// 对象形态的参数不能当作正文，没有可用字段时只保留类型。
 	got, err = retailCodexItemNote(gjson.Parse(`{"type":"mcp_call","arguments":{"secret":"token"}}`))
 	require.NoError(t, err)
-	require.Contains(t, gjson.GetBytes(got, "content").Str, "mcp_call")
-	require.NotContains(t, gjson.GetBytes(got, "content").Str, "token")
+	require.Equal(t, "Earlier Codex mcp_call record:\nmcp_call", gjson.GetBytes(got, "content").Str)
+	// 超长工具名同样截断，并且不回显 server_label 里的私有内容。
+	got, err = retailCodexItemNote(gjson.Parse(`{"type":"mcp_call","name":"` + strings.Repeat("乙", 400) + `","server_label":"LEASE-SECRET-LABEL"}`))
+	require.NoError(t, err)
+	require.Equal(t, "Earlier Codex mcp_call record:\nmcp_call "+strings.Repeat("乙", retailCodexNoteFieldLimit/3), gjson.GetBytes(got, "content").Str)
+	// 多字节字符被切断时退回到合法 UTF-8 边界。
+	got, err = retailCodexItemNote(gjson.Parse(`{"type":"mcp_call","name":"` + strings.Repeat("字", 100) + `"}`))
+	require.NoError(t, err)
+	require.True(t, utf8.ValidString(gjson.GetBytes(got, "content").Str))
+	require.LessOrEqual(t, len(gjson.GetBytes(got, "content").Str), len("Earlier Codex mcp_call record:\nmcp_call ")+retailCodexNoteFieldLimit)
 }

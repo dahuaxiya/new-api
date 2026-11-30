@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -608,32 +609,6 @@ func TestRetailHTTPRelay(t *testing.T) {
 							require.EqualValues(t, 3, hits.Load())
 						}
 
-						// Codex 回放完整历史时仍会带上一轮的回复 ID。上面已经制造过未知引用，这里无法再次
-						// 生成合法引用，所以只核对真正的转换入口：私有工具记录必须折成标准条目。
-						codexInput := gjson.Parse(`[` +
-							`{"type":"tool_search_call","call_id":"ts_1","status":"completed","arguments":{"query":"linear"}},` +
-							`{"type":"tool_search_output","call_id":"ts_1","status":"completed","tools":[]},` +
-							`{"type":"mcp_call","id":"mcp_1","server_label":"linear","name":"list","arguments":"{}"},` +
-							`{"type":"mcp_list_tools","id":"mcp_2","server_label":"linear","tools":[]},` +
-							`{"type":"mcp_approval_request","id":"mcp_3","server_label":"linear","name":"write"},` +
-							`{"type":"mcp_approval_response","approval_request_id":"mcp_3","approve":true},` +
-							`{"type":"local_shell_call","call_id":"sh_1","status":"completed","action":{"type":"exec","command":["ls"]}},` +
-							`{"type":"local_shell_call_output","call_id":"sh_1","output":"a.txt"},` +
-							`{"type":"agent_message","id":"am_1","content":"child finished"}]`)
-						converted := httptest.NewRecorder()
-						convertCtx, _ := gin.CreateTestContext(converted)
-						convertCtx.Request = httptest.NewRequest(http.MethodPost, scenario.path, strings.NewReader(`{"model":"gpt-4o","input":`+codexInput.Raw+`}`))
-						t.Cleanup(func() { common.CleanupBodyStorage(convertCtx) })
-						require.NoError(t, service.PrepareRetailResponsesInput(convertCtx, []byte(codexInput.Raw)))
-						convertStorage, err := common.GetBodyStorage(convertCtx)
-						require.NoError(t, err)
-						body, err := convertStorage.Bytes()
-						require.NoError(t, err)
-						for _, item := range gjson.GetBytes(body, "input").Array() {
-							require.False(t, item.Get("type").Exists(), "input 仍保留契约外条目 %q", item.Get("type").Str)
-						}
-						require.Contains(t, string(body), "child finished")
-
 						// 另一个 Key 即使属于同一用户名下，也不能查询本 Key 在共享账号里的历史。
 						other := model.Token{UserId: user.Id, Key: common.GetUUID(), Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true, ServiceMode: "retail"}
 						require.NoError(t, model.DB.Create(&other).Error)
@@ -734,6 +709,55 @@ func TestRetailHTTPRelay(t *testing.T) {
 						require.Equal(t, wantQuota, user.Quota, step)
 					}
 				}
+				if priced && (scenario.name == "responses" || scenario.name == "responses_stream") {
+					// Codex 回放的工具搜索、MCP 和子代理记录不属于可计量的标准条目，
+					// 但也不能让整段历史被拒成 400。这里走真实 HTTP 入口，确认上游收到的是
+					// 折叠后的普通消息，且私有载荷不会随请求外发。
+					const codexSecret = "CODEX-PRIVATE-PAYLOAD"
+					codexInput := `[{"role":"user","content":"go"},` +
+						`{"type":"tool_search_call","call_id":"ts_1","status":"completed","arguments":{"query":"linear issues","token":"` + codexSecret + `"}},` +
+						`{"type":"tool_search_output","call_id":"ts_1","status":"completed","tools":[],"output":"` + codexSecret + `"},` +
+						`{"type":"mcp_call","id":"mcp_1","server_label":"linear","name":"list","arguments":"` + codexSecret + `","output":"` + codexSecret + `"},` +
+						`{"type":"mcp_list_tools","id":"mcp_2","server_label":"linear","tools":[{"name":"` + codexSecret + `"}]},` +
+						`{"type":"mcp_approval_request","id":"mcp_3","server_label":"linear","name":"write","approval_token":"` + codexSecret + `"},` +
+						`{"type":"mcp_approval_response","approval_request_id":"mcp_3","approve":true,"approval_token":"` + codexSecret + `"},` +
+						`{"type":"local_shell_call","call_id":"sh_1","status":"completed","action":{"type":"exec","command":["cat","` + codexSecret + `"]}},` +
+						`{"type":"local_shell_call_output","call_id":"sh_1","output":"` + codexSecret + `"},` +
+						`{"type":"agent_message","id":"am_1","content":[{"type":"input_text","text":"Child counted seven records."}],"internal_chat_message_metadata_passthrough":{"private":"` + codexSecret + `"}}]`
+					codexBefore := hits.Load()
+					codexReq := httptest.NewRequest("POST", scenario.path, strings.NewReader(`{"model":"gpt-4o","max_output_tokens":20,"stream":`+strconv.FormatBool(scenario.name == "responses_stream")+`,"input":`+codexInput+`}`))
+					codexReq.Header.Set("Authorization", "Bearer sk-"+token.Key)
+					codexReq.Header.Set("Content-Type", "application/json")
+					codexRecorder := httptest.NewRecorder()
+					engine.ServeHTTP(codexRecorder, codexReq)
+					require.Equal(t, http.StatusOK, codexRecorder.Code, codexRecorder.Body.String())
+					require.EqualValues(t, codexBefore+1, hits.Load())
+					upstreamBody := replayBody.Load().(string)
+					sent := gjson.Get(upstreamBody, "input").Array()
+					// 逐条核对顺序、角色与正文：私有条目各折成一条 assistant 消息，原文用户消息保持不变。
+					require.Len(t, sent, 10)
+					require.Equal(t, "user", sent[0].Get("role").Str)
+					require.Equal(t, "go", sent[0].Get("content").Str)
+					wantNotes := []string{
+						"Earlier Codex tool_search_call record:\ntool_search_call for linear issues",
+						"Earlier Codex tool_search_output record:\ntool_search_output",
+						"Earlier Codex mcp_call record:\nmcp_call list",
+						"Earlier Codex mcp_list_tools record:\nmcp_list_tools linear",
+						"Earlier Codex mcp_approval_request record:\nmcp_approval_request write",
+						"Earlier Codex mcp_approval_response record:\nmcp_approval_response approved by the user",
+						"Earlier Codex local_shell_call record:\nlocal_shell_call",
+						"Earlier Codex local_shell_call_output record:\nlocal_shell_call_output",
+						"Earlier Codex agent_message record:\nChild counted seven records.",
+					}
+					for index, want := range wantNotes {
+						item := sent[index+1]
+						require.False(t, item.Get("type").Exists(), "上游收到契约外条目 input.%d %q", index+1, item.Get("type").Str)
+						require.Equal(t, "assistant", item.Get("role").Str)
+						require.Equal(t, want, item.Get("content").Str)
+					}
+					require.NotContains(t, upstreamBody, codexSecret)
+				}
+
 				if priced && scenario.name == "responses_stream" {
 					// 模拟 Magpie 从目录补入比零售价表更大的上限。客户端收到可识别的 400，余额与出站次数保持原样。
 					badBody := strings.TrimSuffix(scenario.body, "}") + `,"max_output_tokens":128000}`
