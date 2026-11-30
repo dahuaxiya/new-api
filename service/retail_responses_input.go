@@ -207,19 +207,91 @@ func retailCodexHistoryMessage(item gjson.Result) (common.RawMessage, error) {
 		if err != nil || len(data) == 0 || len(data) > 4<<20 {
 			return nil, retailFieldError{"image_history_encoding", "result"}
 		}
-		text := "Previous image generation result.\n" + prompt.Str
-		// Codex 的结果也可能是 SVG。把源码当普通文本保留，不执行 XML，也不加载外部资源。
+		// 生成结果可能是 SVG。把源码当普通文本保留，不执行 XML，也不加载外部资源。
 		if utf8.Valid(data) && bytes.HasPrefix(bytes.TrimSpace(data), []byte("<svg")) {
-			return common.Marshal(map[string]string{"role": "assistant", "content": text + "\n" + string(data)})
+			return common.Marshal(map[string]string{"role": "assistant", "content": "Previous image generation result.\n" + prompt.Str + "\n" + string(data)})
 		}
 		_, format, err := decodeImageConfig(data)
 		if err != nil || (format != "png" && format != "jpeg" && format != "webp") {
 			return nil, retailFieldError{"image_history_format", "result"}
 		}
 		// Responses 用 user/input_image 承载输入图片。原字节仍经过同一组总大小、像素和出站一致性检查。
-		parts := []map[string]string{{"type": "input_text", "text": text}, {"type": "input_image", "image_url": "data:image/" + format + ";base64," + result.Str}}
-		return common.Marshal(map[string]any{"role": "user", "content": parts})
+		return common.Marshal(retailCodexImageMessage(result.Str, format, "Previous image generation result.\n"+prompt.Str))
+	case "tool_search_call", "tool_search_output", "mcp_call", "mcp_list_tools", "mcp_approval_request", "mcp_approval_response", "local_shell_call", "local_shell_call_output", "agent_message":
+		// Codex 会回放工具搜索、MCP 和子代理的调用记录。价格守卫只认可计量的标准条目，
+		// 这些类型若原样转发会被拒成 400 input.N.type，所以统一折成普通文字上下文。
+		return retailCodexItemNote(item)
 	default:
 		return nil, nil
 	}
+}
+
+// retailCodexImageMessage 把已校验的生成图片重建为可计量的 user 消息，文本与图片各占一个内容块。
+func retailCodexImageMessage(encoded, format, text string) map[string]any {
+	parts := []map[string]string{{"type": "input_text", "text": text}, {"type": "input_image", "image_url": "data:image/" + format + ";base64," + encoded}}
+	return map[string]any{"role": "user", "content": parts}
+}
+
+// retailCodexNoteLimit 限制单条历史说明的字符数。同一会话会反复回放全部历史，说明过长会按轮次重复
+// 放大体积并抬高 token 费用；这里的说明只是上下文线索，不需要保存完整载荷。
+const retailCodexNoteLimit = 2000
+
+// retailCodexItemNote 把 Codex 私有工具记录折成一条 assistant 文本说明。
+// 说明里只保留理解上下文必需的信息：该记录曾被使用这一事实，以及可能影响当前任务的说明文字。
+// 调用参数、工具输出、审批 token 和加密态都不转发；是否需要工具只看本轮顶层 tools，
+// 历史记录不能扩大采购能力，这一点与 additional_tools 的处理保持一致。
+func retailCodexItemNote(item gjson.Result) (common.RawMessage, error) {
+	kind := item.Get("type").Str
+	var parts []string
+	switch kind {
+	case "tool_search_call", "tool_search_output":
+		parts = append(parts, retailCodexNoteText(item.Get("arguments")), retailCodexNoteText(item.Get("query")))
+	case "agent_message":
+		parts = append(parts, retailCodexNoteText(item.Get("content")))
+	case "mcp_call", "mcp_list_tools", "local_shell_call":
+		name := item.Get("name").Str
+		if name == "" {
+			name = item.Get("server_label").Str
+		}
+		if name != "" {
+			parts = append(parts, kind+" "+name)
+		}
+	case "mcp_approval_request", "mcp_approval_response":
+		if approved := item.Get("approve"); approved.Type == gjson.True {
+			parts = append(parts, "approved by the user")
+		} else if approved.Type == gjson.False {
+			parts = append(parts, "rejected by the user")
+		}
+	}
+	note := ""
+	for _, part := range parts {
+		if part = strings.TrimSpace(part); part != "" {
+			note += part + "\n"
+		}
+	}
+	if note = strings.TrimSpace(note); note == "" {
+		// 没有可读文字时也保留该记录曾经发生过这一事实，否则模型会误以为从未调用过工具。
+		note = kind
+	}
+	if utf8.RuneCountInString(note) > retailCodexNoteLimit {
+		note = string([]rune(note)[:retailCodexNoteLimit]) + "…"
+	}
+	return common.Marshal(map[string]string{"role": "assistant", "content": "Earlier Codex " + kind + " record:\n" + note})
+}
+
+// retailCodexNoteText 从字符串或结构化载荷里取出可读文字。媒体与二进制字段一律不取，
+// 历史截图或文件内容不能借这条通道绕过媒体许可和大小限制。
+func retailCodexNoteText(value gjson.Result) string {
+	if !value.Exists() {
+		return ""
+	}
+	if value.Type == gjson.String {
+		return value.Str
+	}
+	for _, path := range []string{"text", "output", "query", "content"} {
+		if text := value.Get(path); text.Type == gjson.String {
+			return text.Str
+		}
+	}
+	return ""
 }

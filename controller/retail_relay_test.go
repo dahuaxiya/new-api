@@ -608,6 +608,32 @@ func TestRetailHTTPRelay(t *testing.T) {
 							require.EqualValues(t, 3, hits.Load())
 						}
 
+						// Codex 回放完整历史时仍会带上一轮的回复 ID。上面已经制造过未知引用，这里无法再次
+						// 生成合法引用，所以只核对真正的转换入口：私有工具记录必须折成标准条目。
+						codexInput := gjson.Parse(`[` +
+							`{"type":"tool_search_call","call_id":"ts_1","status":"completed","arguments":{"query":"linear"}},` +
+							`{"type":"tool_search_output","call_id":"ts_1","status":"completed","tools":[]},` +
+							`{"type":"mcp_call","id":"mcp_1","server_label":"linear","name":"list","arguments":"{}"},` +
+							`{"type":"mcp_list_tools","id":"mcp_2","server_label":"linear","tools":[]},` +
+							`{"type":"mcp_approval_request","id":"mcp_3","server_label":"linear","name":"write"},` +
+							`{"type":"mcp_approval_response","approval_request_id":"mcp_3","approve":true},` +
+							`{"type":"local_shell_call","call_id":"sh_1","status":"completed","action":{"type":"exec","command":["ls"]}},` +
+							`{"type":"local_shell_call_output","call_id":"sh_1","output":"a.txt"},` +
+							`{"type":"agent_message","id":"am_1","content":"child finished"}]`)
+						converted := httptest.NewRecorder()
+						convertCtx, _ := gin.CreateTestContext(converted)
+						convertCtx.Request = httptest.NewRequest(http.MethodPost, scenario.path, strings.NewReader(`{"model":"gpt-4o","input":`+codexInput.Raw+`}`))
+						t.Cleanup(func() { common.CleanupBodyStorage(convertCtx) })
+						require.NoError(t, service.PrepareRetailResponsesInput(convertCtx, []byte(codexInput.Raw)))
+						convertStorage, err := common.GetBodyStorage(convertCtx)
+						require.NoError(t, err)
+						body, err := convertStorage.Bytes()
+						require.NoError(t, err)
+						for _, item := range gjson.GetBytes(body, "input").Array() {
+							require.False(t, item.Get("type").Exists(), "input 仍保留契约外条目 %q", item.Get("type").Str)
+						}
+						require.Contains(t, string(body), "child finished")
+
 						// 另一个 Key 即使属于同一用户名下，也不能查询本 Key 在共享账号里的历史。
 						other := model.Token{UserId: user.Id, Key: common.GetUUID(), Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true, ServiceMode: "retail"}
 						require.NoError(t, model.DB.Create(&other).Error)
