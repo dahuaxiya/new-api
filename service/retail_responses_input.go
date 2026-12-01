@@ -18,8 +18,9 @@ import (
 
 // PrepareRetailResponsesInput 在报价前统一处理客户端和本地保存的 Responses 历史，使计量、重试与实际出站使用同一份内容。
 func PrepareRetailResponsesInput(c *gin.Context, input common.RawMessage) error {
+	limit := retailBodyLimit("/v1/responses")
 	history := c.GetString("retail_previous_history")
-	if len(input) > 8<<20 {
+	if len(input) > limit {
 		return retailFieldError{"body_too_large", "input"}
 	}
 	var err error
@@ -29,7 +30,7 @@ func PrepareRetailResponsesInput(c *gin.Context, input common.RawMessage) error 
 		if err != nil {
 			return err
 		}
-		if len(input) > 8<<20 {
+		if len(input) > limit {
 			return retailFieldError{"body_too_large", "input"}
 		}
 	}
@@ -105,7 +106,7 @@ func PrepareRetailResponsesInput(c *gin.Context, input common.RawMessage) error 
 	if err != nil {
 		return err
 	}
-	if storage.Size() > 8<<20 {
+	if storage.Size() > int64(limit) {
 		return retailFieldError{"body_too_large", "body"}
 	}
 	raw, err := storage.Bytes()
@@ -132,7 +133,7 @@ func PrepareRetailResponsesInput(c *gin.Context, input common.RawMessage) error 
 	if err != nil {
 		return err
 	}
-	if len(raw) > 8<<20 {
+	if len(raw) > limit {
 		return retailFieldError{"body_too_large", "body"}
 	}
 	replacement, err := common.CreateBodyStorage(raw)

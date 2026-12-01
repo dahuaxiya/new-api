@@ -14,6 +14,8 @@ const (
 	MsgRetailFieldInvalid         = "retail.field_invalid"
 	MsgRetailChatImageUnavailable = "retail.chat_image_unavailable"
 	MsgRetailFieldUnsupported     = "retail.field_unsupported"
+	MsgRetailImageSingleLimit     = "retail.image_single_limit"
+	MsgRetailImageTotalLimit      = "retail.image_total_limit"
 	MsgRetailBodyTooLarge         = "retail.body_too_large"
 	MsgRetailSiteValidationFailed = "retail.site_validation_failed"
 	MsgRetailInvalidRequest       = "retail.invalid_request"

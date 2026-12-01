@@ -22,6 +22,24 @@ import (
 // StudioReferenceLimit bounds the raw bytes independently of multipart headers.
 const StudioReferenceLimit = 50 << 20
 
+const retailSinglePictureBytes = 4 << 20
+
+// retailResponsesImageBytes bounds all decoded input images in one replay, including tool output.
+func retailResponsesImageBytes() int {
+	// The ingress template reserves room for at most 16 MiB of images plus text and Base64 framing.
+	return min(16, max(1, common.GetEnvOrDefault("RETAIL_RESPONSES_IMAGE_TOTAL_MIB", 16))) << 20
+}
+
+// retailBodyLimit sizes the JSON envelope by incoming endpoint, even after upstream protocol conversion.
+func retailBodyLimit(path string) int {
+	if path == "/v1/responses" {
+		// Round Base64 expansion up to whole MiB and leave 2 MiB for messages and tool metadata.
+		mib := retailResponsesImageBytes() >> 20
+		return max(8, (4*mib+2)/3+2) << 20
+	}
+	return 8 << 20
+}
+
 type studioReferenceKey struct{}
 
 // WithStudioReference carries a server-owned file through the internal relay; no HTTP header can set it.
@@ -145,6 +163,7 @@ func writeStudioJSONReference(writer *io.PipeWriter, file *os.File, size int64, 
 func retailResponsesPictures(raw []byte) (map[int]string, error) {
 	var pictures map[int]string
 	total := 0
+	limit := retailResponsesImageBytes()
 	for _, msg := range gjson.GetBytes(raw, "input").Array() {
 		parts := msg.Get("content")
 		kind := msg.Get("type").Str
@@ -162,7 +181,7 @@ func retailResponsesPictures(raw []byte) (map[int]string, error) {
 			if part.Get("file_id").Exists() {
 				return nil, retailFieldError{"image_file_reference", "file_id"}
 			}
-			if err := registerRetailPicture(&pictures, &total, uri); err != nil {
+			if err := registerRetailPicture(&pictures, &total, limit, uri); err != nil {
 				return nil, err
 			}
 		}
@@ -218,7 +237,12 @@ func retailChatPictures(raw []byte, allowed bool) (map[int]string, error) {
 			if detail.Exists() && detail.Str != "low" && detail.Str != "high" && detail.Str != "auto" && detail.Str != "original" {
 				return nil, retailFieldError{"image_detail", retailItemField(raw, part, "image_url.detail")}
 			}
-			if err := registerRetailPicture(&pictures, &total, part.Get("image_url.url").Str); err != nil {
+			if err := registerRetailPicture(&pictures, &total, retailSinglePictureBytes, part.Get("image_url.url").Str); err != nil {
+				var sizeErr *retailPictureSizeError
+				if errors.As(err, &sizeErr) {
+					sizeErr.field = retailItemField(raw, part, "image_url.url")
+					return nil, sizeErr
+				}
 				var field retailFieldError
 				if errors.As(err, &field) {
 					field.field = retailItemField(raw, part, "image_url.url")
@@ -256,7 +280,7 @@ func retailClaudePictures(raw []byte) (map[int]string, error) {
 			if item.Get("source.type").Str == "base64" {
 				uri = "data:" + item.Get("source.media_type").Str + ";base64," + item.Get("source.data").Str
 			}
-			if err := registerRetailPicture(&pictures, &total, uri); err != nil {
+			if err := registerRetailPicture(&pictures, &total, retailSinglePictureBytes, uri); err != nil {
 				return nil, err
 			}
 			continue
@@ -267,17 +291,34 @@ func retailClaudePictures(raw []byte) (map[int]string, error) {
 }
 
 // registerRetailPicture 验证一张内嵌图片并登记其在请求中的顺序。
-// 所有入站协议共用 4 MiB 原图总预算和 4000 万像素上限，估算前先限制 Base64 解码分配。
-func registerRetailPicture(pictures *map[int]string, total *int, uri string) error {
+// 单张图片的上限相同，历史回放的累计上限由入站端点决定。
+func registerRetailPicture(pictures *map[int]string, total *int, limit int, uri string) error {
 	prefix, payload, ok := strings.Cut(uri, ",")
 	if !ok || (prefix != "data:image/png;base64" && prefix != "data:image/jpeg;base64" && prefix != "data:image/webp;base64") {
 		return retailFieldError{"image_source_format", "image_url"}
 	}
-	if len(payload) > base64.StdEncoding.EncodedLen((4<<20)-*total) {
-		return retailFieldError{"image_byte_limit", "image_url"}
+	// Standard padded Base64 can represent three different byte counts at the same encoded length.
+	// Ignore MIME line breaks as DecodeString does, and subtract padding before allocating a decoder buffer.
+	if strings.ContainsAny(payload, "\r\n") {
+		payload = strings.NewReplacer("\r", "", "\n", "").Replace(payload)
+	}
+	if len(payload) == 0 || len(payload)%4 != 0 {
+		return retailFieldError{"image_base64_or_size", "image_url"}
+	}
+	size := len(payload) / 4 * 3
+	if strings.HasSuffix(payload, "==") {
+		size -= 2
+	} else if strings.HasSuffix(payload, "=") {
+		size--
+	}
+	if size > retailSinglePictureBytes {
+		return &retailPictureSizeError{retailFieldError{"image_single_byte_limit", "image_url"}, size, retailSinglePictureBytes}
+	}
+	if *total+size > limit {
+		return &retailPictureSizeError{retailFieldError{"image_total_byte_limit", "image_url"}, *total + size, limit}
 	}
 	data, err := base64.StdEncoding.DecodeString(payload)
-	if err != nil || len(data) == 0 || len(data) > (4<<20)-*total {
+	if err != nil || len(data) != size || size == 0 {
 		return retailFieldError{"image_base64_or_size", "image_url"}
 	}
 	cfg, format, err := decodeImageConfig(data)

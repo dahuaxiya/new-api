@@ -20,6 +20,11 @@ server {
         client_max_body_size 51m;
         include /etc/nginx/snippets/luobocode-retail-proxy.conf;
     }
+    # Base64 for 16 MiB of images plus JSON, tool metadata and messages.
+    location = /v1/responses {
+        client_max_body_size 24m;
+        include /etc/nginx/snippets/luobocode-retail-proxy.conf;
+    }
     location ~ ^/(api|v1|health)(/|$) {
         include /etc/nginx/snippets/luobocode-retail-proxy.conf;
     }

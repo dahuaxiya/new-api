@@ -55,9 +55,10 @@ func PrepareRetailPricing(c *gin.Context, info *relaycommon.RelayInfo) (bool, *t
 	if err != nil {
 		return true, retailRejection(c, "storage", "body_reader", err)
 	}
-	raw, err := io.ReadAll(io.LimitReader(reader, (8<<20)+1))
+	limit := retailBodyLimit(c.Request.URL.Path)
+	raw, err := io.ReadAll(io.LimitReader(reader, int64(limit)+1))
 	_ = reader.Close()
-	if err == nil && len(raw) > 8<<20 {
+	if err == nil && len(raw) > limit {
 		return true, retailRejection(c, "input", "body_too_large", retailFieldError{"body_too_large", "body"})
 	}
 	if err != nil {
@@ -387,9 +388,10 @@ func GuardRetailUpstream(c *gin.Context, req *http.Request, info *relaycommon.Re
 	if err != nil {
 		return err
 	}
-	raw, err := io.ReadAll(io.LimitReader(reader, (8<<20)+1))
+	limit := retailBodyLimit(c.Request.URL.Path)
+	raw, err := io.ReadAll(io.LimitReader(reader, int64(limit)+1))
 	_ = reader.Close()
-	if err != nil || len(raw) > 8<<20 || !gjson.ValidBytes(raw) {
+	if err != nil || len(raw) > limit || !gjson.ValidBytes(raw) {
 		return retailRejection(c, "dispatch", "dispatch_body", retailprice.ErrConfig)
 	}
 	if !checkRetailResponseOrigin(c, req, info, raw) {

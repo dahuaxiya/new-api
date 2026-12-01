@@ -25,6 +25,15 @@ func (e retailFieldError) Error() string { return e.rule }
 // Unwrap preserves the fail-closed sentinel used by validators shared with the dispatch guard.
 func (e retailFieldError) Unwrap() error { return retailprice.ErrConfig }
 
+// retailPictureSizeError carries only measured sizes and a server-defined field; never retain image data.
+type retailPictureSizeError struct {
+	retailFieldError
+	size, limit int
+}
+
+// Unwrap preserves the field and configuration classification for the dispatch guard.
+func (e *retailPictureSizeError) Unwrap() error { return e.retailFieldError }
+
 // retailItemField reconstructs the offending array position only on rejection. Object keys outside
 // the protocol vocabulary may be user data; fall back to the schema field instead of echoing them.
 func retailItemField(raw []byte, item gjson.Result, suffix string) string {
@@ -57,7 +66,7 @@ func retailRejection(c *gin.Context, stage, rule string, err error) *types.NewAP
 	var field retailFieldError
 	var api *types.NewAPIError
 	param := ""
-	// The global body limit can reject before the retail 8 MiB check; do not claim which limit fired.
+	// The global body limit can reject before the endpoint-specific retail check; do not claim which limit fired.
 	if common.IsRequestBodyTooLargeError(err) {
 		err = retailFieldError{"body_too_large", "body"}
 	}
@@ -72,7 +81,16 @@ func retailRejection(c *gin.Context, stage, rule string, err error) *types.NewAP
 	case errors.As(err, &field) && stage != "dispatch":
 		rule, param = field.rule, field.field
 		status, code, key := http.StatusBadRequest, "invalid_value", i18n.MsgRetailFieldInvalid
+		args := map[string]any{"Field": param}
+		var sizeErr *retailPictureSizeError
+		if errors.As(err, &sizeErr) {
+			args["Bytes"], args["LimitMiB"] = sizeErr.size, sizeErr.limit>>20
+		}
 		switch rule {
+		case "image_single_byte_limit":
+			key = i18n.MsgRetailImageSingleLimit
+		case "image_total_byte_limit":
+			key = i18n.MsgRetailImageTotalLimit
 		case "chat_image_input_unavailable":
 			code, key = "unsupported_parameter", i18n.MsgRetailChatImageUnavailable
 		case "unsupported_parameter", "unsupported_content_type", "unsupported_tool":
@@ -80,7 +98,7 @@ func retailRejection(c *gin.Context, stage, rule string, err error) *types.NewAP
 		case "body_too_large":
 			status, code, key = http.StatusRequestEntityTooLarge, "request_too_large", i18n.MsgRetailBodyTooLarge
 		}
-		msg := i18n.T(c, key, map[string]any{"Field": param})
+		msg := i18n.T(c, key, args)
 		api = types.WithOpenAIError(types.OpenAIError{Type: "invalid_request_error", Code: code, Param: param, Message: msg}, status, types.ErrOptionWithSkipRetry())
 	case stage == "dispatch" || errors.Is(err, retailprice.ErrConfig):
 		if errors.As(err, &field) {

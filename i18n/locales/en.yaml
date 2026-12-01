@@ -4,6 +4,8 @@ retail.endpoint_unsupported: "This endpoint is not available for retail API keys
 retail.field_invalid: "Invalid value or format for {{.Field}}."
 retail.chat_image_unavailable: "Image input is not enabled on this model route. Remove the image at {{.Field}} or use a route that accepts images."
 retail.field_unsupported: "This setting for {{.Field}} is unsupported. Remove or change it."
+retail.image_single_limit: "This image is {{.Bytes}} bytes. Reduce it to {{.LimitMiB}} MiB or less."
+retail.image_total_limit: "Images in this request total at least {{.Bytes}} bytes. The limit is {{.LimitMiB}} MiB, including history and tool previews. Use fewer images or thumbnails."
 retail.body_too_large: "Request exceeds the body size limit. Shorten the input and retry."
 retail.site_validation_failed: "The site could not validate this request for forwarding. Contact the administrator with the request ID."
 retail.invalid_request: "Invalid retail request"
