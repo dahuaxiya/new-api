@@ -531,3 +531,33 @@ export async function launchRetailGroup(
     throw new Error(getServerErrorMessage(error))
   }
 }
+
+/** Summarize the effective sale factors across all offers visible to the caller.
+ * @param product Complete catalog group, before any model or modality filter.
+ * @return A multiplier or range, or undefined when a quote is missing.
+ */
+export function groupSaleFactor(product: RetailCatalog['products'][number]) {
+  let min = Infinity
+  let max = 0
+  // A partial set of prices cannot establish the bounds for the whole group.
+  for (const model of product.models) {
+    const factor = Number(model.sale_factor)
+    if (!Number.isFinite(factor) || factor <= 0) return undefined
+    min = Math.min(min, factor)
+    max = Math.max(max, factor)
+  }
+  if (max === 0) return undefined
+  const low = Number(min.toPrecision(5))
+  const high = Number(max.toPrecision(5))
+  const estimate = low !== min || high !== max ? '≈' : ''
+  return low === high ? `${estimate}×${low}` : `${estimate}×${low}–×${high}`
+}
+
+/** Format the visible choice while keeping the product ID independent of price.
+ * @param product Group from the customer's catalog.
+ * @return Group name with its current effective multiplier when available.
+ */
+export function retailGroupLabel(product: RetailCatalog['products'][number]) {
+  const factor = groupSaleFactor(product)
+  return factor ? `${product.name} · ${factor}` : product.name
+}

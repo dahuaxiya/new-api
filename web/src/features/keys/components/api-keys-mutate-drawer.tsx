@@ -65,7 +65,10 @@ import {
 } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { getRetailCatalog } from '@/features/channels/retail-pricing-api'
+import {
+  getRetailCatalog,
+  retailGroupLabel,
+} from '@/features/channels/retail-pricing-api'
 import { getHosting, type HostingSelf } from '@/features/gpt-hosting/api'
 import { RelatedPolicyLink } from '@/features/system-settings/request-policies/related-policy-link'
 import { useStatus } from '@/hooks/use-status'
@@ -573,7 +576,7 @@ export function ApiKeysMutateDrawer({
                                 key={product.id}
                                 value={product.id}
                               >
-                                {product.name}
+                                {retailGroupLabel(product)}
                               </NativeSelectOption>
                             ))}
                           </NativeSelect>

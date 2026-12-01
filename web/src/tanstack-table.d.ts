@@ -21,6 +21,8 @@ import '@tanstack/react-table'
 declare module '@tanstack/react-table' {
   interface ColumnMeta<_TData, _TValue> {
     label?: string
+    /** 可直接点击表头循环排序，不打开列设置菜单。 */
+    directSort?: boolean
     description?: string
     className?: string
     pinned?: 'left' | 'right'

@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { type Column } from '@tanstack/react-table'
+import type { Column } from '@tanstack/react-table'
 import {
   ArrowDown as ArrowDownIcon,
   ArrowUp as ArrowUpIcon,
@@ -41,6 +41,10 @@ type DataTableColumnHeaderProps<TData, TValue> =
     title: React.ReactNode
   }
 
+/** 渲染表头；仅明确启用直接排序的列使用单击循环，其余列保留已有菜单。
+ * @param props 当前列、可见标题和容器样式。
+ * @return 静态标题、排序按钮或列设置菜单。
+ */
 export function DataTableColumnHeader<TData, TValue>({
   column,
   title,
@@ -49,6 +53,29 @@ export function DataTableColumnHeader<TData, TValue>({
   const { t } = useTranslation()
   if (!column.getCanSort()) {
     return <div className={cn(className)}>{title}</div>
+  }
+
+  const order = column.getIsSorted()
+  const Icon = order
+    ? { asc: ArrowUpIcon, desc: ArrowDownIcon }[order]
+    : CaretSortIcon
+  if (column.columnDef.meta?.directSort) {
+    return (
+      <button
+        type='button'
+        onClick={() => column.toggleSorting(undefined, false)}
+        className={cn(
+          'inline-flex h-8 items-center gap-1 rounded-sm hover:text-primary focus-visible:outline-2',
+          className
+        )}
+      >
+        {title}
+        <Icon
+          aria-hidden
+          className={cn('size-3', !order && 'text-muted-foreground/60')}
+        />
+      </button>
+    )
   }
 
   return (
@@ -64,13 +91,7 @@ export function DataTableColumnHeader<TData, TValue>({
           }
         >
           <span>{title}</span>
-          {column.getIsSorted() === 'desc' ? (
-            <ArrowDownIcon className='ms-2 h-4 w-4' />
-          ) : column.getIsSorted() === 'asc' ? (
-            <ArrowUpIcon className='ms-2 h-4 w-4' />
-          ) : (
-            <CaretSortIcon className='ms-2 h-4 w-4' />
-          )}
+          <Icon className='ms-2 h-4 w-4' />
         </DropdownMenuTrigger>
         <DropdownMenuContent align='start'>
           <DropdownMenuItem onClick={() => column.toggleSorting(false)}>

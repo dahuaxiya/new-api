@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Includes pending reservations": "Bao gồm số tiền tạm giữ chờ quyết toán",
     "Follow upstream model prices": "Theo giá mô hình của nhà cung cấp",
     "Use Xingxing peak and off-peak prices with the group margin. Each request keeps its quoted price.": "Dùng giá theo khung giờ của Xingxing và biên lợi nhuận nhóm. Giá được chốt cho từng yêu cầu.",
     "New requests will use the local price book.": "Yêu cầu mới sẽ dùng bảng giá nội bộ.",

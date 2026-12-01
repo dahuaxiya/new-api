@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Includes pending reservations": "未精算の仮押さえ額を含みます",
     "Follow upstream model prices": "上流のモデル単価に追従",
     "Use Xingxing peak and off-peak prices with the group margin. Each request keeps its quoted price.": "星行の時間帯別料金とグループの利益率を使い、リクエストごとに料金を固定します。",
     "New requests will use the local price book.": "新しいリクエストにはローカル料金表を使用します。",

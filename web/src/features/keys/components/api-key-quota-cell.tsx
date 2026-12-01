@@ -34,6 +34,53 @@ type ApiKeyQuotaCellProps = {
   variant?: 'table' | 'card'
 }
 
+/** 按密钥账本显示累计占用；零售预留在结算或释放后会回调，不能当作最终账单。
+ * @param props 当前行的密钥，金额来自列表返回的累计字段，与密钥名称及是否限额无关。
+ * @return 带显示单位的金额。
+ */
+export function ApiKeyUsedAmount({
+  apiKey,
+  exact = false,
+}: {
+  apiKey: ApiKey
+  exact?: boolean
+}) {
+  const { t, i18n } = useTranslation()
+  const currency = useSystemConfigStore((state) => state.config.currency)
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  // 零售钱包直接按人民币账本单位展示；传统密钥才使用全站显示币种与汇率。
+  const retail = apiKey.service_mode === 'retail'
+  let value: string
+  if (retail) {
+    const yuan = apiKey.used_quota / currency.quotaPerUnit
+    const formatter = new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency: 'CNY',
+      currencyDisplay: 'narrowSymbol',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: exact ? 20 : 2,
+    })
+    // 先比较账本金额，再按分舍入，避免把接近一分钱的非零用量计作整分。
+    value =
+      !exact && yuan > 0 && yuan < 0.01
+        ? `<${formatter.format(0.01)}`
+        : formatter.format(yuan)
+  } else {
+    value = formatQuotaWithCurrency(apiKey.used_quota, {
+      abbreviate: false,
+      locale,
+    })
+  }
+  return (
+    <span
+      className='whitespace-nowrap tabular-nums'
+      title={retail ? t('Includes pending reservations') : undefined}
+    >
+      {value}
+    </span>
+  )
+}
+
 export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
   const { t, i18n } = useTranslation()
   useSystemConfigStore((state) => state.config.currency)

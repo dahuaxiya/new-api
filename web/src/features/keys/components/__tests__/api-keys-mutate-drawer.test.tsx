@@ -122,6 +122,7 @@ function installApiFixtures(
                 models: [
                   {
                     id: 'retail-model',
+                    sale_factor: id === 'normal' ? '0.125' : '1',
                     tiers: [
                       {
                         up_to: 0,
@@ -426,6 +427,9 @@ test('retail creation needs only a name and shared call group', async () => {
     selector: '[data-slot="form-message"]',
   })
   expect(payloads).toHaveLength(0)
+  expect(
+    screen.getByRole('option', { name: 'gpt-normal · ×0.125' })
+  ).toHaveValue('normal')
   fireEvent.change(screen.getByLabelText('Call group'), {
     target: { value: 'normal' },
   })

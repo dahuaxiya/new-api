@@ -196,6 +196,9 @@ export type DataTablePageProps<TData> = {
    */
   applyHeaderSize?: boolean
 
+  /** 页面需要按内容而非默认比例分配列宽时，使用与可见列顺序一致的 colgroup。 */
+  colgroup?: React.ReactNode
+
   /**
    * Optional skeleton key prefix for stable React keys across re-renders.
    */
@@ -440,6 +443,7 @@ function renderMobile<TData>(
           emptyAction={props.emptyAction}
           skeletonKeyPrefix={props.skeletonKeyPrefix}
           renderRow={props.renderRow}
+          colgroup={props.colgroup}
           applyHeaderSize={props.applyHeaderSize}
           tableHeaderClassName={cn(
             '[background-color:var(--table-header)]',
@@ -539,6 +543,7 @@ function renderDesktop<TData>(
       emptyAction={props.emptyAction}
       skeletonKeyPrefix={props.skeletonKeyPrefix}
       renderRow={props.renderRow}
+      colgroup={props.colgroup}
       applyHeaderSize={props.applyHeaderSize}
       splitHeader={fixedHeight}
       tableContainerClassName={fixedHeight ? 'h-full min-h-0' : undefined}

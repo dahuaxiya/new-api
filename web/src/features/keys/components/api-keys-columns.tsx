@@ -30,16 +30,11 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { API_KEY_STATUSES } from '../constants'
 import type { ApiKey } from '../types'
+import { ApiKeyDetails } from './api-key-details'
 import { ApiKeyGroupCell } from './api-key-group-cell'
-import {
-  ApiKeyActivityCell,
-  ApiKeyTimestampCell,
-} from './api-key-timestamp-cell'
-import {
-  ApiKeyCell,
-  IpRestrictionsCell,
-  ModelLimitsCell,
-} from './api-keys-cells'
+import { ApiKeyUsedAmount } from './api-key-quota-cell'
+import { ApiKeyTimestampCell } from './api-key-timestamp-cell'
+import { ApiKeyCell } from './api-keys-cells'
 import { DataTableRowActions } from './data-table-row-actions'
 import { RetailKeyGroupCell } from './retail-key-group-cell'
 
@@ -65,13 +60,20 @@ function useGroupRatios(): Record<string, number | string> {
   return data ?? EMPTY_GROUP_RATIOS
 }
 
-/** Build key columns; retail routes are read from their price policies, while legacy keys retain account group display. */
+/** 桌面单行显示密钥及其调用分组，密钥列复用按需查看、复制的控件。
+ * @param now 用于格式化最后使用时间的当前时间戳（毫秒）。
+ * @return 密钥列表的列定义。
+ */
 export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
   const { t, i18n } = useTranslation()
   const groupRatios = useGroupRatios()
   const shouldReduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const justNowLabel = t('Just now')
+  const collator = useMemo(
+    () => new Intl.Collator(locale, { numeric: true, sensitivity: 'base' }),
+    [locale]
+  )
   return useMemo<ColumnDef<ApiKey>[]>(
     () => [
       {
@@ -97,55 +99,34 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         ),
         enableSorting: false,
         enableHiding: false,
-        size: 40,
+        size: 30,
       },
       {
         accessorKey: 'name',
         header: t('Name'),
         cell: ({ row }) => (
-          <div>
-            <span className='font-medium'>{row.getValue('name')}</span>
-            {row.original.service_mode === 'retail' && (
-              <div className='text-muted-foreground text-xs'>
-                {t('Pay as you go API')}
-              </div>
-            )}
+          <div className='truncate font-medium' title={row.original.name}>
+            {row.original.name}
           </div>
         ),
-        size: 180,
-        meta: { mobileTitle: true },
+        size: 140,
+        enableHiding: false,
+        sortDescFirst: false,
+        sortingFn: (a, b) => collator.compare(a.original.name, b.original.name),
+        meta: { mobileTitle: true, directSort: true },
       },
       {
-        accessorKey: 'status',
-        header: t('Status'),
-        cell: ({ row }) => {
-          const statusConfig =
-            API_KEY_STATUSES[row.getValue('status') as number]
-          if (!statusConfig) return null
-          return (
-            <StatusBadge
-              label={t(statusConfig.label)}
-              variant={statusConfig.variant}
-              copyable={false}
-              className='-ml-1.5'
-            />
-          )
-        },
-        filterFn: (row, id, value) => value.includes(String(row.getValue(id))),
-        size: 120,
-        meta: { mobileBadge: true },
-      },
-      {
-        id: 'key',
-        accessorKey: 'key',
+        id: 'masked_key',
         header: t('API Key'),
         cell: ({ row }) => <ApiKeyCell apiKey={row.original} />,
+        size: 196,
         enableSorting: false,
-        size: 260,
+        meta: { mobileHidden: true },
       },
       {
         accessorKey: 'group',
-        header: t('Group'),
+        enableSorting: false,
+        header: `${t('Group')} / ${t('Multiplier')}`,
         cell: ({ row }) => {
           const apiKey = row.original
           if (apiKey.service_mode === 'retail') {
@@ -161,76 +142,92 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
             />
           )
         },
-        size: 220,
+        // 给厂商标志留出固定位置，长分组名与倍率仍能同行显示。
+        size: 208,
         meta: { mobileHidden: true },
       },
       {
-        id: 'model_limits',
-        accessorKey: 'model_limits',
-        header: t('Models'),
-        cell: ({ row }) => <ModelLimitsCell apiKey={row.original} />,
+        accessorKey: 'used_quota',
+        sortDescFirst: true,
+        meta: { directSort: true },
+        header: t('Total usage'),
+        cell: ({ row }) => <ApiKeyUsedAmount apiKey={row.original} />,
+        size: 84,
+      },
+      {
+        accessorKey: 'status',
         enableSorting: false,
-        size: 160,
-        meta: { mobileHidden: true },
-      },
-      {
-        id: 'allow_ips',
-        accessorKey: 'allow_ips',
-        header: t('IP Restriction'),
-        cell: ({ row }) => <IpRestrictionsCell apiKey={row.original} />,
-        enableSorting: false,
-        size: 160,
-        meta: { mobileHidden: true },
-      },
-      {
-        id: 'activity_time',
-        accessorKey: 'created_time',
-        header: t('Time'),
-        cell: ({ row }) => (
-          <ApiKeyActivityCell apiKey={row.original} now={now} />
-        ),
-        size: 220,
-        meta: { mobileHidden: true },
-      },
-      {
-        accessorKey: 'expired_time',
-        header: t('Expires'),
+        header: t('Status'),
         cell: ({ row }) => {
-          const expiredTime = row.getValue('expired_time') as number
-          if (expiredTime === -1) {
-            return (
-              <StatusBadge
-                label={t('Never')}
-                variant='neutral'
-                copyable={false}
-                className='-ml-1.5'
-              />
-            )
-          }
+          const statusConfig =
+            API_KEY_STATUSES[row.getValue('status') as number]
+          if (!statusConfig) return null
           return (
-            <ApiKeyTimestampCell
-              timestamp={expiredTime}
-              now={now}
-              locale={locale}
-              justNowLabel={justNowLabel}
-              className={
-                expiredTime * 1000 <= now
-                  ? 'text-destructive'
-                  : 'text-muted-foreground'
-              }
+            <StatusBadge
+              label={t(statusConfig.label)}
+              variant={statusConfig.variant}
+              copyable={false}
+              className='-ml-1.5'
             />
           )
         },
-        size: 180,
-        meta: { mobileHidden: true },
+        filterFn: (row, id, value) => value.includes(String(row.getValue(id))),
+        size: 86,
+        meta: { mobileBadge: true },
+      },
+      {
+        // 未用过的密钥不参与早晚比较，升降序均放在有记录的密钥之后。
+        accessorFn: (row) =>
+          row.accessed_time > 0 ? row.accessed_time : undefined,
+        sortUndefined: 'last',
+        sortDescFirst: true,
+        meta: { directSort: true },
+        id: 'last_used',
+        header: t('Last Used'),
+        cell: ({ row }) => (
+          <div className='text-xs'>
+            <ApiKeyTimestampCell
+              timestamp={row.original.accessed_time}
+              now={now}
+              locale={locale}
+              justNowLabel={justNowLabel}
+            />
+          </div>
+        ),
+        enableHiding: false,
+        size: 110,
+      },
+      {
+        // 新列使用独立标识，旧版默认隐藏 created_time 的偏好不会遮住它。
+        id: 'created_at',
+        accessorFn: (row) =>
+          row.created_time > 0 ? row.created_time : undefined,
+        header: t('Created'),
+        sortingFn: 'basic',
+        sortDescFirst: true,
+        sortUndefined: 'last',
+        meta: { directSort: true },
+        cell: ({ getValue }) => (
+          <ApiKeyTimestampCell
+            timestamp={getValue<number | undefined>() ?? 0}
+            format='absolute'
+            justNowLabel={justNowLabel}
+          />
+        ),
+        size: 158,
       },
       {
         id: 'actions',
         header: () => t('Actions'),
-        cell: ({ row }) => <DataTableRowActions row={row} />,
+        cell: ({ row }) => (
+          <div className='flex items-center gap-2'>
+            <ApiKeyDetails apiKey={row.original} now={now} />
+            <DataTableRowActions row={row} />
+          </div>
+        ),
         meta: { pinned: 'right' as const },
       },
     ],
-    [t, now, groupRatios, shouldReduceMotion, locale, justNowLabel]
+    [t, now, groupRatios, shouldReduceMotion, locale, justNowLabel, collator]
   )
 }

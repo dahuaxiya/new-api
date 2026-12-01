@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Includes pending reservations": "Includes pending reservations",
     "Follow upstream model prices": "Follow upstream model prices",
     "Use Xingxing peak and off-peak prices with the group margin. Each request keeps its quoted price.": "Use Xingxing peak and off-peak prices with the group margin. Each request keeps its quoted price.",
     "New requests will use the local price book.": "New requests will use the local price book.",

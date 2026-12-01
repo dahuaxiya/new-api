@@ -32,18 +32,28 @@ import type {
 // API Key Management
 // ============================================================================
 
-// Get paginated API keys list
+/** 读取当前用户的一页脱敏密钥。
+ * @param params 页码从 1 开始，每页最多 100 条。
+ * @param signal 页面切换时可中止请求。
+ * @return 服务端分页结果。
+ */
 export async function getApiKeys(
-  params: GetApiKeysParams = {}
+  params: GetApiKeysParams = {},
+  signal?: AbortSignal
 ): Promise<GetApiKeysResponse> {
   const { p = 1, size = 10 } = params
-  const res = await api.get(`/api/token/?p=${p}&size=${size}`)
+  const res = await api.get(`/api/token/?p=${p}&size=${size}`, { signal })
   return res.data
 }
 
-// Search API keys by keyword or token (with pagination)
+/** 在当前用户的密钥中按服务端搜索规则分页查询。
+ * @param params 名称或密钥筛选及分页参数。
+ * @param signal 筛选条件改变后取消旧请求。
+ * @return 匹配的脱敏记录和总数。
+ */
 export async function searchApiKeys(
-  params: SearchApiKeysParams
+  params: SearchApiKeysParams,
+  signal?: AbortSignal
 ): Promise<GetApiKeysResponse> {
   const { keyword = '', token = '', p, size } = params
   const queryParams = new URLSearchParams()
@@ -51,7 +61,9 @@ export async function searchApiKeys(
   if (token) queryParams.set('token', token)
   if (p != null) queryParams.set('p', String(p))
   if (size != null) queryParams.set('size', String(size))
-  const res = await api.get(`/api/token/search?${queryParams.toString()}`)
+  const res = await api.get(`/api/token/search?${queryParams.toString()}`, {
+    signal,
+  })
   return res.data
 }
 

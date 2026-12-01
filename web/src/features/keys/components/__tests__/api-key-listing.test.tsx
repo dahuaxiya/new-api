@@ -257,6 +257,12 @@ function KeysPage() {
 async function renderKeysPage(status = 1, overrides: Partial<ApiKey> = {}) {
   let currentKey = { ...key, status, ...overrides }
   vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/retail/catalog') {
+      return { data: { success: true, data: { products: [] } } }
+    }
+    if (url === `/api/retail/keys/${currentKey.id}/pricing`) {
+      return { data: { success: true, data: { revision: 0, policy: {} } } }
+    }
     if (url.startsWith('/api/token/')) {
       return {
         data: { success: true, data: { items: [currentKey], total: 1 } },
@@ -300,55 +306,146 @@ async function renderKeysPage(status = 1, overrides: Partial<ApiKey> = {}) {
   return { post, put }
 }
 
-it('combines creation and last use while keeping expiry, models and IP restrictions separate', async () => {
-  await renderKeysPage()
-  for (const name of ['Name', 'API Key', 'Group', 'Models', 'IP Restriction']) {
-    expect(screen.getByRole('columnheader', { name })).toBeInTheDocument()
+it('keeps identity, route and spending first; details do not fetch a secret', async () => {
+  const { post } = await renderKeysPage()
+  const headers = screen
+    .getAllByRole('columnheader')
+    .map((cell) => cell.textContent?.trim())
+  expect(headers.slice(1)).toEqual([
+    'Name',
+    'API Key',
+    'Group / Multiplier',
+    'Total usage',
+    'Status',
+    'Last Used',
+    'Created',
+    'Actions',
+  ])
+  const trigger = screen.getByRole('button', { name: 'Details' })
+  trigger.focus()
+  await userEvent.keyboard('{Enter}')
+  const details = await screen.findByRole('dialog')
+  for (const label of ['Created', 'Expires', 'Models', 'IP Restriction']) {
+    expect(within(details).getByText(label)).toBeVisible()
   }
-  expect(screen.getByRole('columnheader', { name: 'Time' })).toBeInTheDocument()
-  expect(
-    screen.getByRole('columnheader', { name: 'Expires' })
-  ).toBeInTheDocument()
-  const timeCell = screen.getByRole('cell', { name: /Created.*Last Used/ })
-  expect(within(timeCell).getByText('Last Used')).toBeInTheDocument()
-  expect(
-    screen.queryByRole('columnheader', { name: /Quota/ })
-  ).not.toBeInTheDocument()
-  expect(
-    screen.queryByRole('button', { name: /Remaining 80;/ })
-  ).not.toBeInTheDocument()
+  await userEvent.keyboard('{Escape}')
+  await waitFor(() => expect(trigger).toHaveFocus())
+  expect(post).not.toHaveBeenCalled()
 })
 
-it('restores dates hidden by the old default and preserves unrelated column preferences', async () => {
+/** 第二个接口分页里放入两笔不足一分钱的用量，首屏应按原始金额排序。 */
+it('sorts the complete masked list before pagination and restores default order', async () => {
+  await renderKeysPage()
+  const rows = Array.from({ length: 102 }, (_, i) => ({
+    ...key,
+    id: 500 + i,
+    name: `Key ${i + 1}`,
+    used_quota: Math.max(0, i - 99),
+    accessed_time: i === 100 ? now : 0,
+    created_time: i ? now + i : 0,
+  }))
+  const read = vi.mocked(api.get).mockImplementation(async (url) => {
+    if (!url.startsWith('/api/token/')) {
+      return { data: { success: true, data: {} } }
+    }
+    const params = new URL(url, 'https://example.org').searchParams
+    const size = Number(params.get('size')),
+      offset = (Number(params.get('p')) - 1) * size
+    return {
+      data: {
+        success: true,
+        data: { items: rows.slice(offset, offset + size), total: rows.length },
+      },
+    }
+  })
+  const header = (name: string) => screen.getByRole('columnheader', { name })
+  const clickHeader = (name: string) =>
+    fireEvent.click(within(header(name)).getByRole('button'))
+  const first = () => screen.getAllByRole('row')[1]
+  clickHeader('Total usage')
+  await waitFor(() =>
+    expect(within(first()).getByText('Key 102')).toBeVisible()
+  )
+  expect(header('Total usage')).toHaveAttribute('aria-sort', 'descending')
+  expect(read.mock.calls.some(([url]) => url.includes('p=2&size=100'))).toBe(
+    true
+  )
+  clickHeader('Last Used')
+  expect(within(first()).getByText('Key 101')).toBeVisible()
+  clickHeader('Created')
+  expect(within(first()).getByText('Key 102')).toBeVisible()
+  expect(
+    within(first()).getByText(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/)
+  ).toHaveAttribute('datetime', new Date((now + 101) * 1000).toISOString())
+  clickHeader('Created')
+  expect(within(first()).getByText('Key 2')).toBeVisible()
+  clickHeader('Name')
+  expect(within(first()).getByText('Key 1')).toBeVisible()
+  clickHeader('Name')
+  expect(within(first()).getByText('Key 102')).toBeVisible()
+  clickHeader('Name')
+  expect(header('Name')).not.toHaveAttribute('aria-sort')
+})
+
+it.each([
+  [true, 125, '<¥0.01', '¥0.00025'],
+  [false, 0, '¥0.00', '¥0.00'],
+  [true, 4999, '<¥0.01', '¥0.009998'],
+  [true, 5000, '¥0.01', '¥0.01'],
+  [true, 617283, '¥1.23', '¥1.234566'],
+] as const)(
+  'shows lifetime retail spending for unlimited=%s',
+  async (unlimited, used, amount, exactAmount) => {
+    await renderKeysPage(1, {
+      service_mode: 'retail',
+      used_quota: used,
+      unlimited_quota: unlimited,
+    })
+    expect(
+      screen.getByRole('columnheader', { name: 'Total usage' })
+    ).toBeVisible()
+    expect(
+      screen.getByTitle('Includes pending reservations')
+    ).toHaveTextContent(amount)
+    await userEvent.click(screen.getByRole('button', { name: 'Details' }))
+    const details = await screen.findByRole('dialog')
+    expect(
+      within(details).getByText(exactAmount, { exact: true })
+    ).toBeVisible()
+  }
+)
+
+it('keeps last use and details accessible with legacy hidden date preferences', async () => {
   localStorage.setItem(
     'api-keys:column-visibility',
     JSON.stringify({
       created_time: false,
       accessed_time: false,
       expired_time: false,
-      model_limits: false,
+      group: false,
     })
   )
   await renderKeysPage()
-  expect(screen.getByRole('columnheader', { name: 'Time' })).toBeInTheDocument()
+  expect(screen.getByRole('columnheader', { name: 'Last Used' })).toBeVisible()
+  expect(screen.getByRole('columnheader', { name: 'Created' })).toBeVisible()
   expect(
-    screen.getByRole('columnheader', { name: 'Expires' })
-  ).toBeInTheDocument()
-  expect(
-    screen.queryByRole('columnheader', { name: 'Models' })
+    screen.queryByRole('columnheader', { name: 'Group / Multiplier' })
   ).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Details' })).toBeVisible()
 })
 
 it.each([
   [1, 'Disable', 2, 'Disabled'],
   [2, 'Enable', 1, 'Enabled'],
 ])(
-  'keeps status %s toggling at its original row button without fetching a full key',
+  'toggles status %s from the menu without fetching a full key',
   async (status, action, nextStatus, nextLabel) => {
     const { post, put } = await renderKeysPage(status)
     const user = userEvent.setup()
-    const button = screen.getByRole('button', { name: action })
-    act(() => button.focus())
+    expect(screen.queryByRole('button', { name: action })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    const item = screen.getByRole('menuitem', { name: action })
+    act(() => item.focus())
     await user.keyboard('{Enter}')
     await waitFor(() =>
       expect(put).toHaveBeenCalledWith('/api/token/?status_only=true', {
@@ -364,7 +461,8 @@ it.each([
 it('keeps expired status when the server refuses reactivation', async () => {
   const { put, post } = await renderKeysPage(3)
   put.mockResolvedValue({ data: { success: false, message: 'Token expired' } })
-  await userEvent.click(screen.getByRole('button', { name: 'Enable' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Enable' }))
   await screen.findByText('Token expired')
   expect(screen.getByText('Expired')).toBeInTheDocument()
   expect(screen.queryByText('Enabled')).not.toBeInTheDocument()
@@ -414,12 +512,20 @@ it('keeps mobile key information without quota displays', async () => {
     ).not.toBeInTheDocument()
     expect(screen.queryByText('80')).not.toBeInTheDocument()
     expect(screen.queryByText('120')).not.toBeInTheDocument()
-    expect(screen.getByText(zh.translation['Created'])).toBeInTheDocument()
+    expect(
+      screen.queryByText(zh.translation['Created'])
+    ).not.toBeInTheDocument()
+    await userEvent.click(
+      screen.getByRole('button', {
+        name: `${zh.translation['Details']}: production`,
+      })
+    )
+    expect(screen.getByText(zh.translation['Created'])).toBeVisible()
     expect(screen.getByText(zh.translation['Last Used'])).toBeInTheDocument()
     expect(screen.getByText(zh.translation['Expires'])).toBeInTheDocument()
     expect(
-      screen.queryByText(zh.translation['Group'], { exact: true })
-    ).not.toBeInTheDocument()
+      screen.getByText(zh.translation['Group'], { exact: true })
+    ).toBeInTheDocument()
     expect(screen.getByText('default')).toBeInTheDocument()
     expect(screen.getByText('1x')).toBeInTheDocument()
     expect(screen.getByText(zh.translation['Models'])).toBeInTheDocument()
@@ -449,15 +555,10 @@ it('hides unlimited mobile quota while keeping model and IP details accessible',
     screen.queryByRole('button', { name: /Unlimited; Used amount/ })
   ).not.toBeInTheDocument()
   expect(screen.queryByText('4,490.16')).not.toBeInTheDocument()
-  await userEvent.click(screen.getByRole('button', { name: /Models: 2 model/ }))
-  let details = await screen.findByRole('dialog')
+  await userEvent.click(screen.getByRole('button', { name: /^Details:/ }))
+  const details = await screen.findByRole('dialog')
   expect(within(details).getByText('model-alpha')).toBeVisible()
   expect(within(details).getByText('model-beta-with-a-long-name')).toBeVisible()
-  await userEvent.keyboard('{Escape}')
-  await userEvent.click(
-    screen.getByRole('button', { name: /IP Restriction: 2 IP/ })
-  )
-  details = await screen.findByRole('dialog')
   expect(within(details).getByText('192.0.2.1')).toBeVisible()
   expect(within(details).getByText('2001:db8::1')).toBeVisible()
 })
@@ -509,7 +610,7 @@ it('displays the saved retail call group and opens its policy', async () => {
       </QueryClientProvider>
     </I18nextProvider>
   )
-  fireEvent.click(await screen.findByRole('button', { name: 'gpt-normal' }))
+  fireEvent.click(await screen.findByRole('button', { name: /^gpt-normal/ }))
   expect(screen.getByLabelText('dialog selection')).toHaveTextContent(
     'price-limits:7'
   )

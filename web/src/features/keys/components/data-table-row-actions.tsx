@@ -73,10 +73,16 @@ function getServerAddress(): string {
 }
 
 type DataTableRowActionsProps<TData> = {
+  compact?: boolean
   row: Row<TData>
 }
 
+/** 在更多菜单里执行启停；手机把编辑也放在菜单内，给密钥和金额留出空间。
+ * @param props 当前密钥行和紧凑模式。
+ * @return 操作菜单和桌面编辑按钮。
+ */
 export function DataTableRowActions<TData>({
+  compact = false,
   row,
 }: DataTableRowActionsProps<TData>) {
   const { t } = useTranslation()
@@ -138,10 +144,8 @@ export function DataTableRowActions<TData>({
     [resolveRealKey, apiKey.id, serverAddress, t]
   )
 
-  const handleToggleStatus = async (
-    event?: React.MouseEvent<HTMLButtonElement>
-  ) => {
-    event?.stopPropagation()
+  /** 只有后端接受状态更新后才刷新列表，拒绝重新启用时继续显示原状态。 */
+  const handleToggleStatus = async () => {
     const newStatus = isEnabled
       ? API_KEY_STATUS.DISABLED
       : API_KEY_STATUS.ENABLED
@@ -174,52 +178,45 @@ export function DataTableRowActions<TData>({
 
   return (
     <div className='-ml-1.5 flex items-center gap-1'>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              variant='ghost'
-              size='icon-sm'
-              onClick={handleToggleStatus}
-              disabled={isTogglingStatus}
-              aria-label={toggleLabel}
-              className={
-                isEnabled
-                  ? 'text-destructive hover:text-destructive'
-                  : 'text-emerald-600 hover:text-emerald-600 dark:text-emerald-400 dark:hover:text-emerald-400'
-              }
-            />
-          }
-        >
-          {statusIcon}
-        </TooltipTrigger>
-        <TooltipContent>{toggleLabel}</TooltipContent>
-      </Tooltip>
-
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              variant='ghost'
-              size='icon-sm'
-              onClick={() => {
-                setCurrentRow(apiKey)
-                setOpen('update')
-              }}
-              aria-label={t('Edit')}
-            />
-          }
-        >
-          <Edit />
-        </TooltipTrigger>
-        <TooltipContent>{t('Edit')}</TooltipContent>
-      </Tooltip>
+      {!compact && (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant='ghost'
+                size='icon-sm'
+                onClick={() => {
+                  setCurrentRow(apiKey)
+                  setOpen('update')
+                }}
+                aria-label={t('Edit')}
+              />
+            }
+          >
+            <Edit />
+          </TooltipTrigger>
+          <TooltipContent>{t('Edit')}</TooltipContent>
+        </Tooltip>
+      )}
 
       <DataTableRowActionMenu
         ariaLabel={t('Open menu')}
         contentClassName='w-[200px]'
         modal={false}
       >
+        {compact && (
+          <DropdownMenuItem
+            onClick={() => {
+              setCurrentRow(apiKey)
+              setOpen('update')
+            }}
+          >
+            {t('Edit')}
+            <DropdownMenuShortcut>
+              <Edit size={16} />
+            </DropdownMenuShortcut>
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem
           disabled={isRealKeyLoading}
           onClick={async () => {
@@ -298,6 +295,13 @@ export function DataTableRowActions<TData>({
           </DropdownMenuSub>
         )}
         <DropdownMenuSeparator />
+        <DropdownMenuItem
+          disabled={isTogglingStatus}
+          onClick={handleToggleStatus}
+        >
+          {toggleLabel}
+          <DropdownMenuShortcut>{statusIcon}</DropdownMenuShortcut>
+        </DropdownMenuItem>
         <DropdownMenuItem
           onClick={() => {
             setCurrentRow(apiKey)

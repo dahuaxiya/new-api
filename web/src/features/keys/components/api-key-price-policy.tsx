@@ -31,7 +31,17 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
   getRetailCatalog,
+  groupSaleFactor,
+  retailGroupLabel,
   getRetailKeyPolicy,
   putRetailKeyPolicy,
   putRetailKeyGroup,
@@ -41,6 +51,8 @@ import {
 } from '@/features/channels/retail-pricing-api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { useAuthStore } from '@/stores/auth-store'
+
+import { RetailFactorBadge, RetailGroupIcon } from './retail-key-group-cell'
 
 /** Load an owner's price policy and catalog only while the key dialog is open. */
 export function ApiKeyPricePolicy(props: {
@@ -166,20 +178,20 @@ function StudioBudgetEditor(props: {
   })
   return (
     <form
-      className="space-y-5 p-1"
+      className='space-y-5 p-1'
       inert={mutation.isPending ? true : undefined}
       aria-busy={mutation.isPending}
       onSubmit={form.handleSubmit((submitted) => mutation.mutate(submitted))}
     >
       {!props.catalog.enabled && (
-        <p className="text-muted-foreground text-sm">
+        <p className='text-muted-foreground text-sm'>
           {t('New priced requests are currently paused')}
         </p>
       )}
-      <div className="space-y-2">
-        <Label htmlFor="key-price-product">{t('Call group')}</Label>
+      <div className='space-y-2'>
+        <Label htmlFor='key-price-product'>{t('Call group')}</Label>
         <NativeSelect
-          id="key-price-product"
+          id='key-price-product'
           value={policy.product_id || ''}
           onChange={(e) => {
             setPolicy({
@@ -188,37 +200,37 @@ function StudioBudgetEditor(props: {
             })
           }}
         >
-          <NativeSelectOption value="">
+          <NativeSelectOption value=''>
             {t('Select a call group')}
           </NativeSelectOption>
           {props.catalog.products.map((item) => (
             <NativeSelectOption value={item.id} key={item.id}>
-              {item.name}
+              {retailGroupLabel(item)}
             </NativeSelectOption>
           ))}
         </NativeSelect>
       </div>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div className="space-y-2">
-          <Label htmlFor="key-max-request">
+      <div className='grid gap-4 sm:grid-cols-2'>
+        <div className='space-y-2'>
+          <Label htmlFor='key-max-request'>
             {t('Maximum request charge (CNY)')}
           </Label>
           <Input
-            id="key-max-request"
-            inputMode="decimal"
+            id='key-max-request'
+            inputMode='decimal'
             value={policy.max_request_cny}
             onChange={(e) =>
               setPolicy({ ...policy, max_request_cny: e.target.value })
             }
           />
         </div>
-        <div className="space-y-2">
-          <Label htmlFor="key-daily-budget">
+        <div className='space-y-2'>
+          <Label htmlFor='key-daily-budget'>
             {t('Daily budget (CNY, UTC)')}
           </Label>
           <Input
-            id="key-daily-budget"
-            inputMode="decimal"
+            id='key-daily-budget'
+            inputMode='decimal'
             value={policy.daily_budget_cny}
             onChange={(e) =>
               setPolicy({ ...policy, daily_budget_cny: e.target.value })
@@ -226,20 +238,20 @@ function StudioBudgetEditor(props: {
           />
         </div>
       </div>
-      <p className="text-muted-foreground text-sm">
+      <p className='text-muted-foreground text-sm'>
         {t(
           'The wallet reserves the maximum context and output cost, then returns the unused amount after settlement.'
         )}
       </p>
       {Object.keys(form.formState.errors).length > 0 && (
-        <p role="alert" className="text-destructive text-sm">
+        <p role='alert' className='text-destructive text-sm'>
           {t(
             'Enter nonnegative prices with up to eight decimals and positive budgets'
           )}
         </p>
       )}
       <Button
-        type="submit"
+        type='submit'
         disabled={
           mutation.isPending ||
           !product ||
@@ -250,6 +262,29 @@ function StudioBudgetEditor(props: {
         {t('Save changes')}
       </Button>
     </form>
+  )
+}
+
+/** 下拉菜单和当前值共用三列网格，让图标、名称和倍率在每个选项中对齐。
+ * @param props 来自可选目录的分组；未给出报价时沿用只显示分组名的约定。
+ * @return 厂商标志、分组名和当前有效倍率。
+ */
+function GroupChoiceLabel({
+  product,
+}: {
+  product: RetailCatalog['products'][number]
+}) {
+  const factor = groupSaleFactor(product)
+  return (
+    <span className='grid w-full min-w-0 grid-cols-[16px_minmax(0,1fr)_64px] items-center gap-2'>
+      <RetailGroupIcon product={product} />
+      <span className='min-w-0 truncate' title={product.name}>
+        {product.name}
+      </span>
+      <span className='min-w-0 justify-self-end text-right'>
+        <RetailFactorBadge factor={factor} />
+      </span>
+    </span>
   )
 }
 
@@ -267,6 +302,9 @@ function CallGroupEditor(props: {
   const [productId, setProductId] = useState(
     props.saved.policy.product_id || ''
   )
+  const selectedProduct = props.catalog.products.find(
+    (item) => item.id === productId
+  )
   const mutation = useMutation({
     mutationFn: (selected: string) =>
       putRetailKeyGroup(props.tokenId, props.saved.revision, selected),
@@ -278,7 +316,7 @@ function CallGroupEditor(props: {
   })
   return (
     <form
-      className="space-y-5 p-1"
+      className='space-y-5 p-1'
       onSubmit={(event) => {
         event.preventDefault()
         if (
@@ -289,31 +327,54 @@ function CallGroupEditor(props: {
         }
       }}
     >
-      <div className="space-y-2">
-        <Label htmlFor="key-call-group">{t('Call group')}</Label>
-        <NativeSelect
-          id="key-call-group"
-          value={productId}
+      <div className='space-y-2'>
+        <Label htmlFor='key-call-group'>{t('Call group')}</Label>
+        <Select
+          value={selectedProduct?.id ?? null}
           disabled={mutation.isPending}
-          onChange={(event) => setProductId(event.target.value)}
+          onValueChange={(id) => setProductId(id ?? '')}
         >
-          <NativeSelectOption value="">
-            {t('Select a call group')}
-          </NativeSelectOption>
-          {props.catalog.products.map((product) => (
-            <NativeSelectOption key={product.id} value={product.id}>
-              {product.name}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
+          <SelectTrigger id='key-call-group' className='max-w-full min-w-48'>
+            <SelectValue placeholder={t('Select a call group')}>
+              {selectedProduct && (
+                <GroupChoiceLabel product={selectedProduct} />
+              )}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent
+            className='w-max max-w-[calc(100vw-2rem)] min-w-[var(--anchor-width)]'
+            align='start'
+            alignItemWithTrigger={false}
+          >
+            <SelectGroup>
+              {props.catalog.products.map((product) => {
+                const factor = groupSaleFactor(product)
+                const accessibleLabel = factor
+                  ? retailGroupLabel(product)
+                  : `${product.name}, ${t('Rate unavailable')}`
+                return (
+                  <SelectItem
+                    key={product.id}
+                    value={product.id}
+                    label={accessibleLabel}
+                    aria-label={accessibleLabel}
+                    className='min-w-0'
+                  >
+                    <GroupChoiceLabel product={product} />
+                  </SelectItem>
+                )
+              })}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
       </div>
       {props.catalog.products.length === 0 && (
-        <p role="status">
+        <p role='status'>
           {t('No call groups are available. Contact the administrator.')}
         </p>
       )}
       <Button
-        type="submit"
+        type='submit'
         disabled={
           mutation.isPending ||
           !props.catalog.products.some((product) => product.id === productId)

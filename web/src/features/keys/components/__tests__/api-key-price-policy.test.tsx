@@ -24,6 +24,7 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -41,7 +42,7 @@ const prices = {
 }
 
 /** Use real form validation and dialog semantics; fake only HTTP responses. */
-function openPolicy(empty = false) {
+function openPolicy(empty = false, showQuoteChoices = false) {
   useAuthStore.getState().auth.setUser({ id: 2, username: 'customer', role: 1 })
   vi.spyOn(api, 'get').mockImplementation(async (url) => ({
     data: {
@@ -56,8 +57,30 @@ function openPolicy(empty = false) {
                 name: 'Standard',
                 models: empty
                   ? []
-                  : [{ id: 'test-model', tiers: [{ up_to: 1000, prices }] }],
+                  : [
+                      {
+                        id: 'gpt-4.1',
+                        official_model: 'gpt-4.1',
+                        sale_factor: showQuoteChoices ? '0.15' : undefined,
+                        tiers: [{ up_to: 1000, prices }],
+                      },
+                    ],
               },
+              ...(showQuoteChoices
+                ? [
+                    {
+                      id: 'claude',
+                      name: 'Claude',
+                      models: [
+                        {
+                          id: 'claude-sonnet',
+                          official_model: 'claude-sonnet',
+                          tiers: [{ up_to: 1000, prices }],
+                        },
+                      ],
+                    },
+                  ]
+                : []),
             ],
           }
         : {
@@ -86,18 +109,33 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
 })
 
+it('keeps quoted rates visible and marks groups without a current quote', async () => {
+  openPolicy(false, true)
+  await userEvent.click(
+    await screen.findByRole('combobox', { name: 'Call group' })
+  )
+
+  expect(
+    screen.getByRole('option', { name: 'Standard · ×0.15' })
+  ).toHaveTextContent('×0.15')
+  expect(
+    screen.getByRole('option', { name: 'Claude, Rate unavailable' })
+  ).toHaveTextContent('—')
+})
+
 /** Existing keys can select a group directly, including keys without a previous pricing policy. */
 it('saves only the selected group and revision without customer budgets or price consent', async () => {
   const put = vi
     .spyOn(api, 'put')
     .mockResolvedValue({ data: { success: true } })
   const close = openPolicy()
-  fireEvent.change(
-    await screen.findByRole('combobox', { name: 'Call group' }),
-    {
-      target: { value: 'standard' },
-    }
+  await userEvent.click(
+    await screen.findByRole('combobox', { name: 'Call group' })
   )
+  await userEvent.click(
+    await screen.findByRole('option', { name: /^Standard/ })
+  )
+  expect(put).not.toHaveBeenCalled()
   expect(screen.queryByText('Use current prices as ceilings')).toBeNull()
   expect(screen.queryByLabelText('Maximum request charge (CNY)')).toBeNull()
   expect(screen.queryByLabelText('Daily budget (CNY, UTC)')).toBeNull()
@@ -121,11 +159,11 @@ it('keeps the selected group open when the server rejects the save', async () =>
     },
   })
   const close = openPolicy()
-  fireEvent.change(
-    await screen.findByRole('combobox', { name: 'Call group' }),
-    {
-      target: { value: 'standard' },
-    }
+  await userEvent.click(
+    await screen.findByRole('combobox', { name: 'Call group' })
+  )
+  await userEvent.click(
+    await screen.findByRole('option', { name: /^Standard/ })
   )
   fireEvent.click(screen.getByRole('button', { name: 'Save' }))
   await waitFor(() => expect(api.put).toHaveBeenCalled())
@@ -133,7 +171,7 @@ it('keeps the selected group open when the server rejects the save', async () =>
     expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
   )
   expect(close).not.toHaveBeenCalled()
-  expect(screen.getByRole('combobox', { name: 'Call group' })).toHaveValue(
-    'standard'
-  )
+  expect(
+    screen.getByRole('combobox', { name: 'Call group' })
+  ).toHaveTextContent('Standard')
 })

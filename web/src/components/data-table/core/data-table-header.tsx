@@ -57,6 +57,20 @@ export function DataTableHeader<TData>({
               key={header.id}
               colSpan={header.colSpan}
               data-column-id={header.column.id}
+              aria-sort={
+                (
+                  {
+                    asc: 'ascending',
+                    desc: 'descending',
+                    false: undefined,
+                  } as const
+                )[
+                  String(header.column.getIsSorted()) as
+                    | 'asc'
+                    | 'desc'
+                    | 'false'
+                ]
+              }
               className={cn(
                 'relative',
                 getColumnClassName?.(header.column.id, 'header')

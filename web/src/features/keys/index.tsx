@@ -25,7 +25,9 @@ import { ApiKeysPrimaryButtons } from './components/api-keys-primary-buttons'
 import { ApiKeysProvider } from './components/api-keys-provider'
 import { ApiKeysTable } from './components/api-keys-table'
 
-/** 展示密钥管理；官方订阅额度统一在数据看板查看。 */
+/** 密钥页沿用控制台的内容边距，表内各列的间距由列定义控制。
+ * @return 使用侧栏旁可用宽度的密钥管理页。
+ */
 export function ApiKeys() {
   const { t } = useTranslation()
   return (

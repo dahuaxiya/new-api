@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Includes pending reservations": "Включает зарезервированные суммы до расчёта",
     "Follow upstream model prices": "Следовать ценам моделей поставщика",
     "Use Xingxing peak and off-peak prices with the group margin. Each request keeps its quoted price.": "Цена фиксируется для каждого запроса по тарифу Xingxing и марже группы.",
     "New requests will use the local price book.": "Новые запросы будут использовать местный тариф.",

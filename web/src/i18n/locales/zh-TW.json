@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Includes pending reservations": "含待結算的預留金額",
     "Follow upstream model prices": "跟隨上游模型單價",
     "Use Xingxing peak and off-peak prices with the group margin. Each request keeps its quoted price.": "依星行尖離峰價與本組毛利報價，每筆請求鎖定當次價格。",
     "New requests will use the local price book.": "新請求將使用本站價目表。",
