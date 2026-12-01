@@ -12,7 +12,8 @@ services:
     environment:
       SITE_MODE: retail
       GPT_HOSTING_ENABLED: 'false'
-      SQLITE_PATH: /data/new-api.db
+      # SQLITE_PATH 替换整个 DSN。保留项目默认的并发参数，避免长读事务阻塞登录写入。
+      SQLITE_PATH: '/data/new-api.db?_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)&_txlock=immediate'
       RETAIL_RELAY_CONFIG: /run/new-api/retail.json
       BATCH_UPDATE_ENABLED: 'false'
       MEMORY_CACHE_ENABLED: 'false'
