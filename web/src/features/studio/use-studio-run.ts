@@ -21,7 +21,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import { api } from '@/lib/api'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
-import type { StudioForm } from './api'
+import { supportsImageCompression, type StudioForm } from './api'
 import {
   isStudioMedia,
   readStudioMedia,
@@ -326,8 +326,12 @@ export function useStudioRun(
         : {}),
       ...(record.mode === 'image'
         ? {
-            outputFormat: input.outputFormat,
-            ...(input.outputFormat !== 'png' && input.outputCompression !== ''
+            // 接口没有 auto 编码；省略时沿用工作台后端默认格式（当前为 PNG）。
+            ...(input.outputFormat === 'auto'
+              ? {}
+              : { outputFormat: input.outputFormat }),
+            ...(supportsImageCompression(input.outputFormat) &&
+            input.outputCompression !== ''
               ? { outputCompression: Number(input.outputCompression) }
               : {}),
           }

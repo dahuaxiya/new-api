@@ -61,6 +61,15 @@ it('exposes failed video retrieval and retries without submitting another genera
   expect(revoke).toHaveBeenCalledWith('blob:retried-video')
 })
 
+/** 无效的历史地址不能让视频停在加载中，也不能对该地址发请求。 */
+it('rejects an unreadable saved video without loading it', () => {
+  const get = vi.spyOn(api, 'get')
+  render(<StudioResultVideo id='1' video='legacy' label='source' />)
+  expect(screen.getByRole('alert')).toBeVisible()
+  expect(screen.queryByRole('status')).toBeNull()
+  expect(get).not.toHaveBeenCalled()
+})
+
 /** 离屏图片不发请求，进入视口后请求缩略图。 */
 it('loads private previews only after they become visible', async () => {
   vi.spyOn(authSession, 'getFreshAuthHeaders').mockResolvedValue({})

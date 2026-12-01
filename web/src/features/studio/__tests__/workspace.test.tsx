@@ -476,6 +476,25 @@ it('sends the pinned frame separately from ordered references and removes unsupp
   )
 })
 
+/** 普通视频草稿不占用声音选项空间；只有已选声音才开放下一槽。 */
+it('reveals voices progressively in advanced video settings', async () => {
+  mount(true, { video: true })
+  await screen.findByLabelText('Model')
+  fireEvent.click(screen.getByRole('tab', { name: 'Video generation' }))
+  fireEvent.change(screen.getByLabelText('Model'), {
+    target: { value: 'grok-imagine-video-1.5' },
+  })
+  expect(screen.queryByRole('combobox', { name: /Voice/ })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Advanced Settings' }))
+  fireEvent.change(screen.getByRole('combobox', { name: /Voice 1/ }), {
+    target: { value: 'eve' },
+  })
+  expect(screen.getByRole('combobox', { name: /Voice 2/ })).toBeVisible()
+  expect(screen.queryByRole('combobox', { name: /Voice 3/ })).toBeNull()
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Silent' }))
+  expect(screen.queryByRole('combobox', { name: /Voice/ })).toBeNull()
+})
+
 it('resets 1080p when switching from Grok 1.5 to the original video model', async () => {
   mount(true, { video: true })
   await screen.findByLabelText('Model')
@@ -1223,6 +1242,36 @@ it('submits custom image dimensions, quality, format and compression', async () 
   )
 })
 
+/** 自动尺寸和画质可直接提交，返回自动格式后不能发送上次手动设置的压缩率。 */
+it('defaults image settings to auto without forcing an encoder or compression', async () => {
+  mount(true)
+  fireEvent.click(await screen.findByRole('tab', { name: 'Image generation' }))
+  fireEvent.change(screen.getByLabelText('Model'), {
+    target: { value: 'image-model' },
+  })
+  for (const label of ['Image size', 'Quality', 'Output format']) {
+    expect(screen.getByLabelText(label)).toHaveValue('auto')
+  }
+  const format = screen.getByLabelText('Output format')
+  fireEvent.change(format, { target: { value: 'jpeg' } })
+  fireEvent.change(screen.getByLabelText('Output compression (%)'), {
+    target: { value: '20' },
+  })
+  fireEvent.change(format, { target: { value: 'auto' } })
+  expect(screen.queryByLabelText('Output compression (%)')).toBeNull()
+  fireEvent.change(screen.getByLabelText('Prompt'), {
+    target: { value: 'Auto garden' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Generate image' }))
+  await screen.findByRole('img', { name: 'Auto garden' })
+  const payload = vi
+    .mocked(api.post)
+    .mock.calls.find(([url]) => url.includes('/runs/'))?.[1]
+  expect(payload).toMatchObject({ size: 'auto', quality: 'auto' })
+  expect(payload).not.toHaveProperty('outputFormat')
+  expect(payload).not.toHaveProperty('outputCompression')
+})
+
 /** 手机上在底部弹层改参数，关闭后同一份表单仍按新设置发送。 */
 it('keeps mobile image settings outside the composer and uses them after closing', async () => {
   vi.stubGlobal('innerWidth', 360)
@@ -1269,8 +1318,8 @@ it('resets unsupported options when switching to a basic image model', async () 
   })
 
   fireEvent.change(model, { target: { value: 'basic-image' } })
-  expect(size).toHaveValue('1024x1024')
-  expect(quality).toHaveValue('medium')
+  expect(size).toHaveValue('auto')
+  expect(quality).toHaveValue('auto')
   expect(screen.queryByLabelText('Custom resolution')).toBeNull()
   expect(screen.queryByLabelText('Output format')).toBeNull()
 

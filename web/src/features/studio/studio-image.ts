@@ -51,6 +51,8 @@ export async function readStudioMedia(
   const { data } = await api.get<Blob>(path, {
     params: preview ? { preview: '1' } : undefined,
     responseType: 'blob',
+    // 视频要等整个文件下载后才能播放，传输挂起时回到可重试状态，不重发生成请求。
+    ...(path.endsWith('/video') ? { timeout: 120_000 } : {}),
     signal,
     disableDuplicate: true,
   })

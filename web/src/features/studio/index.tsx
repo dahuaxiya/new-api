@@ -38,6 +38,7 @@ import { useTranslation } from 'react-i18next'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -75,6 +76,7 @@ import {
   getStudio,
   openStudio,
   studioFormSchema,
+  supportsImageCompression,
   validImageDimensions,
   type StudioForm,
 } from './api'
@@ -184,7 +186,10 @@ function StudioSession(props: { identity: string }) {
   )
 }
 
-/** Wallet workspace sends directly using server-enforced budgets and the selected call group. */
+/** 在当前会话内编辑草稿；展示设置不会提交生成请求。
+ * @param props 当前登录身份及该身份恢复出的本地记录。
+ * @return 包含结果、草稿和按模式显示的生成设置的工作台。
+ */
 function StudioWorkspace(props: {
   identity: string
   storageKey: string | null
@@ -208,6 +213,8 @@ function StudioWorkspace(props: {
   const [videoSourceError, setVideoSourceError] = useState(false)
   const frameInput = useRef<HTMLInputElement>(null)
   const refsInput = useRef<HTMLInputElement>(null)
+  const lastFrameInput = useRef<HTMLInputElement>(null)
+  const keyframeInput = useRef<HTMLInputElement>(null)
   const [quotes, setQuotes] = useState<TextQuote[]>([])
   const [pins, setPins] = useState<ImagePin[]>([])
   const [imageNote, setImageNote] = useState('')
@@ -339,10 +346,10 @@ function StudioWorkspace(props: {
         initial?.entries.at(-1)?.model ||
         '',
       maxTokens: defaultOutputLimit,
-      size: '1024x1024',
-      quality: 'medium',
+      size: 'auto',
+      quality: 'auto',
       customSize: '',
-      outputFormat: 'png',
+      outputFormat: 'auto',
       outputCompression: '',
     },
   })
@@ -425,16 +432,15 @@ function StudioWorkspace(props: {
   }, [mode, selectedVideo, form, hasVideoGuidance, maxVideoDuration])
   useEffect(() => {
     if (mode !== 'image' || !selectedModelId || extendedImage) return
-    // Synchronize the form after its current options become unavailable.
+    // 只清除新模型不能使用的显式选项；自动留在表单中，提交时再解析为模型支持的值。
     if (
-      !['1024x1024', '1024x1536', '1536x1024'].includes(form.getValues('size'))
+      !['auto', '1024x1024', '1024x1536', '1536x1024'].includes(
+        form.getValues('size')
+      )
     ) {
-      form.setValue('size', '1024x1024')
+      form.setValue('size', 'auto')
     }
-    if (form.getValues('quality') === 'auto') {
-      form.setValue('quality', 'medium')
-    }
-    form.setValue('outputFormat', 'png')
+    form.setValue('outputFormat', 'auto')
     form.clearErrors(['size', 'outputCompression'])
   }, [mode, selectedModelId, extendedImage, form])
   const [draftEpoch, setDraftEpoch] = useState(0)
@@ -727,7 +733,7 @@ function StudioWorkspace(props: {
       }
       const compression = Number(input.outputCompression)
       if (
-        input.outputFormat !== 'png' &&
+        supportsImageCompression(input.outputFormat) &&
         input.outputCompression !== '' &&
         (!Number.isInteger(compression) || compression < 0 || compression > 100)
       ) {
@@ -830,54 +836,139 @@ function StudioWorkspace(props: {
   let generationOptions
   if (mode === 'video') {
     generationOptions = (
-      <div className='flex flex-wrap items-center gap-2'>
-        <Label htmlFor='studio-video-duration'>
-          {videoOperation === 'extend'
-            ? t('Extension duration (seconds)')
-            : t('Duration (seconds)')}
-        </Label>
-        <Input
-          id='studio-video-duration'
-          disabled={Boolean(videoSource) && videoOperation !== 'extend'}
-          className='w-20'
-          type='number'
-          min={videoOperation === 'extend' ? 2 : 1}
-          max={videoOperation === 'extend' ? 10 : maxVideoDuration}
-          {...form.register('videoDuration', { valueAsNumber: true })}
-        />
-        <NativeSelect
-          disabled={Boolean(videoSource)}
-          aria-label={t('Video resolution')}
-          {...form.register('videoResolution')}
-        >
-          {Object.keys(selected?.video?.prices ?? { '480p': '' })
-            .filter((r) => !hasVideoGuidance || r !== '1080p')
-            .map((resolution) => (
-              <NativeSelectOption key={resolution} value={resolution}>
-                {resolution}
-              </NativeSelectOption>
-            ))}
-        </NativeSelect>
-        <NativeSelect
-          disabled={Boolean(
-            videoSource ||
-            (videoImages.firstFrame &&
-              !hasVideoRefs &&
-              !videoImages.lastFrame &&
-              !videoImages.keyframes?.length &&
-              !videoImages.voices?.length)
-          )}
-          aria-label={t('Aspect ratio')}
-          {...form.register('videoAspectRatio')}
-        >
-          {['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3'].map((ratio) => (
-            <NativeSelectOption key={ratio} value={ratio}>
-              {ratio}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
+      <div className='grid grid-cols-2 gap-x-3 gap-y-3 py-1 sm:grid-cols-3'>
+        <div className='grid content-start gap-1.5'>
+          <Label
+            htmlFor='studio-video-duration'
+            className='text-muted-foreground text-xs'
+          >
+            {videoOperation === 'extend'
+              ? t('Extension duration (seconds)')
+              : t('Duration (seconds)')}
+          </Label>
+          <Input
+            id='studio-video-duration'
+            disabled={Boolean(videoSource) && videoOperation !== 'extend'}
+            className='h-8 w-full'
+            type='number'
+            min={videoOperation === 'extend' ? 2 : 1}
+            max={videoOperation === 'extend' ? 10 : maxVideoDuration}
+            {...form.register('videoDuration', { valueAsNumber: true })}
+          />
+        </div>
+        <div className='grid content-start gap-1.5'>
+          <Label
+            htmlFor='studio-video-resolution'
+            className='text-muted-foreground text-xs'
+          >
+            {t('Video resolution')}
+          </Label>
+          <NativeSelect
+            disabled={Boolean(videoSource)}
+            id='studio-video-resolution'
+            className='w-full'
+            {...form.register('videoResolution')}
+          >
+            {Object.keys(selected?.video?.prices ?? { '480p': '' })
+              .filter((r) => !hasVideoGuidance || r !== '1080p')
+              .map((resolution) => (
+                <NativeSelectOption key={resolution} value={resolution}>
+                  {resolution}
+                </NativeSelectOption>
+              ))}
+          </NativeSelect>
+        </div>
+        <div className='grid content-start gap-1.5'>
+          <Label
+            htmlFor='studio-video-aspect'
+            className='text-muted-foreground text-xs'
+          >
+            {t('Aspect ratio')}
+          </Label>
+          <NativeSelect
+            disabled={Boolean(
+              videoSource ||
+              (videoImages.firstFrame &&
+                !hasVideoRefs &&
+                !videoImages.lastFrame &&
+                !videoImages.keyframes?.length &&
+                !videoImages.voices?.length)
+            )}
+            id='studio-video-aspect'
+            className='w-full'
+            {...form.register('videoAspectRatio')}
+          >
+            {['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3'].map(
+              (ratio) => (
+                <NativeSelectOption key={ratio} value={ratio}>
+                  {ratio}
+                </NativeSelectOption>
+              )
+            )}
+          </NativeSelect>
+        </div>
+        {model === 'grok-imagine-video-1.5' && !videoSource && (
+          <div
+            role='group'
+            aria-label={t('Audio')}
+            className='col-span-full grid grid-cols-2 items-start gap-3 border-t pt-3 sm:grid-cols-3'
+          >
+            <div className='col-span-full flex items-center justify-between'>
+              <span className='text-sm font-medium'>{t('Audio')}</span>
+              <label className='flex cursor-pointer items-center gap-2 text-sm'>
+                <Checkbox
+                  disabled={referenceBlocked}
+                  checked={Boolean(videoImages.silent)}
+                  onCheckedChange={(silent) =>
+                    setVideoImages((current) => ({
+                      ...current,
+                      silent,
+                      voices: silent ? [] : current.voices,
+                    }))
+                  }
+                />
+                {t('Silent')}
+              </label>
+            </div>
+            {!videoImages.silent &&
+              Array.from(
+                { length: Math.min(3, (videoImages.voices?.length ?? 0) + 1) },
+                (_, index) => (
+                  <label
+                    key={index}
+                    className='text-muted-foreground grid gap-1.5 text-xs'
+                  >
+                    {t('Voice')} {index + 1}
+                    <NativeSelect
+                      className='text-foreground w-full'
+                      disabled={referenceBlocked}
+                      value={videoImages.voices?.[index] ?? ''}
+                      onChange={(event) => {
+                        // 声音槽按顺序提交，清空某个槽时也移除其后的声音。
+                        const voices = (videoImages.voices ?? []).slice(
+                          0,
+                          index
+                        )
+                        if (event.target.value) voices.push(event.target.value)
+                        setVideoImages({ ...videoImages, voices })
+                      }}
+                    >
+                      <NativeSelectOption value=''>
+                        {t('Default')}
+                      </NativeSelectOption>
+                      {['eve', 'ara', 'rex', 'sal', 'leo'].map((voice) => (
+                        <NativeSelectOption key={voice} value={voice}>
+                          {voice}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </label>
+                )
+              )}
+          </div>
+        )}
         {form.formState.errors.videoDuration && (
-          <p role='alert' className='text-destructive w-full text-sm'>
+          <p role='alert' className='text-destructive col-span-full text-sm'>
             {t('Select a supported video duration and resolution.')}
           </p>
         )}
@@ -888,9 +979,7 @@ function StudioWorkspace(props: {
       mode === 'image' ? (
         <div className='flex flex-wrap items-center gap-2'>
           <NativeSelect aria-label={t('Image size')} {...form.register('size')}>
-            {selected?.reference_image && (
-              <NativeSelectOption value='auto'>{t('Auto')}</NativeSelectOption>
-            )}
+            <NativeSelectOption value='auto'>{t('Auto')}</NativeSelectOption>
             <NativeSelectOption value='1024x1024'>
               1:1 · 1024 × 1024
             </NativeSelectOption>
@@ -930,9 +1019,7 @@ function StudioWorkspace(props: {
           )}
 
           <NativeSelect aria-label={t('Quality')} {...form.register('quality')}>
-            {selected?.reference_image && (
-              <NativeSelectOption value='auto'>{t('Auto')}</NativeSelectOption>
-            )}
+            <NativeSelectOption value='auto'>{t('Auto')}</NativeSelectOption>
             <NativeSelectOption value='low'>{t('Low')}</NativeSelectOption>
             <NativeSelectOption value='medium'>
               {t('Medium')}
@@ -945,17 +1032,20 @@ function StudioWorkspace(props: {
                 aria-label={t('Output format')}
                 {...form.register('outputFormat')}
               >
+                <NativeSelectOption value='auto'>
+                  {t('Auto')}
+                </NativeSelectOption>
                 <NativeSelectOption value='png'>PNG</NativeSelectOption>
                 <NativeSelectOption value='jpeg'>JPEG</NativeSelectOption>
                 <NativeSelectOption value='webp'>WebP</NativeSelectOption>
               </NativeSelect>
-              {outputFormat !== 'png' && (
+              {supportsImageCompression(outputFormat) && (
                 <Input
                   type='number'
                   min={0}
                   max={100}
                   step={1}
-                  placeholder='0–100'
+                  placeholder={t('Auto')}
                   className='w-24'
                   aria-label={t('Output compression (%)')}
                   {...form.register('outputCompression')}
@@ -1269,6 +1359,8 @@ function StudioWorkspace(props: {
               duration={form.watch('videoDuration') ?? 1}
               frameInput={frameInput}
               refsInput={refsInput}
+              lastFrameInput={lastFrameInput}
+              keyframeInput={keyframeInput}
               value={videoImages}
               onChange={setVideoImages}
               onBlocked={setReferenceBlocked}
@@ -1417,6 +1509,23 @@ function StudioWorkspace(props: {
                         <ImageIcon />
                         {t('Reference images')}
                       </DropdownMenuItem>
+                      {model === 'grok-imagine-video-1.5' && !videoSource && (
+                        <>
+                          <DropdownMenuItem
+                            onClick={() => lastFrameInput.current?.click()}
+                          >
+                            <ImageIcon />
+                            {t('Last frame')}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            disabled={(videoImages.keyframes?.length ?? 0) >= 4}
+                            onClick={() => keyframeInput.current?.click()}
+                          >
+                            <ImageIcon />
+                            {t('Keyframe')}
+                          </DropdownMenuItem>
+                        </>
+                      )}
                     </>
                   ) : (
                     <DropdownMenuItem
@@ -1564,6 +1673,7 @@ function StudioWorkspace(props: {
                 {settingsButton}
                 <div
                   id='studio-generation-options'
+                  hidden={!optionsOpen && !form.formState.errors.maxTokens}
                   className={
                     optionsOpen || form.formState.errors.maxTokens
                       ? 'order-last w-full border-t px-2.5 pt-2 pb-1'
@@ -1601,7 +1711,11 @@ function StudioWorkspace(props: {
             ) : (
               <Button
                 type='submit'
-                className='size-9 rounded-full'
+                className={
+                  mode === 'video'
+                    ? 'h-9 shrink-0 gap-1.5 rounded-full px-3'
+                    : 'size-9 rounded-full'
+                }
                 disabled={
                   !available ||
                   referenceBlocked ||
@@ -1609,8 +1723,12 @@ function StudioWorkspace(props: {
                   documentError
                 }
               >
-                <ArrowUp aria-hidden='true' />
-                <span className='sr-only'>
+                {mode === 'video' ? (
+                  <Video aria-hidden='true' />
+                ) : (
+                  <ArrowUp aria-hidden='true' />
+                )}
+                <span className={mode === 'video' ? 'text-xs' : 'sr-only'}>
                   {t(
                     {
                       text: 'Send',

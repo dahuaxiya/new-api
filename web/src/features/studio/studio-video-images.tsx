@@ -3,7 +3,6 @@ import { useEffect, useRef, useState, type Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 
 import { referenceType, type VideoImages } from './studio-image'
@@ -29,7 +28,10 @@ async function inlineRaster(file: File): Promise<string> {
   })
 }
 
-/** 在当前草稿中分别管理首帧和有序参考图。切换草稿后忽略之前尚未完成的文件读取。 */
+/** 在草稿中预览已选素材，不为尚未添加的帧占用编辑区。
+ * @param props 当前草稿、模型支持的素材类型及外部菜单触发的文件输入引用。
+ * @return 隐藏的文件选择器、已选素材和读取反馈。
+ */
 export function StudioVideoImages(props: {
   value: VideoImages
   advanced: boolean
@@ -38,6 +40,8 @@ export function StudioVideoImages(props: {
   onBlocked: (blocked: boolean) => void
   frameInput: Ref<HTMLInputElement>
   refsInput: Ref<HTMLInputElement>
+  lastFrameInput: Ref<HTMLInputElement>
+  keyframeInput: Ref<HTMLInputElement>
 }) {
   const { t } = useTranslation()
   const ticket = useRef(0)
@@ -145,54 +149,110 @@ export function StudioVideoImages(props: {
         />
       ))}
       {props.advanced && (
-        <div className='flex flex-wrap items-center gap-3 text-sm'>
-          <label>
-            {t('Last frame')}{' '}
-            <input
-              type='file'
-              accept='image/png,image/jpeg,image/webp'
-              disabled={reading}
-              onChange={(event) => {
-                const files = [...(event.currentTarget.files ?? [])]
-                event.currentTarget.value = ''
-                void choose(files, 'last')
-              }}
-            />
-          </label>
-          {props.value.lastFrame && (
-            <Button
-              type='button'
-              variant='ghost'
-              size='sm'
-              disabled={reading}
-              onClick={() =>
-                props.onChange({ ...props.value, lastFrame: undefined })
-              }
+        <>
+          <input
+            className='hidden'
+            aria-label={t('Last frame')}
+            ref={props.lastFrameInput}
+            type='file'
+            accept='image/png,image/jpeg,image/webp'
+            disabled={reading}
+            onChange={(event) => {
+              const files = [...(event.currentTarget.files ?? [])]
+              event.currentTarget.value = ''
+              void choose(files, 'last')
+            }}
+          />
+          <input
+            className='hidden'
+            aria-label={t('Keyframe')}
+            ref={props.keyframeInput}
+            type='file'
+            accept='image/png,image/jpeg,image/webp'
+            disabled={reading || (props.value.keyframes?.length ?? 0) >= 4}
+            onChange={(event) => {
+              const files = [...(event.currentTarget.files ?? [])]
+              event.currentTarget.value = ''
+              void choose(files, 'keyframe')
+            }}
+          />
+        </>
+      )}
+      <div className='flex flex-wrap items-center gap-2 empty:hidden'>
+        {[
+          ...(props.value.firstFrame
+            ? [{ url: props.value.firstFrame, kind: 'first', index: 0 }]
+            : []),
+          ...(props.advanced && props.value.lastFrame
+            ? [{ url: props.value.lastFrame, kind: 'last', index: 0 }]
+            : []),
+          ...props.value.references.map((url, index) => ({
+            url,
+            kind: 'reference',
+            index,
+          })),
+        ].map(({ url, kind, index }) => {
+          let label = `${t('Reference image')} ${index + 1}`
+          let removeLabel = `${t('Remove reference image')} ${index + 1}`
+          if (kind === 'first' || kind === 'last') {
+            label = kind === 'first' ? t('First frame') : t('Last frame')
+            removeLabel =
+              kind === 'first'
+                ? t('Remove first frame')
+                : t('Remove last frame')
+          }
+          return (
+            <div
+              key={`${kind}:${index}`}
+              className='flex items-center gap-2 rounded-lg border p-1 text-xs'
             >
-              {t('Remove last frame')}
-            </Button>
-          )}
-          <label>
-            {t('Keyframe')}{' '}
-            <input
-              type='file'
-              accept='image/png,image/jpeg,image/webp'
-              disabled={reading || (props.value.keyframes?.length ?? 0) >= 4}
-              onChange={(event) => {
-                const files = [...(event.currentTarget.files ?? [])]
-                event.currentTarget.value = ''
-                void choose(files, 'keyframe')
-              }}
-            />
-          </label>
-          {(props.value.keyframes ?? []).map((frame, index) => (
+              <img
+                className='bg-muted size-9 rounded object-contain'
+                src={url}
+                alt=''
+              />
+              {label}
+              <Button
+                type='button'
+                variant='ghost'
+                size='icon-sm'
+                disabled={reading}
+                aria-label={removeLabel}
+                onClick={() => {
+                  if (kind === 'first') {
+                    props.onChange({ ...props.value, firstFrame: undefined })
+                  } else if (kind === 'last') {
+                    props.onChange({ ...props.value, lastFrame: undefined })
+                  } else {
+                    props.onChange({
+                      ...props.value,
+                      references: props.value.references.filter(
+                        (_, position) => position !== index
+                      ),
+                    })
+                  }
+                }}
+              >
+                <X aria-hidden='true' />
+              </Button>
+            </div>
+          )
+        })}
+        {props.advanced &&
+          (props.value.keyframes ?? []).map((frame, index) => (
             <div
               key={Math.round(frame.timestamp * 3)}
-              className='flex items-center gap-1'
+              className='flex items-center gap-2 rounded-lg border p-1 text-xs'
             >
-              <label>
+              <img
+                src={frame.image}
+                alt=''
+                className='bg-muted size-9 rounded object-contain'
+              />
+              <label className='grid gap-0.5'>
                 {t('Keyframe')} {index + 1} ({t('seconds')})
                 <NativeSelect
+                  size='sm'
                   disabled={reading}
                   value={Math.round(frame.timestamp * 3)}
                   onChange={(event) =>
@@ -234,7 +294,8 @@ export function StudioVideoImages(props: {
               <Button
                 type='button'
                 variant='ghost'
-                size='sm'
+                size='icon-sm'
+                aria-label={`${t('Remove')} · ${t('Keyframe')} ${index + 1}`}
                 disabled={reading}
                 onClick={() =>
                   props.onChange({
@@ -245,93 +306,10 @@ export function StudioVideoImages(props: {
                   })
                 }
               >
-                {t('Remove')}
+                <X aria-hidden='true' />
               </Button>
             </div>
           ))}
-          {[0, 1, 2].map((index) => (
-            <label key={index}>
-              {t('Voice')} {index + 1}{' '}
-              <NativeSelect
-                value={props.value.voices?.[index] ?? ''}
-                disabled={
-                  reading ||
-                  props.value.silent ||
-                  (index > 0 && !props.value.voices?.[index - 1])
-                }
-                onChange={(event) => {
-                  const voices = [...(props.value.voices ?? [])].slice(0, index)
-                  if (event.target.value) voices.push(event.target.value)
-                  props.onChange({ ...props.value, voices })
-                }}
-              >
-                <NativeSelectOption value=''>{t('Default')}</NativeSelectOption>
-                {['eve', 'ara', 'rex', 'sal', 'leo'].map((voice) => (
-                  <NativeSelectOption key={voice} value={voice}>
-                    {voice}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </label>
-          ))}
-          <label>
-            <Checkbox
-              disabled={reading}
-              checked={Boolean(props.value.silent)}
-              onCheckedChange={(checked) =>
-                props.onChange({
-                  ...props.value,
-                  silent: checked,
-                  voices: checked ? [] : props.value.voices,
-                })
-              }
-            />{' '}
-            {t('Silent')}
-          </label>
-        </div>
-      )}
-      <div className='flex flex-wrap items-center gap-2 empty:hidden'>
-        {[
-          ...(props.value.firstFrame
-            ? [{ url: props.value.firstFrame, index: -1 }]
-            : []),
-          ...props.value.references.map((url, index) => ({ url, index })),
-        ].map(({ url, index }) => (
-          <div
-            key={index}
-            className='bg-muted flex items-center gap-1 rounded p-1 text-xs'
-          >
-            <img className='size-9 rounded object-contain' src={url} alt='' />
-            {index < 0
-              ? t('First frame')
-              : `${t('Reference image')} ${index + 1}`}
-            <Button
-              type='button'
-              variant='ghost'
-              size='icon-sm'
-              disabled={reading}
-              aria-label={
-                index < 0
-                  ? t('Remove first frame')
-                  : `${t('Remove reference image')} ${index + 1}`
-              }
-              onClick={() =>
-                props.onChange(
-                  index < 0
-                    ? { ...props.value, firstFrame: undefined }
-                    : {
-                        ...props.value,
-                        references: props.value.references.filter(
-                          (_, i) => i !== index
-                        ),
-                      }
-                )
-              }
-            >
-              <X />
-            </Button>
-          </div>
-        ))}
         {reading && (
           <span role='status'>{t('Preparing reference image…')}</span>
         )}

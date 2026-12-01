@@ -39,6 +39,7 @@ import { I18nextProvider } from 'react-i18next'
 import { Toaster, toast } from 'sonner'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { getRetailCatalog } from '@/features/channels/retail-pricing-api'
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 import {
@@ -462,12 +463,17 @@ it('hides unlimited mobile quota while keeping model and IP details accessible',
 })
 
 /** Expose only dialog selection so the test verifies the row action without fetching or showing a secret key. */
-function RetailGroupRowFixture() {
+function RetailGroupRowFixture(props: { id?: number }) {
   const state = useApiKeys()
   return (
     <>
       <RetailKeyGroupCell
-        apiKey={{ ...key, service_mode: 'retail', group: '' }}
+        apiKey={{
+          ...key,
+          id: props.id ?? key.id,
+          service_mode: 'retail',
+          group: '',
+        }}
       />
       <output aria-label='dialog selection'>
         {state.open}:{state.currentRow?.id}
@@ -508,4 +514,72 @@ it('displays the saved retail call group and opens its policy', async () => {
     'price-limits:7'
   )
   expect(screen.queryByText('Follow user group')).not.toBeInTheDocument()
+})
+
+/** 同一目录失败不能覆盖各密钥的已存分组；策略失败只重试对应行。 */
+it('shares the catalog and isolates a failed policy read', async () => {
+  let firstRead = true
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url.endsWith('/catalog')) throw new Error('offline')
+    if (url.includes('/8/') && firstRead) {
+      firstRead = false
+      throw new Error('offline')
+    }
+    return {
+      data: {
+        success: true,
+        data: {
+          revision: 1,
+          policy: { product_id: `group-${url.split('/')[4]}` },
+        },
+      },
+    }
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  clients.push(client)
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <ApiKeysProvider>
+          {[7, 8, 9].map((id) => (
+            <RetailGroupRowFixture key={id} id={id} />
+          ))}
+        </ApiKeysProvider>
+      </QueryClientProvider>
+    </I18nextProvider>
+  )
+  await screen.findByRole('button', { name: 'group-7' })
+  await screen.findByRole('button', { name: 'group-9' })
+  fireEvent.click(await screen.findByRole('button', { name: /Retry/ }))
+  await screen.findByRole('button', { name: 'group-8' })
+  expect(
+    get.mock.calls.filter(([url]) => url.endsWith('/catalog'))
+  ).toHaveLength(1)
+})
+
+/** 重挂载时旧页面先取消目录请求；新页面即使同一时刻读同一路径也应成功。 */
+it('does not inherit cancellation from the previous catalog reader', async () => {
+  vi.mocked(api.get).mockRestore()
+  const originalAdapter = api.defaults.adapter
+  const catalog = { enabled: true, version: 1, products: [] }
+  api.defaults.adapter = async (config) => ({
+    config,
+    status: 200,
+    statusText: 'OK',
+    headers: {},
+    data: { success: true, data: catalog },
+  })
+  try {
+    const previous = new AbortController()
+    const first = getRetailCatalog(previous.signal)
+    previous.abort()
+    const next = getRetailCatalog(new AbortController().signal)
+    const results = await Promise.allSettled([first, next])
+    expect(results[0].status).toBe('rejected')
+    expect(results[1]).toEqual({ status: 'fulfilled', value: catalog })
+  } finally {
+    api.defaults.adapter = originalAdapter
+  }
 })

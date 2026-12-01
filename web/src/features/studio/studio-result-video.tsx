@@ -22,7 +22,7 @@ import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 
-import { useStudioImage } from './studio-image'
+import { isStudioMedia, useStudioImage } from './studio-image'
 
 /** 使用账号鉴权读取视频，再用可撤销的本地 URL 播放和下载，链接中不包含访问凭据。
  * @param props 私有媒体路径、下载文件标识和播放器的可访问名称。
@@ -51,7 +51,16 @@ export function StudioResultVideo(props: {
     width: number
     height: number
   }>()
-  const { url, failed, retry } = useStudioImage(props.video)
+  const valid = isStudioMedia(props.video) && props.video.endsWith('/video')
+  const { url, failed, retry } = useStudioImage(props.video, valid)
+  // 历史记录可能没有可读取的视频地址；没有发起请求就不能显示“加载中”。
+  if (!valid) {
+    return (
+      <p role='alert'>
+        {t('Video')} · {t('Unavailable')}
+      </p>
+    )
+  }
   if (failed) {
     return (
       <div className='space-y-3'>

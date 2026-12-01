@@ -423,7 +423,9 @@ export async function getRetailCatalog(
   signal: AbortSignal
 ): Promise<RetailCatalog> {
   return requireServerSuccess(
-    (await api.get('/api/retail/catalog', { signal })).data
+    // 不同视图有独立的取消信号；共享 HTTP Promise 会让已卸载视图取消其他读者的请求。
+    (await api.get('/api/retail/catalog', { signal, disableDuplicate: true }))
+      .data
   ).data
 }
 
@@ -433,7 +435,12 @@ export async function getRetailKeyPolicy(
   signal: AbortSignal
 ): Promise<{ revision: number; policy: RetailKeyPolicy }> {
   return requireServerSuccess(
-    (await api.get(`/api/retail/keys/${id}/pricing`, { signal })).data
+    (
+      await api.get(`/api/retail/keys/${id}/pricing`, {
+        signal,
+        disableDuplicate: true,
+      })
+    ).data
   ).data
 }
 

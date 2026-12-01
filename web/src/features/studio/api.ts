@@ -44,7 +44,7 @@ export const studioFormSchema = z.object({
   maxTokens: z.number().int().min(1).max(32768),
   size: z.string(),
   customSize: z.string(),
-  outputFormat: z.enum(['png', 'jpeg', 'webp']),
+  outputFormat: z.enum(['auto', 'png', 'jpeg', 'webp']),
   outputCompression: z.string(),
   quality: z.enum(['auto', 'low', 'medium', 'high']),
   videoDuration: z.number().int().min(1).max(15).optional(),
@@ -54,6 +54,14 @@ export const studioFormSchema = z.object({
     .optional(),
 })
 export type StudioForm = z.infer<typeof studioFormSchema>
+
+/** 压缩百分比仅适用于显式选择的有损编码，自动格式不应携带旧压缩值。
+ * @param format 草稿中的输出格式。
+ * @return 当前格式是否可以配置压缩率。
+ */
+export function supportsImageCompression(format: StudioForm['outputFormat']) {
+  return format === 'jpeg' || format === 'webp'
+}
 
 /** Read the current owner's setup state; no key or conversation is returned. */
 export async function getStudio(signal: AbortSignal): Promise<{
@@ -217,10 +225,13 @@ export async function generateStudioImage(
       quality: input.quality,
       n: 1,
       ...(reference ? { images: [{ image_url: reference }] } : {}),
-      output_format: input.outputFormat,
+      ...(input.outputFormat === 'auto'
+        ? {}
+        : { output_format: input.outputFormat }),
       // Ask for the bytes so saving the result doesn't depend on an expiring link.
       response_format: 'b64_json',
-      ...(input.outputFormat !== 'png' && input.outputCompression !== ''
+      ...(supportsImageCompression(input.outputFormat) &&
+      input.outputCompression !== ''
         ? { output_compression: Number(input.outputCompression) }
         : {}),
       stream: false,
