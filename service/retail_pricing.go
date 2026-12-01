@@ -815,7 +815,36 @@ func validateRetailChatWithOptions(raw []byte, vision map[string]int, responses 
 	return nil
 }
 
-// SettleRetailTextPrice uses existing protocol normalization but prices the result only in the frozen CNY schedule.
+// validRetailGeminiTextUsage accepts metered text and reasoning with a matching total.
+// Tool and non-text categories need a separate tariff and cannot be treated as ordinary input.
+func validRetailGeminiTextUsage(raw *dto.GeminiUsageMetadata) bool {
+	for _, count := range []int{raw.PromptTokenCount, raw.CandidatesTokenCount, raw.ThoughtsTokenCount} {
+		if count < 0 || count > 2000000 {
+			return false
+		}
+	}
+	if raw.ToolUsePromptTokenCount != 0 || len(raw.ToolUsePromptTokensDetails) != 0 || raw.CachedContentTokenCount < 0 || raw.CachedContentTokenCount > raw.PromptTokenCount {
+		return false
+	}
+	if raw.TotalTokenCount <= 0 || raw.TotalTokenCount != raw.PromptTokenCount+raw.CandidatesTokenCount+raw.ThoughtsTokenCount {
+		return false
+	}
+	// Optional modality details can be partial, but cannot exceed their parent counter.
+	for _, category := range []struct {
+		parts     []dto.GeminiPromptTokensDetails
+		remaining int
+	}{{raw.PromptTokensDetails, raw.PromptTokenCount}, {raw.CandidatesTokensDetails, raw.CandidatesTokenCount}} {
+		for _, part := range category.parts {
+			if part.TokenCount < 0 || part.TokenCount > category.remaining || !strings.EqualFold(part.Modality, "TEXT") {
+				return false
+			}
+			category.remaining -= part.TokenCount
+		}
+	}
+	return true
+}
+
+// SettleRetailTextPrice uses actual upstream usage and the frozen CNY schedule, including separately quoted tools.
 func SettleRetailTextPrice(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage, claude bool) (int, error) {
 	if info.RetailQuote.Model.Kind == "image" {
 		return settleRetailImagePrice(c, info, usage)
@@ -845,8 +874,8 @@ func SettleRetailTextPrice(c *gin.Context, info *relaycommon.RelayInfo, usage *d
 	}
 	sources := []*dto.Usage{usage}
 	if snapshot := usage.BillingUsage; snapshot != nil {
-		if snapshot.GeminiUsageMetadata != nil {
-			return 0, retailprice.ErrUsage // This contract admits only OpenAI/Claude text usage.
+		if raw := snapshot.GeminiUsageMetadata; raw != nil && (!info.RetailQuote.ActualTextUsage || !validRetailGeminiTextUsage(raw) || snapshot.Source != dto.BillingUsageSourceGeminiChat || snapshot.OpenAIUsage != nil || snapshot.ClaudeUsage != nil) {
+			return 0, retailprice.ErrUsage
 		}
 		if snapshot.OpenAIUsage != nil {
 			sources = append(sources, snapshot.OpenAIUsage)
@@ -868,7 +897,21 @@ func SettleRetailTextPrice(c *gin.Context, info *relaycommon.RelayInfo, usage *d
 			}
 		}
 	}
-	usage = effectiveBillingUsage(usage)
+	if info.RetailQuote.ActualTextUsage && usage.BillingUsage != nil {
+		// A supplied but unreadable snapshot cannot authorize a debit from display counters.
+		canonical, ok := usageFromBillingUsage(usage)
+		if !ok {
+			return 0, retailprice.ErrUsage
+		}
+		usage = canonical
+		claude = usage.UsageSemantic == dto.BillingUsageSemanticAnthropic
+		if claude && usage.PromptTokensDetails.CachedCreationTokens != usage.ClaudeCacheCreation5mTokens+usage.ClaudeCacheCreation1hTokens {
+			// Different cache lifetimes have separate prices. An ambiguous split needs reconciliation.
+			return 0, retailprice.ErrUsage
+		}
+	} else {
+		usage = effectiveBillingUsage(usage)
+	}
 	sources = append(sources, usage)
 	for _, source := range sources {
 		if source == nil {
@@ -906,6 +949,10 @@ func SettleRetailTextPrice(c *gin.Context, info *relaycommon.RelayInfo, usage *d
 	}
 	// 按张收取的图片不再按文本输出 token 重复计费。
 	params := BuildTieredTokenParams(usage, claude, map[string]bool{"cr": true, "cc": true, "cc1h": true, "img_o": imageFee.IsPositive()})
+	if info.RetailQuote.ActualTextUsage && params.Len == 0 && params.C == 0 && !imageFee.IsPositive() && !searchFee.IsPositive() {
+		// An empty provider counter is not evidence that a completed call was free.
+		return 0, retailprice.ErrUsage
+	}
 	values := []float64{params.P, params.C, params.CR, params.CC, params.CC1h, params.Len}
 	for _, v := range values {
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 2000000 || math.Trunc(v) != v {
@@ -913,7 +960,7 @@ func SettleRetailTextPrice(c *gin.Context, info *relaycommon.RelayInfo, usage *d
 		}
 	}
 	settlementQuote := info.RetailQuote
-	if claude && searchCount > 0 && params.C > float64(settlementQuote.OutputLimit) {
+	if !settlementQuote.ActualTextUsage && claude && searchCount > 0 && params.C > float64(settlementQuote.OutputLimit) {
 		// Anthropic 的 usage.output_tokens 会把搜索工具执行内容一起计入，
 		// 而客户端 max_output_tokens 约束的是可见文本。只在实际调用搜索后
 		// 放宽到模型总上限，既按上游实际成本收费，又不放开普通请求的输出边界。
@@ -933,7 +980,11 @@ func SettleRetailTextPrice(c *gin.Context, info *relaycommon.RelayInfo, usage *d
 		return 0, err
 	}
 	reserve, _ := decimal.NewFromString(info.RetailQuote.ReservedCNY)
-	if !info.RetailQuote.EstimatedTextHold && charged.GreaterThan(reserve) {
+	// Some adapters expose only display counters. They cannot authorize a supplemental debit.
+	if info.RetailQuote.ActualTextUsage && charged.GreaterThan(reserve) && usage.BillingUsage == nil {
+		return 0, retailprice.ErrUsage
+	}
+	if !info.RetailQuote.ActualTextUsage && !info.RetailQuote.EstimatedTextHold && charged.GreaterThan(reserve) {
 		return 0, retailprice.ErrBudget
 	}
 	c.Set("retail_actual_cny", charged.String())

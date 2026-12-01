@@ -119,7 +119,7 @@ func TestQuoteFailsClosed(t *testing.T) {
 	require.ErrorIs(t, err, retailprice.ErrAccess)
 	_, err = book.MakeQuote(2, "default", key, "gpt-4o", 20, []int{101}, 3601)
 	require.ErrorIs(t, err, retailprice.ErrExpired)
-	for _, counts := range [][5]int{{-1, 2, 0, 0, 0}, {10, 21, 0, 0, 0}, {10, 2, 11, 0, 0}} {
+	for _, counts := range [][5]int{{-1, 2, 0, 0, 0}, {10, 2000001, 0, 0, 0}, {10, 2, 11, 0, 0}} {
 		_, err = quote.Charge(10, counts)
 		require.ErrorIs(t, err, retailprice.ErrUsage)
 	}
@@ -324,13 +324,13 @@ func TestStudioCurrentBudgets(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 411, quote.InputLimit)
 	require.Equal(t, "0.009984", quote.ReservedCNY)
-	charge, err := quote.Charge(411, [5]int{411, 20, 411, 411, 411})
+	charge, err := quote.Charge(411, [5]int{111, 20, 100, 100, 100})
 	require.NoError(t, err)
 	reserve, err := retailprice.Amount(quote.ReservedCNY)
 	require.NoError(t, err)
 	require.True(t, charge.LessThanOrEqual(reserve))
-	_, err = quote.Charge(412, [5]int{412, 20, 0, 0, 0})
-	require.ErrorIs(t, err, retailprice.ErrUsage)
+	_, err = quote.Charge(412, [5]int{412, 21, 0, 0, 0})
+	require.NoError(t, err, "admission limits do not truncate measured usage")
 	book.Rates[0].Multiplier = "0.48"
 	increased, err := book.MakeQuote(2, "default", policy, "gpt-4o", 20, []int{101}, 2)
 	require.NoError(t, err)

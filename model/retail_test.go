@@ -393,8 +393,9 @@ func TestRetailPricingDatabases(t *testing.T) {
 			factor, err := giftBook.SaleFactor("0.24")
 			require.NoError(t, err)
 			assert.True(t, factor.GreaterThan(decimal.RequireFromString("0.3")))
-			_, err = quote.Charge(1001, [5]int{1001, 0, 0, 0, 0})
-			require.Error(t, err)
+			over, err := quote.Charge(1001, [5]int{1001, 21, 0, 0, 0})
+			require.NoError(t, err)
+			require.Equal(t, "0.003129", over.String())
 			_, err = ReservePricedRetailCharge("frozen-quote", user.Id, token.Id, quote)
 			require.NoError(t, err)
 			rates := append([]retailprice.Rate(nil), book.Rates...)
@@ -414,6 +415,40 @@ func TestRetailPricingDatabases(t *testing.T) {
 			require.NoError(t, err)
 			policy.DailyBudgetCNY = "0.03"
 			require.NoError(t, PutRetailKeyPolicy(user.Id, token.Id, 1, policy))
+			// An invoice above the daily cap must keep the hold until a valid settlement arrives.
+			small, err := RetailQuoteWithInput(user.Id, token.Id, "gpt-4o", 20, 1, []int{101})
+			require.NoError(t, err)
+			supplementHeld, err := ReservePricedRetailCharge("supplement", user.Id, token.Id, small)
+			require.NoError(t, err)
+			require.ErrorIs(t, ChangeRetailCharge("supplement", user.Id, token.Id, 16000, "settled"), retailprice.ErrBudget)
+			var heldReceipt RetailCharge
+			require.NoError(t, db.First(&heldReceipt, "id = ?", "supplement").Error)
+			require.Equal(t, "reserved", heldReceipt.Status)
+			// Simulate other requests exhausting available funds after this request reserved its share.
+			var before User
+			require.NoError(t, db.First(&before, user.Id).Error)
+			balanceBefore := before.Quota
+			require.NoError(t, db.Model(&before).Update("quota", 0).Error)
+			require.Error(t, ChangeRetailCharge("supplement", user.Id, token.Id, supplementHeld+1, "settled"))
+			require.NoError(t, db.First(&heldReceipt, "id = ?", "supplement").Error)
+			require.Equal(t, "reserved", heldReceipt.Status)
+			require.Equal(t, supplementHeld, heldReceipt.Reserved)
+			require.Zero(t, heldReceipt.Actual)
+			require.NoError(t, db.Model(&User{}).Where("id = ?", user.Id).Update("quota", balanceBefore).Error)
+			var keyBefore Token
+			require.NoError(t, db.First(&keyBefore, token.Id).Error)
+			keyQuotaBefore := keyBefore.RemainQuota
+			require.NoError(t, db.Model(&keyBefore).Update("remain_quota", 0).Error)
+			require.ErrorIs(t, ChangeRetailCharge("supplement", user.Id, token.Id, supplementHeld+1, "settled"), ErrRetailQuota)
+			require.NoError(t, db.First(&before, user.Id).Error)
+			require.Equal(t, balanceBefore, before.Quota, "key failure must also roll back the wallet debit")
+			require.NoError(t, db.Model(&keyBefore).Update("remain_quota", keyQuotaBefore).Error)
+			for range 2 {
+				require.NoError(t, ChangeRetailCharge("supplement", user.Id, token.Id, supplementHeld+1, "settled"))
+			}
+			var receipt RetailCharge
+			require.NoError(t, db.First(&receipt, "id = ?", "supplement").Error)
+			require.Equal(t, supplementHeld+1, receipt.Actual)
 			var wg sync.WaitGroup
 			results := make(chan string, 2)
 			for _, id := range []string{"budget-a", "budget-b"} {

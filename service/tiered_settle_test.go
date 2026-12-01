@@ -1187,3 +1187,41 @@ func TestRetailClaudeSearchSettlesServerToolOutputAboveClientCap(t *testing.T) {
 	_, err = SettleRetailTextPrice(c, idleInfo, usage, true)
 	require.ErrorIs(t, err, retailprice.ErrUsage)
 }
+
+// TestRetailActualProviderInvoices exercises the provider wire counters before frozen-price settlement.
+func TestRetailActualProviderInvoices(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	quote := &retailprice.Quote{ActualTextUsage: true, Model: retailprice.Model{Kind: "text"}, Sale: []retailprice.Tier{{UpTo: 100, Prices: retailprice.Prices{Input: "2", Output: "4", CacheRead: "1", CacheWrite: "6", CacheWrite1h: "8"}}}, OutputLimit: 20, ReservedCNY: "0.000002", WalletCNYPerUnit: "1"}
+	info := &relaycommon.RelayInfo{RetailQuote: quote}
+	gem := dto.GeminiUsageMetadata{PromptTokenCount: 16152, CandidatesTokenCount: 8192, ThoughtsTokenCount: 25179, TotalTokenCount: 49523, CachedContentTokenCount: 512}
+	for _, tc := range []struct {
+		name  string
+		usage *dto.BillingUsage
+		want  int
+	}{
+		{"Gemini reasoning", dto.NewGeminiChatBillingUsage(&gem), (15640*2 + 512 + 33371*4) / 2},
+		{"DeepSeek compatible cached input", dto.NewOpenAIResponsesBillingUsage(&dto.Usage{InputTokens: 130010, OutputTokens: 1437, PromptCacheHitTokens: 128621}), (1389*2 + 128621 + 1437*4 + 1) / 2},
+		{"OpenAI responses cached input", dto.NewOpenAIResponsesBillingUsage(&dto.Usage{InputTokens: 140, OutputTokens: 21, InputTokensDetails: &dto.InputTokenDetails{CachedTokens: 100}}), 132},
+		{"Anthropic separate cache writes", dto.NewClaudeMessagesBillingUsage(&dto.ClaudeUsage{InputTokens: 10, OutputTokens: 21, CacheReadInputTokens: 100, CacheCreationInputTokens: 50, ClaudeCacheCreation5mTokens: 20, ClaudeCacheCreation1hTokens: 30}), 282},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := SettleRetailTextPrice(c, info, &dto.Usage{BillingUsage: tc.usage}, false)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+	gem.TotalTokenCount--
+	for _, u := range []*dto.Usage{{}, {BillingUsage: dto.NewGeminiChatBillingUsage(&gem)}, {BillingUsage: &dto.BillingUsage{Estimated: true}, PromptTokens: 9}} {
+		_, err := SettleRetailTextPrice(c, info, u, false)
+		require.ErrorIs(t, err, retailprice.ErrUsage)
+	}
+	// Plausible top-level totals without a supplier receipt cannot authorize a supplemental debit.
+	_, err := SettleRetailTextPrice(c, info, &dto.Usage{PromptTokens: 140, CompletionTokens: 21}, false)
+	require.ErrorIs(t, err, retailprice.ErrUsage)
+	// Missing flag is the historical JSON default and keeps the original output and monetary bounds.
+	quote.ActualTextUsage = false
+	_, err = SettleRetailTextPrice(c, info, &dto.Usage{PromptTokens: 5, CompletionTokens: 21}, false)
+	require.ErrorIs(t, err, retailprice.ErrUsage)
+	_, err = SettleRetailTextPrice(c, info, &dto.Usage{PromptTokens: 5, CompletionTokens: 2}, false)
+	require.ErrorIs(t, err, retailprice.ErrBudget)
+}

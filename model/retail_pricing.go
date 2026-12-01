@@ -447,7 +447,7 @@ func ReservePricedRetailCharge(id string, userID, tokenID int, quote *retailpric
 		if quote.Video != nil && (fresh.ReservedCNY != quote.ReservedCNY || fresh.VideoUnitCNY != quote.VideoUnitCNY || fresh.VideoModel != quote.VideoModel) {
 			return ErrRetailPriceConflict
 		}
-		if fresh.ProductID != quote.ProductID || fresh.EstimatedTextHold != quote.EstimatedTextHold {
+		if fresh.ProductID != quote.ProductID || fresh.EstimatedTextHold != quote.EstimatedTextHold || fresh.ActualTextUsage != quote.ActualTextUsage || fresh.RequestCapCNY != quote.RequestCapCNY || fresh.DailyCapCNY != quote.DailyCapCNY {
 			return retailprice.ErrAccess
 		}
 		limit, _ := retailprice.Amount(policy.MaxRequestCNY)
@@ -500,10 +500,10 @@ func ReservePricedRetailCharge(id string, userID, tokenID int, quote *retailpric
 // settleRetailPriceBudget releases the original day's reservation, even after midnight or a policy change.
 // Caller holds the publication lock and the charge lock; retries cannot double-refund a budget.
 func settleRetailPriceBudget(tx *gorm.DB, charge RetailCharge, target int) (string, error) {
+	var frozen retailprice.Quote
 	if target > charge.Reserved {
-		// 仅对入账时已选择按实结算的文本请求补扣。余额和 Key 的条件更新与日账本共用事务。
-		var frozen retailprice.Quote
-		if common.UnmarshalJsonStr(charge.PriceSnapshot, &frozen) != nil || !frozen.EstimatedTextHold {
+		// 超预留只接受下单时冻结的按实计价协议。差额扣款和预算更新同事务回滚。
+		if common.UnmarshalJsonStr(charge.PriceSnapshot, &frozen) != nil || !(frozen.EstimatedTextHold || frozen.ActualTextUsage && frozen.Model.Kind == "text") {
 			return "", retailprice.ErrBudget
 		}
 	}
@@ -527,6 +527,21 @@ func settleRetailPriceBudget(tx *gorm.DB, charge RetailCharge, target int) (stri
 	original, err := retailprice.Amount(charge.ReservedCNY)
 	if err != nil || reserved.LessThan(original) {
 		return "", ErrRetailSettlement
+	}
+	// The original reservation already passed the limits. Only supplemental debits can increase exposure.
+	if target > charge.Reserved && frozen.ActualTextUsage {
+		if frozen.RequestCapCNY != "" {
+			cap, err := retailprice.Amount(frozen.RequestCapCNY)
+			if err != nil || actual.GreaterThan(cap) {
+				return "", retailprice.ErrBudget
+			}
+		}
+		if frozen.DailyCapCNY != "" {
+			cap, err := retailprice.Amount(frozen.DailyCapCNY)
+			if err != nil || spent.Add(reserved.Sub(original)).Add(actual).GreaterThan(cap) {
+				return "", retailprice.ErrBudget
+			}
+		}
 	}
 	if err := tx.Model(&budget).Updates(map[string]any{"reserved": reserved.Sub(original).String(), "spent": spent.Add(actual).String()}).Error; err != nil {
 		return "", err

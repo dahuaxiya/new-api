@@ -202,18 +202,22 @@ type Quote struct {
 	// GroupMultiplier is the group rate before margin and fees. Search freezes this at quotation time.
 	GroupMultiplier string `json:"group_multiplier,omitempty"`
 	// ClientOutputLimit distinguishes an explicit request from a model or budget bound on new quotes.
-	ClientOutputLimit   int    `json:"client_output_limit,omitempty"`
-	SearchUnitCNY       string `json:"search_unit_cny,omitempty"`
-	SearchLimit         int    `json:"search_limit,omitempty"`
-	ImageToolUnitCNY    string `json:"image_tool_unit_cny,omitempty"`
-	ImageToolLimit      int    `json:"image_tool_limit,omitempty"`
-	Version             int64  `json:"version"`
-	ProductID           string `json:"product_id"`
-	Model               Model  `json:"model"`
-	Sale                []Tier `json:"sale"`
-	WalletCNYPerUnit    string `json:"wallet_cny_per_unit"`
-	ValidUntil          int64  `json:"valid_until"`
-	OutputLimit         int    `json:"output_limit"`
+	ClientOutputLimit int    `json:"client_output_limit,omitempty"`
+	SearchUnitCNY     string `json:"search_unit_cny,omitempty"`
+	SearchLimit       int    `json:"search_limit,omitempty"`
+	ImageToolUnitCNY  string `json:"image_tool_unit_cny,omitempty"`
+	ImageToolLimit    int    `json:"image_tool_limit,omitempty"`
+	Version           int64  `json:"version"`
+	ProductID         string `json:"product_id"`
+	Model             Model  `json:"model"`
+	Sale              []Tier `json:"sale"`
+	WalletCNYPerUnit  string `json:"wallet_cny_per_unit"`
+	ValidUntil        int64  `json:"valid_until"`
+	OutputLimit       int    `json:"output_limit"`
+	// ActualTextUsage freezes the settlement contract; older orders keep the contract they accepted.
+	ActualTextUsage     bool   `json:"actual_text_usage,omitempty"`
+	RequestCapCNY       string `json:"request_cap_cny,omitempty"`
+	DailyCapCNY         string `json:"daily_cap_cny,omitempty"`
 	EstimatedTextHold   bool   `json:"estimated_text_hold,omitempty"` // 冻结结算方式，旧账单默认按原预留上限结算。
 	ReservedInputTokens int    `json:"reserved_input_tokens,omitempty"`
 	ReservedCNY         string `json:"reserved_cny"`
@@ -662,6 +666,15 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 	inputBound := int64(reservedInputTokens)
 	// 分组文本按本次可估输入所在档位暂扣，输出与缓存由上游实际用量结算。
 	// 保存模型输出上限用于验证 usage；模型允许的最大输出不等于本次预计费用。
+	// Older price books omit kind for text models. Mark new frozen quotes explicitly.
+	if quote.Model.Kind == "" {
+		quote.Model.Kind = "text"
+	}
+	quote.ActualTextUsage = quote.Model.Kind == "text"
+	if quote.ActualTextUsage && !key.GroupCurrent {
+		// A reservation is an estimate, but an explicit spending limit remains binding at settlement.
+		quote.RequestCapCNY, quote.DailyCapCNY = key.MaxRequestCNY, key.DailyBudgetCNY
+	}
 	quote.EstimatedTextHold = key.GroupCurrent && official.Kind != "image"
 	if quote.EstimatedTextHold {
 		for _, tier := range quote.Sale {
@@ -744,9 +757,19 @@ func (q Quote) ChargeImage(context int, counts [5]int, image, cachedImage int) (
 	return q.charge(context, counts, image, cachedImage)
 }
 
-// charge uses the full input context for tier selection and rounds once after summing all modalities.
+// charge prices confirmed usage using the frozen schedule. Actual text usage above the
+// final threshold keeps its last rate; admission limits still apply before forwarding.
 func (q Quote) charge(context int, counts [5]int, image, cachedImage int) (decimal.Decimal, error) {
-	if context < 0 || (q.InputLimit > 0 && context > q.InputLimit) || len(q.Sale) == 0 || context > q.Sale[len(q.Sale)-1].UpTo || counts[1] > q.OutputLimit {
+	actualText := q.ActualTextUsage && q.Model.Kind == "text"
+	if context < 0 || len(q.Sale) == 0 {
+		return decimal.Zero, ErrUsage
+	}
+	if actualText {
+		// Normalized input categories are disjoint. Reject provider inconsistencies before pricing them.
+		if context > 2000000 || counts[1] > 2000000 {
+			return decimal.Zero, ErrUsage
+		}
+	} else if (q.InputLimit > 0 && context > q.InputLimit) || context > q.Sale[len(q.Sale)-1].UpTo || counts[1] > q.OutputLimit {
 		return decimal.Zero, ErrUsage
 	}
 	for i, count := range counts {
@@ -754,8 +777,11 @@ func (q Quote) charge(context int, counts [5]int, image, cachedImage int) (decim
 			return decimal.Zero, ErrUsage
 		}
 	}
-	for _, tier := range q.Sale {
-		if context > tier.UpTo {
+	if actualText && counts[0]+counts[2]+counts[3]+counts[4] != context {
+		return decimal.Zero, ErrUsage
+	}
+	for index, tier := range q.Sale {
+		if context > tier.UpTo && !(actualText && index == len(q.Sale)-1) {
 			continue
 		}
 		total := decimal.Zero
