@@ -171,9 +171,17 @@ func joinRetailInputs(history string, input common.RawMessage) ([]byte, error) {
 	return common.Marshal(items)
 }
 
-// retailCodexHistoryMessage 将 Codex 私有的历史事件转换成可计量的上下文；返回 nil 表示保留原条目。
+// retailCodexHistoryMessage 规范化单条 Responses 输入历史，返回 nil 表示沿用原始条目。
 func retailCodexHistoryMessage(item gjson.Result) (common.RawMessage, error) {
 	switch item.Get("type").Str {
+	case "reasoning":
+		// Codex 工具续聊可用 null 或空串表示没有密文。仅移除此占位字段，
+		// 保留摘要和其他字段供后续校验，非空密文仍按原值回放。
+		ciphertext := item.Get("encrypted_content")
+		if ciphertext.Exists() && (ciphertext.Type == gjson.Null || ciphertext.Type == gjson.String && ciphertext.Str == "") {
+			return sjson.DeleteBytes([]byte(item.Raw), "encrypted_content")
+		}
+		return nil, nil
 	case "magpie_reasoning":
 		// 只转发 Magpie 已公开给客户端的文字摘要，不恢复私有推理或上游 ID。
 		summary := item.Get("summary")

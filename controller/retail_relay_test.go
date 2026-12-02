@@ -551,6 +551,7 @@ func TestRetailHTTPRelay(t *testing.T) {
 					replay := fmt.Sprintf(`{"model":"gpt-4o","max_output_tokens":20,"stream":%t,
 						"input":[
 							{"type":%q,"encrypted_content":"client-replay","summary":[]},
+							{"type":"reasoning","id":"rs_empty","summary":[{"type":"summary_text","text":"Read the ticket."}]},
 							{"type":"custom_tool_call","id":"ctc_1","namespace":"functions","call_id":"call_1","name":"ticket_tool","input":"ticket","status":"completed"},
 							{"type":"custom_tool_call_output","call_id":"call_1","output":[{"type":"input_text","text":%q}]},
 							{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"open_page","url":"https://example.com/"}},
@@ -559,6 +560,12 @@ func TestRetailHTTPRelay(t *testing.T) {
 					// 同一请求重放两种旧事件。模拟供应商只应收到可计量的普通消息，本轮工具声明保持原样。
 					history := `{"type":"additional_tools","role":"developer","tools":[{"type":"image_generation"}]},{"type":"image_generation_call","status":"completed","result":"PHN2Zy8+","revised_prompt":"square"},`
 					wireReplay := strings.Replace(replay, `"input":[`, `"input":[`+history, 1)
+					// Codex 用 null 或空串表示没有密文。下面逐项比对上游请求，验证摘要和工具历史仍完整。
+					emptyCiphertext := `null`
+					if scenario.name == "responses_stream" {
+						emptyCiphertext = `""`
+					}
+					wireReplay = strings.Replace(wireReplay, `"id":"rs_empty"`, `"id":"rs_empty","encrypted_content":`+emptyCiphertext, 1)
 					req = httptest.NewRequest("POST", scenario.path, strings.NewReader(wireReplay))
 					req.Header.Set("Authorization", "Bearer sk-"+token.Key)
 					req.Header.Set("Content-Type", "application/json")
