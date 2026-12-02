@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/service"
 )
 
 var errImageParent = errors.New("image conversation has changed")
@@ -31,33 +32,34 @@ func studioImageRole(role string) bool {
 
 // continueStudioImage appends the new turn to the authenticated account's saved conversation.
 // The caller holds the owner lock and cleans up the child on any failure before retiring the parent.
-func continueStudioImage(dir string, in *studioIntent) error {
+func continueStudioImage(dir string, in *studioIntent, explicit bool) (bool, error) {
 	row := &in.Record
 	parentKey := filepath.Join(dir, in.Parent)
 	f, err := os.Open(parentKey + ".record")
 	if errors.Is(err, os.ErrNotExist) {
-		return errImageParent
+		return false, errImageParent
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer f.Close()
 	r := bufio.NewReader(f)
 	head, err := readStudioHistoryHead(r)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if head.ID != in.Parent || head.Mode != "image" || head.Product != row.Product || head.expired(time.Now()) {
-		return errImageParent
+		return false, errImageParent
 	}
 	var prior studioHistoryRecord
 	if err = common.DecodeJson(r, &prior); err != nil {
-		return err
+		return false, err
 	}
 	if len(prior.Entries) == 0 {
-		return errImageParent
+		return false, errImageParent
 	}
 	childKey := filepath.Join(dir, row.ID)
+	latest := ""
 	for i := range prior.Entries {
 		entry := &prior.Entries[i]
 		// Older snapshots store media under unsuffixed names or inline. Give every inherited
@@ -79,7 +81,7 @@ func continueStudioImage(dir string, in *studioIntent) error {
 				err = os.Link(parentKey+"."+attachment.kind, dest)
 			default:
 				if !safeStudioRaster(src) {
-					return errStudioMedia
+					return false, errStudioMedia
 				}
 				_, encoded, _ := strings.Cut(src, ",")
 				var data []byte
@@ -89,16 +91,27 @@ func continueStudioImage(dir string, in *studioIntent) error {
 				}
 			}
 			if err != nil {
-				return err
+				return false, err
 			}
 			*attachment.value = studioMediaPrefix + row.ID + "/" + role
+			if attachment.kind == "result" && entry.Complete && entry.Error == "" {
+				latest = dest
+			}
 		}
 	}
 	next := row.Entries[0]
 	next.ID = prior.Entries[len(prior.Entries)-1].ID + 1
-	// 历史文件仅用于回看。本轮是否改图由新消息显式提交的参考图决定。
+	// A manually supplied reference always wins. Text-to-image-only models can still append
+	// a new result to the transcript, without dispatching an unsupported image edit.
+	autoEdit := !explicit && next.Reference == "" && latest != "" && service.RetailReferenceModel(next.Model)
+	if autoEdit {
+		if err = os.Link(latest, childKey+".reference"); err != nil {
+			return false, err
+		}
+		next.Reference = studioMediaPrefix + row.ID + "/reference"
+	}
 	row.Entries = append(prior.Entries, next)
-	return nil
+	return autoEdit, nil
 }
 
 // studioImagePrompt fits the most recent complete instructions and the entire latest prompt

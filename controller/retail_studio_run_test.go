@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	imagepkg "image"
+	pngcodec "image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -514,6 +516,15 @@ func TestStudioImageThread(t *testing.T) {
 	image := "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII="
 	png, err := base64.StdEncoding.DecodeString(image)
 	require.NoError(t, err)
+	// Use distinct output and manual reference images so the test catches selection of the wrong turn.
+	resultImages := make([][]byte, 3)
+	for i := range resultImages {
+		frame := imagepkg.NewGray(imagepkg.Rect(0, 0, 1, 1))
+		frame.Pix[0] = byte(i + 1)
+		var encoded bytes.Buffer
+		require.NoError(t, pngcodec.Encode(&encoded, frame))
+		resultImages[i] = encoded.Bytes()
+	}
 	var calls atomic.Int32
 	engine := gin.New()
 	engine.Use(func(c *gin.Context) { c.Set("id", 1); c.Next() })
@@ -531,14 +542,18 @@ func TestStudioImageThread(t *testing.T) {
 			"Previous requests:\nA red fox\n\n\nCurrent request:\nAdd snow",
 			"Previous requests:\nA red fox\nAdd snow\n\n\nCurrent request:\nMake it night",
 		}[n-1], payload["prompt"])
-		if n == 2 {
-			require.Contains(t, r.URL.Path, "/edits")
-			require.Contains(t, payload, "images")
-		} else {
+		if n == 1 {
 			require.Contains(t, r.URL.Path, "/generations")
 			require.NotContains(t, payload, "images")
+		} else if n == 2 {
+			require.Contains(t, r.URL.Path, "/edits")
+			require.Equal(t, "data:image/png;base64,"+image, payload["images"].([]any)[0].(map[string]any)["image_url"])
+		} else {
+			// The relay receives automatic references through its server-owned file context.
+			require.Contains(t, r.URL.Path, "/edits")
+			require.NotContains(t, payload, "images")
 		}
-		io.WriteString(w, `{"data":[{"b64_json":"`+image+`"}]}`)
+		io.WriteString(w, `{"data":[{"b64_json":"`+base64.StdEncoding.EncodeToString(resultImages[n-1])+`"}]}`)
 	})))
 	engine.GET("/run/:id", GetStudioRun)
 	engine.GET(studioMediaPrefix+":id/:role", ReadStudioMedia)
@@ -553,7 +568,7 @@ func TestStudioImageThread(t *testing.T) {
 	for i, prompt := range []string{"A red fox", "Add snow", "Make it night"} {
 		id := uuid.NewString()
 		in := studioIntent{Parent: parent, Size: "auto", Quality: "auto", Record: studioHistoryRecord{ID: id, Mode: "image", Product: "standard", Entries: []studioHistoryEntry{{ID: i + 1, Model: "gpt-image-2", Prompt: prompt}}}}
-		// Only the middle turn selects an image. The third keeps both earlier prompts without replaying the attachment.
+		// Only the middle turn selects an image. The third continues from the second output.
 		if i == 1 {
 			in.Record.Entries[0].Reference = "data:image/png;base64," + image
 		}
@@ -568,9 +583,11 @@ func TestStudioImageThread(t *testing.T) {
 		require.Len(t, out.Record.Entries, i+1)
 		for j, e := range out.Record.Entries {
 			require.True(t, e.Complete, e.Error)
-			require.Equal(t, png, call("GET", e.Image, nil).Body.Bytes())
+			require.Equal(t, resultImages[j], call("GET", e.Image, nil).Body.Bytes())
 			if j == 1 {
 				require.Equal(t, png, call("GET", e.Reference, nil).Body.Bytes())
+			} else if j == 2 {
+				require.Equal(t, resultImages[1], call("GET", e.Reference, nil).Body.Bytes())
 			} else {
 				require.Empty(t, e.Reference)
 			}
