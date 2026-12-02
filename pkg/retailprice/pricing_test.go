@@ -420,6 +420,26 @@ func TestRetailModelSync(t *testing.T) {
 	require.Contains(t, book.ModelSync[a.SyncID()].Pending, text)
 }
 
+// TestImageSaleAfterRestart covers a recorded 154/1650 request and an edit at the site's selling rate.
+func TestImageSaleAfterRestart(t *testing.T) {
+	book, key := fixture(t)
+	book.Models[0].Kind = "image"
+	book.Models[0].Tiers[0].Prices = retailprice.Prices{Input: "5", Output: "30", CacheRead: "1.25", CacheWrite: "0", CacheWrite1h: "0"}
+	q, err := book.MakeQuote(1, "default", key, "gpt-4o", 0, []int{101}, 2)
+	require.NoError(t, err)
+	raw, err := common.Marshal(q)
+	require.NoError(t, err)
+	var frozen retailprice.Quote
+	require.NoError(t, common.Unmarshal(raw, &frozen))
+	require.Equal(t, retailprice.ImageInputPrices{Input: "2.4", Cached: "0.6"}, frozen.ImageInputSale[0])
+	amount, err := frozen.ChargeImage(154, [5]int{154, 1650}, 0, 0)
+	require.NoError(t, err)
+	require.Equal(t, "0.015081", amount.String())
+	amount, err = frozen.ChargeImage(154, [5]int{54, 1650}, 80, 20)
+	require.NoError(t, err)
+	require.Equal(t, "0.015135", amount.String())
+}
+
 // TestReferenceImageCharge checks mixed text/image cache hits at the frozen sale rates.
 func TestReferenceImageCharge(t *testing.T) {
 	q := retailprice.Quote{Model: retailprice.Model{Kind: "image"}, OutputLimit: 1000, Sale: []retailprice.Tier{{UpTo: 1000, Prices: retailprice.Prices{Input: "5", Output: "30", CacheRead: "1.25", CacheWrite: "0", CacheWrite1h: "0"}}}}

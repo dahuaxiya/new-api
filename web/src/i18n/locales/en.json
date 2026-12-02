@@ -8120,6 +8120,7 @@
     "API usage is charged to your wallet at the listed model prices.": "API usage is charged to your wallet at the listed model prices.",
     "Manage API users, balances and access keys.": "Manage API users, balances and access keys.",
     "Sign in, open API Keys and create a key. API requests use the models available on this site.": "Sign in, open API Keys and create a key. API requests use the models available on this site.",
+    "Image billing uses the model tariff and the selling multiplier for your group at order time. Text input, reference images, cache hits and generated image tokens are metered separately on GPT Image models.": "Image billing uses the model tariff and the selling multiplier for your group at order time. Text input, reference images, cache hits and generated image tokens are metered separately on GPT Image models.",
     "Balance and API usage": "Balance and API usage",
     "View each request and its charge in usage logs. Top up or redeem credit before your balance runs out.": "View each request and its charge in usage logs. Top up or redeem credit before your balance runs out.",
     "Service is unavailable on this site": "Service is unavailable on this site",

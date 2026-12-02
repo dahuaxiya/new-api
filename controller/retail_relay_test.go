@@ -162,6 +162,7 @@ func TestRetailHTTPRelay(t *testing.T) {
 			{"tool_image_empty", "/v1/responses", imageBody + "}", strings.Replace(imageResponse, item, "", 1), types.RelayFormatOpenAIResponses, 1, true},
 			{"tool_image_over", "/v1/responses", imageBody + "}", strings.Replace(imageResponse, item, item+`,{"type":"image_generation_call","id":"ig-2","result":"Ag==","status":"completed"}`, 1), types.RelayFormatOpenAIResponses, 1, false},
 			{"tool_image_missing_usage", "/v1/responses", imageBody + "}", strings.Replace(imageResponse, ","+usage, "", 1), types.RelayFormatOpenAIResponses, 1, false},
+			{"tool_image_meterless_interrupted", "/v1/responses", imageBody + `,"stream":true}`, "data: " + `{"type":"response.output_item.done","output_index":0,"item":` + item + "}\n\n", types.RelayFormatOpenAIResponses, 1, true},
 			{"tool_image_stream", "/v1/responses", imageBody + `,"stream":true,"max_tool_calls":2}`, "data: " + `{"type":"response.output_item.done","output_index":0,"item":` + item + "}\n\ndata: " + `{"type":"response.completed","response":` + imageResponse + "}\n\n", types.RelayFormatOpenAIResponses, 1, true},
 			{"responses", "/v1/responses", `{"model":"gpt-4o","input":"hello","max_output_tokens":20}`, `{"id":"resp-1","object":"response","status":"completed","model":"gpt-4o","output":[{"id":"msg-1","type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}`, types.RelayFormatOpenAIResponses, 1, true},
 			{"claude", "/v1/messages", `{"model":"gpt-4o","messages":[{"role":"user","content":"hello"}],"max_tokens":20}`, `{"id":"msg-1","type":"message","role":"assistant","model":"gpt-4o","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2}}`, types.RelayFormatClaude, 14, true},
@@ -176,7 +177,10 @@ func TestRetailHTTPRelay(t *testing.T) {
 			{"responses_stream_interrupted", "/v1/responses", `{"model":"gpt-4o","input":"hello","stream":true}`, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\n", types.RelayFormatOpenAIResponses, 1, false},
 			{"budget_output_default", "/v1/responses", `{"model":"gpt-4o","input":"hello"}`, `{"status":"completed","usage":{"input_tokens":10,"output_tokens":2248,"total_tokens":2258}}`, types.RelayFormatOpenAIResponses, 1, true},
 			{"group_output_default", "/v1/responses", `{"model":"gpt-4o","input":"hello"}`, `{"status":"completed","usage":{"input_tokens":10,"output_tokens":1184,"total_tokens":1194}}`, types.RelayFormatOpenAIResponses, 1, true},
-			{"group_output_explicit", "/v1/responses", `{"model":"gpt-4o","input":"hello","max_output_tokens":1024}`, `{"status":"completed","usage":{"input_tokens":10,"output_tokens":1184,"total_tokens":1194}}`, types.RelayFormatOpenAIResponses, 1, false},
+			{"group_output_explicit", "/v1/responses", `{"model":"gpt-4o","input":"hello","max_output_tokens":1024}`, `{"status":"completed","usage":{"input_tokens":10,"output_tokens":1184,"total_tokens":1194}}`, types.RelayFormatOpenAIResponses, 1, true},
+			{"group_failed_without_meter", "/v1/responses", progressRequest, "data: " + `{"type":"response.failed","response":{"status":"failed"}}` + "\n\n", types.RelayFormatOpenAIResponses, 1, false},
+			{"group_failed_buffered_without_meter", "/v1/responses", `{"model":"gpt-4o","input":"hello"}`, `{"status":"failed","error":{"type":"server_error"}}`, types.RelayFormatOpenAIResponses, 1, false},
+			{"group_failed_buffered_with_meter", "/v1/responses", `{"model":"gpt-4o","input":"hello"}`, `{"status":"failed","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}`, types.RelayFormatOpenAIResponses, 1, true},
 			{"group_failed_with_usage", "/v1/responses", `{"model":"gpt-4o","input":"hello","stream":true}`, "data: " + `{"type":"response.failed","response":{"status":"failed","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}` + "\n\n", types.RelayFormatOpenAIResponses, 1, true},
 			// 断流依然是执行失败。用同一套真钱包校验已实报部分、冲突、缺缓存和晚到终帧。
 			{"group_failed_progress_interrupted", "/v1/responses", progressRequest, meteredProgress + meteredProgress, types.RelayFormatOpenAIResponses, 1, true},
@@ -235,8 +239,9 @@ func TestRetailHTTPRelay(t *testing.T) {
 				case "no_retry_500", "tool_search_claude_refund":
 					wantStatus, wantChargeState = 500, "refunded"
 				}
+				unmetered := scenario.name == "responses_stream_interrupted" || scenario.name == "group_failed_without_meter" || scenario.name == "group_failed_buffered_without_meter"
 				if priced {
-					if !scenario.charged && wantStatus == 200 {
+					if !scenario.charged && wantStatus == 200 && !unmetered {
 						wantChargeState = "reserved"
 					}
 					if scenario.name == "retry_429" || scenario.name == "retry_limit" {
@@ -461,7 +466,7 @@ func TestRetailHTTPRelay(t *testing.T) {
 						expected = 21
 					}
 					if scenario.name == "tool_search_compat_used" || scenario.name == "tool_search_used" || scenario.name == "tool_search_stream" || scenario.name == "tool_search_claude_used" || scenario.name == "tool_search_claude_stream" {
-						expected += 1200 // 搜索按原始组倍率 0.24，而非含毛利的文本倍率 0.30。
+						expected += 1500 // 每次 0.01 乘下单时本站销售倍率 0.30。
 					}
 					if scenario.name == "budget_output_default" {
 						// 旧预算 Key 的长回复应按 2248 个实际输出结算，不能按 4096 预留全扣。
@@ -474,6 +479,9 @@ func TestRetailHTTPRelay(t *testing.T) {
 					if scenario.name == "group_failed_progress_final" {
 						expected = 24
 					} // 终帧报告 3 个输出，不能沿用进度帧的 2 个。
+					if scenario.name == "tool_image_meterless_interrupted" {
+						expected = 0 // 已交付一张图片，文本没有实报用量。
+					}
 					if imageTool && scenario.name != "tool_image_empty" {
 						// 测试价每千张 150，倍率 0.3；单张 0.045 元，对应 22500 额度。
 						expected += 22500
@@ -504,6 +512,12 @@ func TestRetailHTTPRelay(t *testing.T) {
 					require.Equal(t, "completed", attempt.State)
 				}
 				require.Equal(t, "unknown", attempt.CostState)
+				if priced && unmetered {
+					var entry model.Log
+					require.NoError(t, model.LOG_DB.Where("request_id = ? AND type = ?", charge.ID, model.LogTypeConsume).First(&entry).Error)
+					require.Equal(t, "failed_or_interrupted_without_measured_usage", gjson.Get(entry.Other, "retail_usage_basis").String())
+					require.Zero(t, entry.Quota)
+				}
 				if strings.HasPrefix(scenario.name, "group_failed_progress_") {
 					var entry model.Log
 					require.NoError(t, model.LOG_DB.Where("request_id = ? AND type = ?", charge.ID, model.LogTypeConsume).First(&entry).Error)

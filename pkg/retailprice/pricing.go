@@ -191,6 +191,12 @@ type KeyPolicy struct {
 	DailyBudgetCNY string            `json:"daily_budget_cny"`
 }
 
+// ImageInputPrices records the two reference-image rates per million tokens at order time.
+type ImageInputPrices struct {
+	Input  string `json:"input"`
+	Cached string `json:"cached"`
+}
+
 // Quote freezes customer prices and the wallet conversion before procurement.
 type Quote struct {
 	Video        *VideoRequest `json:"video,omitempty"`
@@ -202,18 +208,19 @@ type Quote struct {
 	// GroupMultiplier is the group rate before margin and fees. Search freezes this at quotation time.
 	GroupMultiplier string `json:"group_multiplier,omitempty"`
 	// ClientOutputLimit distinguishes an explicit request from a model or budget bound on new quotes.
-	ClientOutputLimit int    `json:"client_output_limit,omitempty"`
-	SearchUnitCNY     string `json:"search_unit_cny,omitempty"`
-	SearchLimit       int    `json:"search_limit,omitempty"`
-	ImageToolUnitCNY  string `json:"image_tool_unit_cny,omitempty"`
-	ImageToolLimit    int    `json:"image_tool_limit,omitempty"`
-	Version           int64  `json:"version"`
-	ProductID         string `json:"product_id"`
-	Model             Model  `json:"model"`
-	Sale              []Tier `json:"sale"`
-	WalletCNYPerUnit  string `json:"wallet_cny_per_unit"`
-	ValidUntil        int64  `json:"valid_until"`
-	OutputLimit       int    `json:"output_limit"`
+	ClientOutputLimit int                `json:"client_output_limit,omitempty"`
+	SearchUnitCNY     string             `json:"search_unit_cny,omitempty"`
+	SearchLimit       int                `json:"search_limit,omitempty"`
+	ImageToolUnitCNY  string             `json:"image_tool_unit_cny,omitempty"`
+	ImageToolLimit    int                `json:"image_tool_limit,omitempty"`
+	Version           int64              `json:"version"`
+	ProductID         string             `json:"product_id"`
+	Model             Model              `json:"model"`
+	Sale              []Tier             `json:"sale"`
+	ImageInputSale    []ImageInputPrices `json:"image_input_sale,omitempty"`
+	WalletCNYPerUnit  string             `json:"wallet_cny_per_unit"`
+	ValidUntil        int64              `json:"valid_until"`
+	OutputLimit       int                `json:"output_limit"`
 	// ActualTextUsage freezes the settlement contract; older orders keep the contract they accepted.
 	ActualTextUsage     bool   `json:"actual_text_usage,omitempty"`
 	RequestCapCNY       string `json:"request_cap_cny,omitempty"`
@@ -648,6 +655,14 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 				maxInput = decimal.Max(maxInput, price)
 			}
 		}
+		if official.Kind == "image" {
+			// The supported GPT image tariff prices reference tokens at 8/5 of text tokens
+			// (2/1.25 for cache). Apply the site factor before rounding either unit price.
+			text, _ := Amount(tier.Prices.Input)
+			cached, _ := Amount(tier.Prices.CacheRead)
+			factor := decimal.New(16, -1).Mul(saleFactor)
+			quote.ImageInputSale = append(quote.ImageInputSale, ImageInputPrices{text.Mul(factor).RoundCeil(8).String(), cached.Mul(factor).RoundCeil(8).String()})
+		}
 		quote.Sale = append(quote.Sale, Tier{UpTo: tier.UpTo, Prices: pricesFromValues(values)})
 	}
 	// Runtime callers pass the token count for this request. Preview and legacy callers
@@ -796,7 +811,24 @@ func (q Quote) charge(context int, counts [5]int, image, cachedImage int) (decim
 				if i == 2 {
 					n = cachedImage
 				}
-				total = total.Add(price.Mul(decimal.New(16, -1)).Mul(decimal.NewFromInt(int64(n))))
+				if n > 0 {
+					// Orders accepted before explicit reference prices retain their frozen 8/5 conversion.
+					imagePrice := price.Mul(decimal.New(16, -1))
+					if q.ImageInputSale != nil {
+						if len(q.ImageInputSale) != len(q.Sale) {
+							return decimal.Zero, ErrConfig
+						}
+						raw := q.ImageInputSale[index].Input
+						if i == 2 {
+							raw = q.ImageInputSale[index].Cached
+						}
+						imagePrice, err = Amount(raw)
+						if err != nil {
+							return decimal.Zero, err
+						}
+					}
+					total = total.Add(imagePrice.Mul(decimal.NewFromInt(int64(n))))
+				}
 			}
 		}
 		return total.Div(decimal.NewFromInt(1000000)).RoundCeil(8), nil

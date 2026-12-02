@@ -34,7 +34,24 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
-	if oaiError := responsesResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
+	// A buffered HTTP 200 can carry a terminal failure and its own invoice, just like SSE.
+	// Forward that terminal once so retries cannot bill the same client request twice.
+	status := gjson.ParseBytes(responsesResponse.Status).String()
+	terminalFailure := info.RetailQuote != nil && info.RetailQuote.ActualTextUsage && (status == "failed" || status == "incomplete" || status == "cancelled" || status == "canceled")
+	if terminalFailure {
+		info.StreamStatus = relaycommon.NewStreamStatus()
+		service.ObserveResponsesOutcome(info, &dto.ResponsesStreamResponse{Type: "response." + status, Response: &responsesResponse})
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
+		if raw := responsesResponse.Usage; raw != nil {
+			wire := gjson.GetBytes(responseBody, "usage")
+			if wire.Get("input_tokens").Type != gjson.Number || wire.Get("output_tokens").Type != gjson.Number {
+				c.Set("retail_metering_unverified", true)
+			} else {
+				raw.BillingUsage = dto.NewOpenAIResponsesBillingUsage(raw)
+			}
+		}
+	}
+	if oaiError := responsesResponse.GetOpenAIError(); !terminalFailure && oaiError != nil && oaiError.Type != "" {
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 
@@ -226,6 +243,12 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			if c.GetBool("retail_request") && streamResponse.Response.Usage != nil {
 				// 原始 Responses usage 不一定携带内部快照；在补算前保存，供 Finish 标记估算。
 				streamResponse.Response.Usage.BillingUsage = dto.NewOpenAIResponsesBillingUsage(streamResponse.Response.Usage)
+				if !trackProgress && streamResponse.Type != "response.in_progress" {
+					wire := gjson.Get(data, "response.usage")
+					if wire.Get("input_tokens").Type != gjson.Number || wire.Get("output_tokens").Type != gjson.Number {
+						c.Set("retail_metering_unverified", true)
+					}
+				}
 			}
 		}
 		sendResponsesStreamData(c, streamResponse, data)
@@ -246,6 +269,10 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	if limit > 0 && info.ResponsesUsageInfo != nil {
 		tool := info.BuiltInTools[dto.BuildInToolWebSearch]
 		rejected = rejected || tool == nil || tool.CallCount != len(seenSearch)
+	}
+	// An unparseable meter or ambiguous tool count is not evidence of zero usage.
+	if rejected || progress.unusable && (usage.BillingUsage == nil || usage.BillingUsage.Estimated) {
+		c.Set("retail_metering_unverified", true)
 	}
 	if rejected || c.GetBool("retail_request") && (usage.BillingUsage == nil || usage.BillingUsage.Estimated) {
 		// Finish 为旧计费补算 token，但商业钱包只能依据上游明确返回的用量结算。

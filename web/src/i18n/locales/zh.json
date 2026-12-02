@@ -8157,6 +8157,7 @@
     "API usage is charged to your wallet at the listed model prices.": "API 调用按模型标价从本站余额扣费。",
     "Manage API users, balances and access keys.": "管理 API 用户、余额和密钥。",
     "Sign in, open API Keys and create a key. API requests use the models available on this site.": "登录后进入「API 密钥」创建密钥，使用本站已开放的模型。",
+    "Image billing uses the model tariff and the selling multiplier for your group at order time. Text input, reference images, cache hits and generated image tokens are metered separately on GPT Image models.": "生图按模型计费规则和下单时的本站分组销售倍率结算。GPT Image 分别计算文字输入、参考图输入、缓存命中和生成图片的输出 token。",
     "Balance and API usage": "余额与 API 用量",
     "View each request and its charge in usage logs. Top up or redeem credit before your balance runs out.": "在使用日志中查看每次请求和扣费，余额不足时可充值或兑换额度。",
     "Service is unavailable on this site": "本站不提供该服务",

@@ -439,6 +439,7 @@ export function UserDocs() {
                       'View each request and its charge in usage logs. Top up or redeem credit before your balance runs out.'
                     )}
                   </p>
+                  <p>{t('Image billing uses the model tariff and the selling multiplier for your group at order time. Text input, reference images, cache hits and generated image tokens are metered separately on GPT Image models.')}</p>
                   <a href='/pricing'>{t('Model Square')}</a>
                   {' · '}
                   <a href='/usage-logs/common'>{t('View usage logs')}</a>

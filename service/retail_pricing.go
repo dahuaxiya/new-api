@@ -844,12 +844,41 @@ func validRetailGeminiTextUsage(raw *dto.GeminiUsageMetadata) bool {
 	return true
 }
 
-// SettleRetailTextPrice uses actual upstream usage and the frozen CNY schedule, including separately quoted tools.
+// unmeteredRetailTextFailure identifies an ended text stream with missing or estimated token counts.
+// Confirmed counters recorded by the gateway are billable without a separate receipt. A malformed supplier receipt still requires reconciliation.
+func unmeteredRetailTextFailure(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage) bool {
+	quote := info.RetailQuote
+	if !quote.ActualTextUsage || quote.Model.Kind != "text" || info.StreamStatus == nil {
+		return false
+	}
+	outcome := info.StreamStatus.OutcomeSnapshot()
+	// A missing terminal is evidence of interruption only once the transport has ended.
+	switch outcome.Response {
+	case relaycommon.ResponseOutcomeCompleted:
+		return false
+	case relaycommon.ResponseOutcomeUnknown:
+		ended := outcome.EndReason != relaycommon.StreamEndReasonNone
+		if !ended || info.StreamStatus.IsNormalEnd() && !outcome.HasErrors && !outcome.ExpectsTerminal {
+			return false
+		}
+	}
+	if usage != nil && usage.BillingUsage != nil {
+		return usage.BillingUsage.Estimated
+	}
+	return usage == nil || common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens) || !dto.HasOpenAIUsageTokens(usage) && usage.OutputTokensDetails == nil && usage.Cost == nil
+}
+
+// SettleRetailTextPrice applies the frozen CNY schedule to request counters and confirmed tools.
+// A reservation is an advance payment, never a token measurement.
 func SettleRetailTextPrice(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage, claude bool) (int, error) {
 	if info.RetailQuote.Model.Kind == "image" {
 		return settleRetailImagePrice(c, info, usage)
 	}
-	if usage == nil || common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens) || usage.BillingUsage != nil && usage.BillingUsage.Estimated {
+	if c.GetBool("retail_metering_unverified") {
+		return 0, retailprice.ErrUsage
+	}
+	unmeteredFailure := unmeteredRetailTextFailure(c, info, usage)
+	if !unmeteredFailure && (usage == nil || common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens) || usage.BillingUsage != nil && usage.BillingUsage.Estimated) {
 		return 0, retailprice.ErrUsage
 	}
 	// Validate raw aliases and the frozen provider snapshot before normalization:
@@ -871,6 +900,10 @@ func SettleRetailTextPrice(c *gin.Context, info *relaycommon.RelayInfo, usage *d
 			return 0, retailprice.ErrUsage
 		}
 		searchFee = price.Mul(decimal.NewFromInt(int64(searchCount)))
+	}
+	if unmeteredFailure {
+		// Estimated token counts have no customer price. Independently confirmed tool calls still cost money.
+		usage = &dto.Usage{}
 	}
 	sources := []*dto.Usage{usage}
 	if snapshot := usage.BillingUsage; snapshot != nil {
@@ -909,6 +942,13 @@ func SettleRetailTextPrice(c *gin.Context, info *relaycommon.RelayInfo, usage *d
 			// Different cache lifetimes have separate prices. An ambiguous split needs reconciliation.
 			return 0, retailprice.ErrUsage
 		}
+	} else if info.RetailQuote.ActualTextUsage && !claude && usage.UsageSemantic != dto.BillingUsageSemanticAnthropic {
+		// Some adapters store counters directly. Cache hits are part of total input
+		// on these protocols and must be removed from full-price input exactly once.
+		if usage.InputTokens > 0 && usage.PromptTokens > 0 && usage.InputTokens != usage.PromptTokens || usage.OutputTokens > 0 && usage.CompletionTokens > 0 && usage.OutputTokens != usage.CompletionTokens {
+			return 0, retailprice.ErrUsage
+		}
+		usage = dto.NormalizeOpenAIUsageCounters(usage)
 	} else {
 		usage = effectiveBillingUsage(usage)
 	}
@@ -949,7 +989,7 @@ func SettleRetailTextPrice(c *gin.Context, info *relaycommon.RelayInfo, usage *d
 	}
 	// 按张收取的图片不再按文本输出 token 重复计费。
 	params := BuildTieredTokenParams(usage, claude, map[string]bool{"cr": true, "cc": true, "cc1h": true, "img_o": imageFee.IsPositive()})
-	if info.RetailQuote.ActualTextUsage && params.Len == 0 && params.C == 0 && !imageFee.IsPositive() && !searchFee.IsPositive() {
+	if !unmeteredFailure && info.RetailQuote.ActualTextUsage && params.Len == 0 && params.C == 0 && !imageFee.IsPositive() && !searchFee.IsPositive() {
 		// An empty provider counter is not evidence that a completed call was free.
 		return 0, retailprice.ErrUsage
 	}
@@ -980,12 +1020,13 @@ func SettleRetailTextPrice(c *gin.Context, info *relaycommon.RelayInfo, usage *d
 		return 0, err
 	}
 	reserve, _ := decimal.NewFromString(info.RetailQuote.ReservedCNY)
-	// Some adapters expose only display counters. They cannot authorize a supplemental debit.
-	if info.RetailQuote.ActualTextUsage && charged.GreaterThan(reserve) && usage.BillingUsage == nil {
-		return 0, retailprice.ErrUsage
-	}
+	// Actual-usage orders apply the same metering rules above and below the hold.
+	// Older fixed-budget orders retain their original monetary limit.
 	if !info.RetailQuote.ActualTextUsage && !info.RetailQuote.EstimatedTextHold && charged.GreaterThan(reserve) {
 		return 0, retailprice.ErrBudget
+	}
+	if unmeteredFailure {
+		c.Set("retail_unmetered_failure", true)
 	}
 	c.Set("retail_actual_cny", charged.String())
 	return quota, nil
@@ -1027,19 +1068,15 @@ func retailToolLimit(raw []byte, path, kind string) (int, error) {
 }
 
 // freezeRetailTool 在钱包预留前冻结工具的人民币单价；站内工具价以每千次为单位。
-// 搜索按官方基价和分组原始倍率，图片继续按销售倍率。结算沿用已冻结单价。
+// 搜索与图片都按本站销售倍率冻结单价。结算沿用已冻结单价。
 func freezeRetailTool(q *retailprice.Quote, tool string, perThousand float64, limit int) error {
 	if limit < 1 || limit > dto.MaxImageN || perThousand <= 0 || math.IsNaN(perThousand) || math.IsInf(perThousand, 0) {
 		return retailprice.ErrConfig
 	}
 	unit := decimal.NewFromFloat(perThousand).Shift(-3).Mul(q.SaleFactor).RoundCeil(8)
 	if tool == dto.BuildInToolWebSearch {
-		factor, err := retailprice.Amount(q.GroupMultiplier)
-		if err != nil || !factor.IsPositive() {
-			return retailprice.ErrConfig
-		}
-		// 零售钱包沿用本站美元数值计人民币的约定，搜索不再加收零售利润。
-		unit = decimal.New(1, -2).Mul(factor).RoundCeil(8)
+		// 搜索的基础费率是每次 0.01；新订单和其他模型一样只乘一次本站销售倍率。
+		unit = decimal.New(1, -2).Mul(q.SaleFactor).RoundCeil(8)
 	}
 	if !unit.IsPositive() {
 		return retailprice.ErrConfig

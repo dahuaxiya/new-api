@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/retailprice"
@@ -1215,9 +1216,31 @@ func TestRetailActualProviderInvoices(t *testing.T) {
 		_, err := SettleRetailTextPrice(c, info, u, false)
 		require.ErrorIs(t, err, retailprice.ErrUsage)
 	}
-	// Plausible top-level totals without a supplier receipt cannot authorize a supplemental debit.
-	_, err := SettleRetailTextPrice(c, info, &dto.Usage{PromptTokens: 140, CompletionTokens: 21}, false)
+	// Gateway counters use the same frozen prices above the hold without a separate receipt.
+	got, err := SettleRetailTextPrice(c, info, &dto.Usage{PromptTokens: 796, CompletionTokens: 270}, false)
+	require.NoError(t, err)
+	require.Equal(t, (796*2+270*4)/2, got)
+	got, err = SettleRetailTextPrice(c, info, &dto.Usage{InputTokens: 140, OutputTokens: 21, PromptCacheHitTokens: 100}, false)
+	require.NoError(t, err)
+	require.Equal(t, 132, got)
+	_, err = SettleRetailTextPrice(c, info, &dto.Usage{InputTokens: 140, PromptTokens: 100}, false)
 	require.ErrorIs(t, err, retailprice.ErrUsage)
+	t.Run("client disconnect bills recorded input only", func(t *testing.T) {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		stream := relaycommon.NewStreamStatus()
+		stream.SetEndReason(relaycommon.StreamEndReasonClientGone, nil)
+		interrupted := &relaycommon.RelayInfo{RetailQuote: quote, StreamStatus: stream}
+		measured := &dto.Usage{PromptTokens: 796}
+		amount, err := SettleRetailTextPrice(ctx, interrupted, measured, false)
+		require.NoError(t, err)
+		require.Equal(t, 796, amount)
+		// The same numbers may be reconstructed for display. The estimate marker
+		// must exclude them from customer billing even after a client disconnect.
+		common.SetContextKey(ctx, constant.ContextKeyLocalCountTokens, true)
+		amount, err = SettleRetailTextPrice(ctx, interrupted, measured, false)
+		require.NoError(t, err)
+		require.Zero(t, amount)
+	})
 	// Missing flag is the historical JSON default and keeps the original output and monetary bounds.
 	quote.ActualTextUsage = false
 	_, err = SettleRetailTextPrice(c, info, &dto.Usage{PromptTokens: 5, CompletionTokens: 21}, false)

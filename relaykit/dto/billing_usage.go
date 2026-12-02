@@ -264,8 +264,19 @@ func (usage *BillingUsage) CanonicalUsage() (*Usage, bool) {
 	return nil, false
 }
 
+// canonicalOpenAIUsage preserves the source snapshot alongside the normalized counters.
 func (usage *BillingUsage) canonicalOpenAIUsage() *Usage {
-	canonical := cloneOpenAIUsage(usage.OpenAIUsage)
+	canonical := NormalizeOpenAIUsageCounters(usage.OpenAIUsage)
+	canonical.UsageSemantic = BillingUsageSemanticOpenAI
+	canonical.UsageSource = usage.Source
+	canonical.BillingUsage = CloneBillingUsage(usage)
+	return canonical
+}
+
+// NormalizeOpenAIUsageCounters copies the non-nil request counters and resolves Chat,
+// Responses and DeepSeek aliases without creating a provider receipt.
+func NormalizeOpenAIUsageCounters(record *Usage) *Usage {
+	canonical := cloneOpenAIUsage(record)
 	if canonical.InputTokensDetails != nil {
 		// InputTokensDetails fills fields that PromptTokensDetails omitted;
 		// existing PromptTokensDetails values stay canonical on overlap.
@@ -291,9 +302,9 @@ func (usage *BillingUsage) canonicalOpenAIUsage() *Usage {
 	if canonical.TotalTokens == 0 {
 		canonical.TotalTokens = canonical.PromptTokens + canonical.CompletionTokens
 	}
-	canonical.UsageSemantic = BillingUsageSemanticOpenAI
-	canonical.UsageSource = usage.Source
-	canonical.BillingUsage = CloneBillingUsage(usage)
+	if canonical.OutputTokensDetails != nil && canonical.CompletionTokenDetails == (OutputTokenDetails{}) {
+		canonical.CompletionTokenDetails = *canonical.OutputTokensDetails
+	}
 	return canonical
 }
 
