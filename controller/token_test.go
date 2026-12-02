@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -1022,6 +1023,7 @@ func verifyAPITokenAudit(t *testing.T) {
 
 // TestRetailKeyRoutesAndBilling 验证托管用户创建商业 Key 后不继承专属渠道，且钱包与 Key 同步扣减。
 func TestRetailKeyRoutesAndBilling(t *testing.T) {
+	require.NoError(t, i18n.Init())
 	t.Setenv("SITE_MODE", "retail")
 	user := setupTokenAutoGroupsControllerTest(t)
 	t.Setenv("LOG_SQL_DSN", "")
@@ -1039,12 +1041,24 @@ func TestRetailKeyRoutesAndBilling(t *testing.T) {
 	t.Setenv("RETAIL_RELAY_CONFIG", path)
 	require.NoError(t, model.DB.Model(user).Updates(map[string]any{"group": "acct_12345678901234567890123456789012", "quota": 1000}).Error)
 	payload := baseAutoTokenRequest("retail-key")
+	payload["retail_total_quota"], payload["unlimited_quota"] = 1000000, false
 	payload["service_mode"] = "retail"
 	ctx, w := newAuthenticatedContext(t, "POST", "/api/token/", payload, user.Id)
 	AddToken(ctx)
 	require.True(t, decodeAPIResponse(t, w).Success, w.Body.String())
 	var token model.Token
 	require.NoError(t, model.DB.Where("name = ?", "retail-key").First(&token).Error)
+	require.Equal(t, 1000000, token.RemainQuota)
+	// Editing the cap is owner-scoped and uses current ledger usage instead of the form's remaining field.
+	payload["id"], payload["retail_total_quota"] = token.Id, 900000
+	ctx, w = newAuthenticatedContext(t, "PUT", "/api/token/", payload, user.Id+1)
+	UpdateToken(ctx)
+	require.False(t, decodeAPIResponse(t, w).Success)
+	ctx, w = newAuthenticatedContext(t, "PUT", "/api/token/", payload, user.Id)
+	UpdateToken(ctx)
+	require.True(t, decodeAPIResponse(t, w).Success, w.Body.String())
+	require.NoError(t, model.DB.First(&token, token.Id).Error)
+	require.Equal(t, 900000, token.RemainQuota)
 	require.Empty(t, token.HostingSeatID)
 	require.Empty(t, token.Group)
 	require.False(t, token.CrossGroupRetry)

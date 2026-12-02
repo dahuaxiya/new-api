@@ -1,5 +1,10 @@
 {
   "translation": {
+    "Spending limit": "Spending limit",
+    "Lifetime spending limit (CNY)": "Lifetime spending limit (CNY)",
+    "Includes prior usage and pending reservations. Does not reset.": "Includes prior usage and pending reservations. Does not reset.",
+    "Invalid spending limit": "Invalid spending limit",
+    "Spending limit is below the amount already used or reserved": "Spending limit is below the amount already used or reserved",
     "Includes pending reservations": "Includes pending reservations",
     "Follow upstream model prices": "Follow upstream model prices",
     "Use Xingxing peak and off-peak prices with the group margin. Each request keeps its quoted price.": "Use Xingxing peak and off-peak prices with the group margin. Each request keeps its quoted price.",

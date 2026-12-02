@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 import { z } from 'zod'
 
+import { getCurrencyDisplay } from '@/lib/currency'
 import { parseQuotaFromDollars, quotaUnitsToDollars } from '@/lib/format'
 
 import { DEFAULT_GROUP } from '../constants'
@@ -145,16 +146,23 @@ export function getApiKeyFormDefaultValues(
 // ============================================================================
 
 /**
- * Transform form data to API payload
+ * Convert the retail lifetime cap in wallet yuan independently of the legacy display currency.
+ * @param data Validated form values.
+ * @return Token request with an explicit lifetime limit for capped retail keys.
  */
 export function transformFormDataToPayload(
   data: ApiKeyFormValues
 ): ApiKeyFormData {
+  const retail = data.service_mode === 'retail'
+  const amount = data.remain_quota_dollars ?? 0
+  const total = Math.round(amount * getCurrencyDisplay().config.quotaPerUnit)
   return {
+    ...(retail && !data.unlimited_quota ? { retail_total_quota: total } : {}),
     name: data.name,
-    remain_quota: data.unlimited_quota
-      ? 0
-      : parseQuotaFromDollars(data.remain_quota_dollars || 0),
+    remain_quota:
+      data.unlimited_quota || retail
+        ? 0
+        : parseQuotaFromDollars(data.remain_quota_dollars || 0),
     expired_time: data.expired_time
       ? Math.floor(data.expired_time.getTime() / 1000)
       : -1,
@@ -183,7 +191,11 @@ export function transformFormDataToPayload(
 }
 
 /**
- * Transform API key data to form defaults
+ * Restore the original cap including pending usage so saving unrelated edits cannot top it up.
+ * @param apiKey Persisted key from the owner’s list.
+ * @param availableAutoGroups Selectable legacy routes.
+ * @param maxAutoGroups Maximum legacy route count.
+ * @return Editable form values in the appropriate currency.
  */
 export function transformApiKeyToFormDefaults(
   apiKey: ApiKey,
@@ -201,7 +213,10 @@ export function transformApiKeyToFormDefaults(
     name: apiKey.name,
     remain_quota_dollars: apiKey.unlimited_quota
       ? 0
-      : quotaUnitsToDollars(apiKey.remain_quota),
+      : apiKey.service_mode === 'retail'
+        ? (apiKey.remain_quota + apiKey.used_quota) /
+          getCurrencyDisplay().config.quotaPerUnit
+        : quotaUnitsToDollars(apiKey.remain_quota),
     expired_time:
       apiKey.expired_time > 0
         ? new Date(apiKey.expired_time * 1000)

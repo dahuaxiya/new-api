@@ -1,5 +1,10 @@
 {
   "translation": {
+    "Spending limit": "消费限额",
+    "Lifetime spending limit (CNY)": "累计消费上限（元）",
+    "Includes prior usage and pending reservations. Does not reset.": "历史消费和进行中请求的预留费用都计入额度，不会定期重置。",
+    "Invalid spending limit": "消费上限无效",
+    "Spending limit is below the amount already used or reserved": "消费上限不能低于已使用和预留的金额",
     "Includes pending reservations": "含待结算的预留金额",
     "Follow upstream model prices": "跟随上游模型单价",
     "Use Xingxing peak and off-peak prices with the group margin. Each request keeps its quoted price.": "按星行峰谷价和本组毛利报价，每笔请求锁定当次价格。",

@@ -1,5 +1,10 @@
 {
   "translation": {
+    "Spending limit": "Лимит расходов",
+    "Lifetime spending limit (CNY)": "Общий лимит расходов (CNY)",
+    "Includes prior usage and pending reservations. Does not reset.": "Учитываются прошлые расходы и зарезервированные средства. Лимит не сбрасывается.",
+    "Invalid spending limit": "Недопустимый лимит расходов",
+    "Spending limit is below the amount already used or reserved": "Лимит ниже суммы использованных и зарезервированных средств",
     "Includes pending reservations": "Включает зарезервированные суммы до расчёта",
     "Follow upstream model prices": "Следовать ценам моделей поставщика",
     "Use Xingxing peak and off-peak prices with the group margin. Each request keeps its quoted price.": "Цена фиксируется для каждого запроса по тарифу Xingxing и марже группы.",

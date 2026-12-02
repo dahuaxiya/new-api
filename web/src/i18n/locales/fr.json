@@ -1,5 +1,10 @@
 {
   "translation": {
+    "Spending limit": "Plafond de dépenses",
+    "Lifetime spending limit (CNY)": "Plafond cumulé (CNY)",
+    "Includes prior usage and pending reservations. Does not reset.": "Inclut les dépenses passées et les réservations en cours. Ne se réinitialise pas.",
+    "Invalid spending limit": "Plafond de dépenses incorrect",
+    "Spending limit is below the amount already used or reserved": "Le plafond est inférieur au montant déjà utilisé ou réservé",
     "Includes pending reservations": "Inclut les montants réservés en attente de règlement",
     "Follow upstream model prices": "Suivre les tarifs des modèles en amont",
     "Use Xingxing peak and off-peak prices with the group margin. Each request keeps its quoted price.": "Les tarifs horaires de Xingxing et la marge du groupe fixent le prix de chaque requête.",

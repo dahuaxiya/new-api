@@ -1,5 +1,10 @@
 {
   "translation": {
+    "Spending limit": "消費限額",
+    "Lifetime spending limit (CNY)": "累計消費上限（人民幣）",
+    "Includes prior usage and pending reservations. Does not reset.": "包含歷史消費與處理中請求的預留費用，不會定期重設。",
+    "Invalid spending limit": "消費上限無效",
+    "Spending limit is below the amount already used or reserved": "消費上限不能低於已使用與預留的金額",
     "Includes pending reservations": "含待結算的預留金額",
     "Follow upstream model prices": "跟隨上游模型單價",
     "Use Xingxing peak and off-peak prices with the group margin. Each request keeps its quoted price.": "依星行尖離峰價與本組毛利報價，每筆請求鎖定當次價格。",

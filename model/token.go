@@ -250,7 +250,8 @@ func ValidateUserToken(key string) (token *Token, err error) {
 			return token, ErrTokenInvalid
 		}
 		if !token.UnlimitedQuota && token.RemainQuota <= 0 {
-			if !common.RedisEnabled {
+			// Retail reservations can be refunded. A temporary zero balance must not disable the key permanently.
+			if !common.RedisEnabled && token.ServiceMode != TokenServiceRetail {
 				token.Status = common.TokenStatusExhausted
 				err := token.SelectUpdate()
 				if err != nil {
@@ -327,6 +328,42 @@ func (token *Token) Update() (err error) {
 	return DB.Model(token).Select("name", "status", "expired_time", "remain_quota", "unlimited_quota",
 		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "auto_groups",
 		"allow_user_quota_query", "hosting_seat_id", "service_mode").Updates(token).Error
+}
+
+// UpdateRetailSettings serializes the lifetime limit with usage and outstanding reservations.
+// A nil total keeps legacy remaining-quota semantics. A status change touches only status.
+func (token *Token) UpdateRetailSettings(total *int, statusOnly bool) error {
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var current Token
+		if err := lockForUpdate(tx).Where("id = ? AND user_id = ? AND service_mode = ?", token.Id, token.UserId, TokenServiceRetail).First(&current).Error; err != nil {
+			return err
+		}
+		if statusOnly {
+			// Never restore a stale quota snapshot while enabling or disabling a key.
+			current.Status = token.Status
+			*token = current
+			return tx.Model(token).Update("status", token.Status).Error
+		}
+		if total != nil {
+			if *total < current.UsedQuota {
+				return common.NewMessage("Spending limit is below the amount already used or reserved")
+			}
+			token.RemainQuota = *total - current.UsedQuota
+		}
+		token.Status = current.Status
+		token.UsedQuota = current.UsedQuota
+		// Restore legacy exhausted keys when the owner grants room. Preserve manual disables and expiry.
+		if token.Status == common.TokenStatusExhausted && (token.UnlimitedQuota || token.RemainQuota > 0) {
+			token.Status = common.TokenStatusEnabled
+		}
+		return tx.Model(&current).Select("name", "status", "expired_time", "remain_quota", "unlimited_quota", "model_limits_enabled", "model_limits", "allow_ips", "allow_user_quota_query").Updates(token).Error
+	})
+	if err == nil {
+		if cacheErr := invalidateTokenCacheForMutation(token.Key); cacheErr != nil {
+			common.SysLog(common.LogText("failed to invalidate token cache before update: %s", cacheErr.Error()))
+		}
+	}
+	return err
 }
 
 func (token *Token) SelectUpdate() (err error) {

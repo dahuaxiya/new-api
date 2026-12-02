@@ -104,6 +104,34 @@ export function ApiKeyDetails({
           <dd>
             <ApiKeyUsedAmount apiKey={apiKey} exact />
           </dd>
+          {apiKey.service_mode === 'retail' && (
+            <>
+              <dt>{t('Spending limit')}</dt>
+              <dd>
+                {apiKey.unlimited_quota ? (
+                  t('Unlimited')
+                ) : (
+                  <ApiKeyUsedAmount
+                    apiKey={apiKey}
+                    amount={apiKey.used_quota + apiKey.remain_quota}
+                    exact
+                  />
+                )}
+              </dd>
+              {!apiKey.unlimited_quota && (
+                <>
+                  <dt>{t('Remaining')}</dt>
+                  <dd>
+                    <ApiKeyUsedAmount
+                      apiKey={apiKey}
+                      amount={apiKey.remain_quota}
+                      exact
+                    />
+                  </dd>
+                </>
+              )}
+            </>
+          )}
           {nameTrigger && (
             <>
               <dt>{t('Status')}</dt>

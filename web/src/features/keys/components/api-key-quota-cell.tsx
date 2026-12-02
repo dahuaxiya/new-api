@@ -41,9 +41,11 @@ type ApiKeyQuotaCellProps = {
 export function ApiKeyUsedAmount({
   apiKey,
   exact = false,
+  amount = apiKey.used_quota,
 }: {
   apiKey: ApiKey
   exact?: boolean
+  amount?: number
 }) {
   const { t, i18n } = useTranslation()
   const currency = useSystemConfigStore((state) => state.config.currency)
@@ -52,7 +54,7 @@ export function ApiKeyUsedAmount({
   const retail = apiKey.service_mode === 'retail'
   let value: string
   if (retail) {
-    const yuan = apiKey.used_quota / currency.quotaPerUnit
+    const yuan = amount / currency.quotaPerUnit
     const formatter = new Intl.NumberFormat(locale, {
       style: 'currency',
       currency: 'CNY',
@@ -66,7 +68,7 @@ export function ApiKeyUsedAmount({
         ? `<${formatter.format(0.01)}`
         : formatter.format(yuan)
   } else {
-    value = formatQuotaWithCurrency(apiKey.used_quota, {
+    value = formatQuotaWithCurrency(amount, {
       abbreviate: false,
       locale,
     })

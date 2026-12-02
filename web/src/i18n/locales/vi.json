@@ -1,5 +1,10 @@
 {
   "translation": {
+    "Spending limit": "Hạn mức chi tiêu",
+    "Lifetime spending limit (CNY)": "Hạn mức chi tiêu tích lũy (CNY)",
+    "Includes prior usage and pending reservations. Does not reset.": "Bao gồm chi phí trước đây và số tiền đang tạm giữ. Không tự đặt lại.",
+    "Invalid spending limit": "Hạn mức chi tiêu không hợp lệ",
+    "Spending limit is below the amount already used or reserved": "Hạn mức thấp hơn số tiền đã dùng và đang tạm giữ",
     "Includes pending reservations": "Bao gồm số tiền tạm giữ chờ quyết toán",
     "Follow upstream model prices": "Theo giá mô hình của nhà cung cấp",
     "Use Xingxing peak and off-peak prices with the group margin. Each request keeps its quoted price.": "Dùng giá theo khung giờ của Xingxing và biên lợi nhuận nhóm. Giá được chốt cho từng yêu cầu.",

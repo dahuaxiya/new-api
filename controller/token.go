@@ -35,8 +35,9 @@ func (input *tokenAutoGroupsInput) UnmarshalJSON(data []byte) error {
 
 type tokenRequest struct {
 	// 创建时直接提交调用分组；保留旧策略字段兼容已有客户端，二者不能同时提交。
-	RetailPolicy    *retailprice.KeyPolicy `json:"retail_policy"`
-	RetailProductID *string                `json:"retail_product_id"`
+	RetailPolicy     *retailprice.KeyPolicy `json:"retail_policy"`
+	RetailTotalQuota *int                   `json:"retail_total_quota"`
+	RetailProductID  *string                `json:"retail_product_id"`
 	model.Token
 	AutoGroups tokenAutoGroupsInput `json:"auto_groups"`
 	// 指针区分“未传”和显式 false：新建时未传即开启，更新时未传则保留原值。
@@ -334,6 +335,14 @@ func AddToken(c *gin.Context) {
 	if common.IsRetailSite() && token.ServiceMode == "" {
 		token.ServiceMode = model.TokenServiceRetail
 	}
+	if request.RetailTotalQuota != nil {
+		if token.ServiceMode != model.TokenServiceRetail || token.UnlimitedQuota {
+			common.ApiErrorT(c, "Invalid spending limit")
+			return
+		}
+		// A new key has no usage. The existing remaining-quota bounds apply directly.
+		token.RemainQuota = *request.RetailTotalQuota
+	}
 	if !common.SiteAllowsToken(token.ServiceMode, seatID) {
 		common.ApiErrorT(c, "Service is unavailable on this site")
 		return
@@ -544,7 +553,15 @@ func UpdateToken(c *gin.Context) {
 			}
 		}
 	}
-	err = cleanToken.Update()
+	if request.RetailTotalQuota != nil && (cleanToken.ServiceMode != model.TokenServiceRetail || token.UnlimitedQuota || statusOnly != "" || *request.RetailTotalQuota < 0 || *request.RetailTotalQuota > maxTokenQuota()) {
+		common.ApiErrorT(c, "Invalid spending limit")
+		return
+	}
+	if cleanToken.ServiceMode == model.TokenServiceRetail {
+		err = cleanToken.UpdateRetailSettings(request.RetailTotalQuota, statusOnly != "")
+	} else {
+		err = cleanToken.Update()
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return

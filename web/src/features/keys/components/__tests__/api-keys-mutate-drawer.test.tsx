@@ -236,7 +236,7 @@ function findButton(text: string, required = true): HTMLButtonElement | null {
   return button ?? null
 }
 
-function getControlByLabel(labelText: 'Name' | 'Quantity'): HTMLInputElement
+function getControlByLabel(labelText: 'Name' | 'Quantity' | 'Lifetime spending limit (CNY)'): HTMLInputElement
 function getControlByLabel(labelText: 'Group'): HTMLButtonElement
 function getControlByLabel(labelText: 'Auto group order'): HTMLElement
 function getControlByLabel(labelText: string): HTMLElement {
@@ -457,6 +457,25 @@ test('retail creation needs only a name and shared call group', async () => {
     expect(payload.retail_policy).toBeUndefined()
     expect(payload.hosting_seat_id).toBeUndefined()
   }
+})
+
+/** A retail cap is stored in wallet units and is independent for each key. */
+test('creates a retail key with a lifetime yuan limit', async () => {
+  const payloads: Array<Record<string, unknown>> = []
+  installApiFixtures(payloads, false, 'retail')
+  await renderCreateDrawer('retail')
+  changeInput(getControlByLabel('Name'), 'capped')
+  fireEvent.change(await screen.findByLabelText('Call group'), {
+    target: { value: 'normal' },
+  })
+  fireEvent.click(screen.getByRole('switch', { name: 'Unlimited Quota' }))
+  changeInput(getControlByLabel('Lifetime spending limit (CNY)'), '0.01')
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(payloads).toHaveLength(1))
+  expect(payloads[0]).toMatchObject({
+    unlimited_quota: false,
+    retail_total_quota: 5000,
+  })
 })
 
 /** 目录为空或读取失败时提供明确反馈，不回退到账户 default 分组创建。 */

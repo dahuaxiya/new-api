@@ -14,6 +14,7 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // TestRetailVideoDatabases 在真实三方言验证视频预留、重复恢复结算、退款和消费日志去重。
@@ -703,6 +704,43 @@ func TestRetailGroupBindingsDatabases(t *testing.T) {
 			assert.Equal(t, 2500, book.MarginBPS, "older clients omitting policy preserve saved economics")
 			_, err = book.MakeQuote(version, "default", key, "gpt-4o", 100, []int{101}, now)
 			require.ErrorIs(t, err, retailprice.ErrExpired)
+		})
+	}
+}
+
+// TestRetailKeyLifetimeCap verifies that saving a stale form counts newer reservations,
+// rejects a cap below committed usage, and keeps the cap intact on status-only edits.
+func TestRetailKeyLifetimeCap(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := useVM2APIEnrollmentDatabase(t, dialect)
+			require.NoError(t, db.AutoMigrate(&Token{}, &User{}))
+			user := User{Username: "cap-owner", AffCode: "cap", Quota: 1000}
+			require.NoError(t, db.Create(&user).Error)
+			key := Token{UserId: user.Id, Key: "cap-test-only", ServiceMode: TokenServiceRetail, UnlimitedQuota: true, ExpiredTime: -1}
+			require.NoError(t, key.Insert())
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return applyRetailDelta(tx, user.Id, key.Id, 30) }))
+			key.UnlimitedQuota = false
+			cap := 100
+			require.NoError(t, key.UpdateRetailSettings(&cap, false))
+			require.Equal(t, 70, key.RemainQuota)
+			require.ErrorIs(t, db.Transaction(func(tx *gorm.DB) error { return applyRetailDelta(tx, user.Id, key.Id, 71) }), ErrRetailQuota)
+			cap = 29
+			require.Error(t, key.UpdateRetailSettings(&cap, false))
+			require.NoError(t, db.First(&user, user.Id).Error)
+			require.Equal(t, 970, user.Quota)
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return applyRetailDelta(tx, user.Id, key.Id, 70) }))
+			_, err := ValidateUserToken(key.Key)
+			require.Error(t, err)
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return applyRetailDelta(tx, user.Id, key.Id, -10) }))
+			_, err = ValidateUserToken(key.Key)
+			require.NoError(t, err)
+			key.Status = common.TokenStatusDisabled
+			require.NoError(t, key.UpdateRetailSettings(nil, true))
+			require.Equal(t, 10, key.RemainQuota)
+			require.Equal(t, 90, key.UsedQuota)
+			key.UserId++
+			require.Error(t, key.UpdateRetailSettings(nil, true))
 		})
 	}
 }
