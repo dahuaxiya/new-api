@@ -33,6 +33,7 @@ import { useStatus } from '@/hooks/use-status'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { LinkedAccountGroups } from './linked-group-names'
 import { RetailGroupLaunch } from './retail-group-launch'
 
 import './group-management.css'
@@ -158,7 +159,14 @@ export function GroupWorkspace(props: {
       >
         {visited.includes('accounts') && (
           <SettingsPageProvider actionsContainer={accountActions}>
-            {accountForm}
+            <p className='text-muted-foreground mb-3 text-sm'>
+              {t(
+                'Account groups manage user membership, top-ups, and general billing rules. Retail API Key prices are managed under Call group routes.'
+              )}
+            </p>
+            <LinkedAccountGroups identity={props.identity}>
+              {accountForm}
+            </LinkedAccountGroups>
           </SettingsPageProvider>
         )}
       </TabsContent>

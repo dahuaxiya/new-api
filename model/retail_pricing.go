@@ -95,6 +95,27 @@ func PublishRetailPriceBook(expected int64, book retailprice.Book, ratesOnly []r
 			// Manual imports cannot overwrite the independently verified public feed.
 			current.Rates = ratesOnly
 		} else {
+			// 旧版整表编辑器可能不认识上下架字段；它不能意外恢复已下架分组。
+			for i := range book.Products {
+				book.Products[i].Withdrawn = false
+				// 通用导入不是分组定价入口，旧版导出缺少该字段也必须保留已保存的倍率。
+				book.Products[i].FixedSaleMultiplier = ""
+				for _, prior := range current.Products {
+					if prior.ID == book.Products[i].ID {
+						book.Products[i].FixedSaleMultiplier = prior.FixedSaleMultiplier
+						break
+					}
+				}
+			}
+			for _, prior := range current.Products {
+				if prior.Withdrawn {
+					index := slices.IndexFunc(book.Products, func(p retailprice.Product) bool { return p.ID == prior.ID })
+					if index < 0 {
+						return retailprice.ErrConfig
+					}
+					book.Products[index].Withdrawn = true
+				}
+			}
 			// 通用价表只编辑价格。已绑定库存的分组必须通过分组编辑器换 Key，旧版导入也不能清空这个约束。
 			for _, prior := range current.Products {
 				if prior.RateSourceKeyID == 0 && !slices.ContainsFunc(prior.Routes, func(r retailprice.Route) bool { return r.LibraryID > 0 }) {

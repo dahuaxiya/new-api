@@ -257,3 +257,48 @@ func LaunchRetailGroup(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": result})
 }
+
+// RenameRetailGroup 从管理员会话取操作者，只接受商品编号、原价表版本和新名称，不接受线路或价格覆盖。
+func RenameRetailGroup(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
+	var in struct {
+		Version   *int64 `json:"expected_version"`
+		ProductID string `json:"product_id"`
+		Name      string `json:"name"`
+	}
+	if !common.IsRetailSite() || c.ShouldBindJSON(&in) != nil || in.Version == nil {
+		retailPricingManagementError(c, retailprice.ErrConfig)
+		return
+	}
+	version, err := model.RenameRetailGroup(c.Request.Context(), *in.Version, in.ProductID, in.Name, c.GetInt("id"))
+	if err == model.ErrRetailGroupNameUsed {
+		common.ApiError(c, err)
+		return
+	}
+	if err != nil {
+		retailPricingManagementError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"version": version}})
+}
+
+// SetRetailGroupFactor 只修改期望版本下指定分组的售价，必须显式传空串才能恢复自动计价。
+func SetRetailGroupFactor(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
+	var input struct {
+		Version   *int64                   `json:"expected_version"`
+		ProductID string                   `json:"product_id"`
+		Factor    *string                  `json:"fixed_sale_multiplier"`
+		Follow    *model.RetailFollowPrice `json:"follow_upstream"`
+	}
+	if !common.IsRetailSite() || c.ShouldBindJSON(&input) != nil || input.Version == nil || input.Factor == nil {
+		retailPricingManagementError(c, retailprice.ErrConfig)
+		return
+	}
+	version, err := model.SaveRetailGroupPricing(c.Request.Context(), *input.Version, input.ProductID, *input.Factor, input.Follow, c.GetInt("id"))
+	if err != nil {
+		retailPricingManagementError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"version": version}})
+}

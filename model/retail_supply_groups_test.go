@@ -416,6 +416,55 @@ func TestRetailInventoryGroupLaunch(t *testing.T) {
 			require.Equal(t, id, unchanged.RetailKeyID)
 			book, version, err = GetRetailPriceBook()
 			require.NoError(t, err)
+			// 改公开名称不重新发现模型、调价或换 Key；原绑定即使停用也允许单独重命名。
+			before := book
+			policy := retailprice.KeyPolicy{ProductID: product.ID, GroupCurrent: true}
+			// 先创建客户实际持有的 Key；只比较两份内存报价不能证明已保存的绑定仍可读。
+			owner := User{Username: "rename-test-owner", Group: "default"}
+			require.NoError(t, db.Create(&owner).Error)
+			key := Token{UserId: owner.Id, Name: "before-rename", Key: "local-group-rename-fixture", ServiceMode: TokenServiceRetail}
+			require.NoError(t, InsertRetailTokenWithPolicy(&key, policy))
+			savedPolicy, revision, err := GetRetailKeyPolicy(owner.Id, key.Id)
+			require.NoError(t, err)
+			require.Equal(t, policy.ProductID, savedPolicy.ProductID)
+			beforeQuote, err := before.MakeQuote(version, "default", policy, price.ID, 1, []int{root.Id}, now)
+			require.NoError(t, err)
+			for _, name := range []string{"existing", "default", "retail", old.Name} {
+				_, err = RenameRetailGroup(ctx, version, product.ID, name, 1)
+				require.ErrorIs(t, err, ErrRetailGroupNameUsed)
+			}
+			require.NoError(t, db.Model(&Channel{}).Where("id = ?", root.Id).Update("status", common.ChannelStatusManuallyDisabled).Error)
+			nextVersion, err := RenameRetailGroup(ctx, version, product.ID, "Claude 企业", 1)
+			require.NoError(t, err)
+			require.Equal(t, version+1, nextVersion)
+			_, err = RenameRetailGroup(ctx, version, product.ID, "stale", 1)
+			require.ErrorIs(t, err, ErrRetailPriceConflict)
+			book, version, err = GetRetailPriceBook()
+			require.NoError(t, err)
+			before.Products[1].Name = "Claude 企业"
+			require.Equal(t, before, book)
+			require.NoError(t, db.First(&unchanged, root.Id).Error)
+			require.Equal(t, common.ChannelStatusManuallyDisabled, unchanged.Status)
+			require.NoError(t, db.Model(&Channel{}).Where("id = ?", root.Id).Update("status", common.ChannelStatusEnabled).Error)
+			reloaded, currentRevision, err := GetRetailKeyPolicy(owner.Id, key.Id)
+			require.NoError(t, err)
+			require.Equal(t, revision, currentRevision)
+			require.Equal(t, savedPolicy, reloaded)
+			afterQuote, err := book.MakeQuote(version, "default", reloaded, price.ID, 1, []int{root.Id}, now)
+			require.NoError(t, err)
+			require.Equal(t, beforeQuote.Sale, afterQuote.Sale)
+			require.Equal(t, beforeQuote.Channels, afterQuote.Channels)
+			// 用内部标识再次保存原线路。生成器不得重新使用旧组名或新建同名商品。
+			routeEdit := input
+			routeEdit.Version, routeEdit.ProductID, routeEdit.Review, routeEdit.Apply = version, product.ID, "", true
+			result, err := LaunchRetailGroupKeys(ctx, routeEdit, 1, discover)
+			require.NoError(t, err)
+			require.True(t, result.Applied)
+			book, version, err = GetRetailPriceBook()
+			require.NoError(t, err)
+			require.Len(t, book.Products, 2)
+			require.Equal(t, "Claude 企业", book.Products[1].Name)
+			require.Equal(t, product.ID, book.Products[1].ID)
 			optIn := book.Binding("claude-normal", root.Id)
 			require.NotNil(t, optIn)
 			require.False(t, optIn.FollowModels)
@@ -659,6 +708,32 @@ func TestRetailGroupLaunchDatabases(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, quote.Sale, poolQuote.Sale)
 
+			// 只修改分组倍率，备用线路沿用同一售价；成本超出固定价时仍剔除该线路。
+			for _, invalid := range []string{"0", "-1", "100.1", "1e-1", "0.123456789"} {
+				_, err = SetRetailGroupFactor(ctx, version, product.ID, invalid, 1)
+				require.Error(t, err)
+			}
+			savedVersion, err := SetRetailGroupFactor(ctx, version, product.ID, "0.6", 1)
+			require.NoError(t, err)
+			_, err = SetRetailGroupFactor(ctx, version, product.ID, "1", 1)
+			require.ErrorIs(t, err, ErrRetailPriceConflict)
+			fixedBook, _, err := GetRetailPriceBook()
+			require.NoError(t, err)
+			for _, channel := range []int{product.RateSourceChannelID, pool.Id} {
+				q, err := fixedBook.MakeQuote(savedVersion, "default", retailprice.KeyPolicy{GroupCurrent: true, ProductID: product.ID}, price.ID, 1, []int{channel}, now)
+				require.NoError(t, err)
+				require.Equal(t, "0.6", q.SaleFactor.String())
+				require.Equal(t, "0.5", q.GroupMultiplier)
+				require.Equal(t, "1.2", q.Sale[0].Prices.Input)
+			}
+			_, err = SetRetailGroupFactor(ctx, savedVersion, product.ID, "0.51", 1)
+			require.NoError(t, err)
+			fixedBook, savedVersion, err = GetRetailPriceBook()
+			require.NoError(t, err)
+			_, err = fixedBook.MakeQuote(savedVersion, "default", retailprice.KeyPolicy{GroupCurrent: true, ProductID: product.ID}, price.ID, 1, []int{pool.Id}, now)
+			require.Error(t, err)
+			version, err = SetRetailGroupFactor(ctx, savedVersion, product.ID, "", 1)
+			require.NoError(t, err)
 			// 更新上游定价后，过贵的号池退出候选，分组仍沿用同一售价来源。
 			feed.Groups[1].Multiplier = "0.4"
 			version, err = SyncRetailGroupRates(ctx, version, feed, false)

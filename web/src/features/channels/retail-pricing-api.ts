@@ -79,8 +79,10 @@ export type RetailPriceBook = {
     id: string
     name: string
     public?: boolean
+    withdrawn?: boolean
     binding_group?: string
     rate_source_channel_id?: number
+    fixed_sale_multiplier?: string
     rate_source_key_id?: number
     margin_bps?: number
     user_groups: string[]
@@ -483,6 +485,7 @@ export type RetailLaunchRoute = {
 }
 
 export type RetailLaunchInput = {
+  fixed_sale_multiplier?: string
   library_id?: number
   additional_key_ids?: number[]
   apply?: boolean
@@ -532,6 +535,21 @@ export async function launchRetailGroup(
   }
 }
 
+/** Preview the affected Key count or confirm listing against the reviewed version and count.
+ * @param input Current product, target state, and optional count from the server's preview.
+ * @return The affected Key count and price book version.
+ */
+export async function reviewRetailGroupListing(input: {
+  product_id: string
+  expected_version: number
+  withdrawn: boolean
+  reviewed_keys?: number
+}): Promise<{ keys: number; version: number }> {
+  return requireServerSuccess(
+    (await api.post('/api/retail/admin/pricing/group-listing', input)).data
+  ).data
+}
+
 /** Summarize the effective sale factors across all offers visible to the caller.
  * @param product Complete catalog group, before any model or modality filter.
  * @return A multiplier or range, or undefined when a quote is missing.
@@ -560,4 +578,51 @@ export function groupSaleFactor(product: RetailCatalog['products'][number]) {
 export function retailGroupLabel(product: RetailCatalog['products'][number]) {
   const factor = groupSaleFactor(product)
   return factor ? `${product.name} · ${factor}` : product.name
+}
+
+/** 单独保存公开名称，版本过期由服务端拒绝，不重新发布线路或请求上游。
+ * @param productId 用户 API Key 已绑定的固定商品编号。
+ * @param version 打开改名表单时读到的价表版本。
+ * @param name 管理员输入的新名称。
+ * @return 服务端确认的价表版本。
+ */
+export async function renameRetailGroup(
+  productId: string,
+  version: number,
+  name: string
+): Promise<{ version: number }> {
+  return requireServerSuccess(
+    (
+      await api.put('/api/retail/admin/pricing/group-name', {
+        product_id: productId,
+        expected_version: version,
+        name,
+      })
+    ).data
+  ).data
+}
+
+/** 单独修改已发布分组的售价。版本来自用户打开的价表，空字符串显式恢复自动定价。
+ * @param productId 已发布分组的稳定编号。
+ * @param version 打开分组时的价表版本。
+ * @param factor 用户确认的十进制倍率，保留输入精度。
+ * @param follow 跟随模式的已绑定库存来源与分组毛利。
+ * @return 保存后的价表版本。
+ */
+export async function saveRetailGroupFactor(
+  productId: string,
+  version: number,
+  factor: string,
+  follow?: { key_id: number; margin_bps?: number }
+): Promise<{ version: number }> {
+  return requireServerSuccess(
+    (
+      await api.put('/api/retail/admin/pricing/group-factor', {
+        product_id: productId,
+        expected_version: version,
+        fixed_sale_multiplier: factor,
+        follow_upstream: follow,
+      })
+    ).data
+  ).data
 }

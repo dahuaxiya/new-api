@@ -338,10 +338,8 @@ func readRetailKeyLibrary(tx *gorm.DB) (out RetailLibraryState, err error) {
 	out.Consumers = map[int][]string{}
 	// Includes price-only uses: their new requests also depend on this Key's tariff.
 	for _, p := range book.Products {
-		name := p.BindingGroup
-		if name == "" {
-			name = p.Name
-		}
+		// 管理页按公开名称列出使用此 Key 的调用组；线路关联仍由渠道编号确定。
+		name := p.Name
 		if p.RateSourceChannelID > 0 {
 			out.Consumers[p.RateSourceChannelID] = append(out.Consumers[p.RateSourceChannelID], name)
 		}

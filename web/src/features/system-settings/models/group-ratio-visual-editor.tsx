@@ -28,6 +28,7 @@ import {
 import { Reorder } from 'motion/react'
 import {
   useState,
+  useContext,
   useMemo,
   useEffect,
   useCallback,
@@ -79,6 +80,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { LinkedGroupNames } from '@/features/group-management/linked-group-names'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
@@ -492,6 +494,7 @@ function GroupPricingTable({
 }: GroupPricingTableProps) {
   const { t } = useTranslation()
   const [search, setSearch] = useState('')
+  const linked = useContext(LinkedGroupNames)
   const [rows, setRows] = useState<GroupPricingRow[]>(() =>
     buildGroupPricingRows(groupRatio, userUsableGroups, topupGroupRatio)
   )
@@ -584,6 +587,7 @@ function GroupPricingTable({
     (row) =>
       !query ||
       row.name.toLowerCase().includes(query) ||
+      linked?.get(row.name)?.toLowerCase().includes(query) ||
       row.description.toLowerCase().includes(query)
   )
 
@@ -595,7 +599,7 @@ function GroupPricingTable({
             <CardTitle>{t('Pricing groups')}</CardTitle>
             <CardDescription>
               {t(
-                'All group names live here. Ratio applies when calls are billed as this group; top-up ratio applies to users whose account is in this group.'
+                'The group ratio applies to requests billed under this group. The top-up ratio applies to accounts in this group.'
               )}
             </CardDescription>
           </div>
@@ -663,7 +667,8 @@ function GroupPricingTable({
                 className: 'min-w-40',
                 cell: (row) => (
                   <Input
-                    value={row.name}
+                    value={linked?.get(row.name) ?? row.name}
+                    readOnly={linked?.has(row.name)}
                     aria-label={t('Group name')}
                     onChange={(event) =>
                       updateRow(row._id, 'name', event.target.value)
@@ -1290,6 +1295,7 @@ function parseSpecialGroupKey(rawKey: string): {
 
 function GroupDetailSheet(props: GroupDetailSheetProps) {
   const { t } = useTranslation()
+  const linked = useContext(LinkedGroupNames)
   const name = props.groupName
 
   const detail = useMemo(() => {
@@ -1363,7 +1369,7 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
         <SheetHeader className={sideDrawerHeaderClassName()}>
           <SheetTitle>
             {t('Group details')}
-            {name ? `: ${name}` : ''}
+            {name ? `: ${linked?.get(name) ?? name}` : ''}
           </SheetTitle>
           <SheetDescription>
             {t('Everything configured for this group, in one place.')}

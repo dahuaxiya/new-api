@@ -32,6 +32,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import {
   Sheet,
   SheetContent,
@@ -39,6 +40,7 @@ import {
   SheetHeader,
   SheetDescription,
 } from '@/components/ui/sheet'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { fetchModels } from '@/features/channels/api'
 import { SellingPricePreview } from '@/features/channels/components/retail-pricing'
 import {
@@ -47,6 +49,7 @@ import {
   type RetailSiteFeed,
   getRetailPricing,
   launchRetailGroup,
+  saveRetailGroupFactor,
   type RetailPriceBook,
   type RetailBindingState,
   type RetailLaunchInput,
@@ -105,7 +108,7 @@ export function RetailGroupLaunch() {
               tabIndex={-1}
               className='outline-none'
             >
-              {editing?.product.binding_group || t('Publish a call group')}
+              {editing?.product.name || t('Publish a call group')}
             </SheetTitle>
             <SheetDescription>
               {t(
@@ -201,6 +204,7 @@ function PublishedGroups(props: {
     <PublishedGroupDirectory
       identity={props.identity}
       book={saved?.book}
+      version={saved?.version}
       multipliers={saved?.sale_multipliers}
       supply={supply.isError ? undefined : supply.data}
       priceError={query.isError}
@@ -496,6 +500,9 @@ function LaunchForm({
       <InventoryLaunchForm
         identity={identity}
         state={data}
+        publishedFactor={
+          editing && pricing.data?.sale_multipliers?.[editing.id]
+        }
         editing={editSnapshot}
         onReload={onReload}
         onPublished={onPublished}
@@ -623,7 +630,7 @@ function LaunchForm({
                 <Input
                   readOnly={!!editing}
                   list='launch-local-groups'
-                  value={group}
+                  value={editing?.name ?? group}
                   onChange={(e) => setGroup(e.target.value)}
                 />
                 <datalist id='launch-local-groups'>
@@ -973,12 +980,14 @@ function LaunchForm({
 function InventoryLaunchForm({
   identity,
   state,
+  publishedFactor,
   editing,
   onReload,
   onPublished,
 }: {
   identity: string
   state: RetailBindingState
+  publishedFactor?: string
   editing?: PublishedGroupEdit
   onReload: (latest: PublishedGroupEdit) => void
   onPublished: () => void
@@ -992,24 +1001,42 @@ function InventoryLaunchForm({
       key.upstream_group &&
       channels.some((channel) => channel.id === key.owner_site_id)
   )
-  const anchor =
-    product?.rate_source_channel_id || product?.routes[0]?.channel_id
+  // 没有定价来源的历史分组需要显式选择，不能用线路顺序推断售价。
+  const anchor = product?.rate_source_channel_id
   const keyFor = (channelID?: number) =>
     channels.find((channel) => channel.id === channelID)?.library_id || 0
-  const [primary, setPrimary] = useState(
+  const [mode, setMode] = useState<'fixed' | 'upstream'>(
+    product?.fixed_sale_multiplier ? 'fixed' : 'upstream'
+  )
+  // 切换时保留两侧草稿；只有选中的模式决定提交值，清空输入不能触发模式切换。
+  const [fixedDraft, setFixed] = useState(product?.fixed_sale_multiplier || '')
+  const fixed = mode === 'fixed' ? fixedDraft : ''
+  const [sourceDraft, setPrimary] = useState(
     () => product?.rate_source_key_id || keyFor(anchor)
   )
-  const [extras, setExtras] = useState<number[]>(
-    () =>
-      product?.routes
-        .filter((route) => route.channel_id !== anchor)
-        .map((route) => route.library_id || keyFor(route.channel_id)) ?? []
-  )
-  const [usePrimary, setUsePrimary] = useState(
-    !product || product.routes.some((route) => route.channel_id === anchor)
-  )
+  // 路由集合独立于售价来源。改报价 Key 不应移除原来的线路，也不应自动开通新的线路。
+  const [savedRouteIds] = useState<number[]>(() => [
+    ...new Set(
+      product?.routes.map(
+        (route) =>
+          route.library_id ||
+          keyFor(route.channel_id) ||
+          (route.channel_id === anchor && product.rate_source_key_id) ||
+          -route.channel_id
+      )
+    ),
+  ])
+  const [routeIds, setRouteIds] = useState(savedRouteIds)
+  // 创建固定价组时以第一条选中线路登记采购绑定；售价本身永远读取 fixed。
+  const savedSource = product?.rate_source_key_id || keyFor(anchor)
+  const source = mode === 'fixed' ? savedSource : sourceDraft
+  const primary = source || (fixed ? (routeIds[0] ?? 0) : 0)
+  const usePrimary = routeIds.includes(primary)
+  const extras = routeIds.filter((id) => id !== primary)
+  // 已绑定但不再能从库存选择的线路需要显式移除，避免保存其他字段时丢失绑定。
+  const missing = routeIds.filter((id) => !keys.some((key) => key.id === id))
   const [name, setName] = useState(product?.binding_group ?? '')
-  const [margin, setMargin] = useState(
+  const [marginDraft, setMargin] = useState(
     product?.margin_bps === undefined ? '' : String(product.margin_bps / 100)
   )
   const [busy, setBusy] = useState(false)
@@ -1023,73 +1050,130 @@ function InventoryLaunchForm({
     (channel) => channel.id === selected?.owner_site_id
   )
   const feed = site && state.site_feeds?.[site.id]
-  const rate = (
-    feed?.snapshot ??
-    (site && state.channels.some((channel) => channel.site_id === site.id)
-      ? state.sync.snapshot
-      : undefined)
-  )?.groups.find((rate) => rate.group === selected?.upstream_group)
+  /** 读取库存 Key 所属站点和上游分组的采购报价。旧接口仅适用于已登记的全站报价站点。
+   * @param key 库存 Key 的归属信息，未选择时不返回报价。
+   * @return 站点最近一次有效报价中的匹配项，失败或缺失时不借用其他站点的报价。
+   */
+  function purchaseRate(key?: (typeof keys)[number]) {
+    if (!key) return undefined
+    const ownFeed = state.site_feeds?.[key.owner_site_id]
+    const snapshot = ownFeed
+      ? !ownFeed.last_error && ownFeed.snapshot
+      : !state.rate_site_by_channel?.[key.owner_site_id] &&
+        state.sync.enabled &&
+        !state.sync.last_error &&
+        state.channels.some(
+          (channel) => channel.site_id === key.owner_site_id
+        ) &&
+        state.sync.snapshot
+    return snapshot
+      ? snapshot.groups.find((row) => row.group === key.upstream_group)
+      : undefined
+  }
+  const rate = purchaseRate(selected)
+  const fixedValid =
+    mode === 'upstream' ||
+    (/^(0|[1-9][0-9]{0,2})(\.[0-9]{1,8})?$/.test(fixed) &&
+      Number(fixed) > 0 &&
+      Number(fixed) <= 100)
+  // 只改价无需探测上游模型，停用的备用线路也不应阻止管理员改价。
+  const savedMargin =
+    product?.margin_bps === undefined ? '' : String(product.margin_bps / 100)
+  const margin = mode === 'fixed' ? savedMargin : marginDraft
+  const marginBps = margin === '' ? undefined : Math.round(Number(margin) * 100)
+  const marginValid =
+    margin === '' ||
+    (Number.isFinite(Number(margin)) &&
+      Number(margin) >= 0 &&
+      Number(margin) <= 95)
+  const pricingValid =
+    mode === 'fixed' ? fixedValid : !!source && !!rate && marginValid
+  const priceOnly =
+    !!editing &&
+    (fixed !== (product?.fixed_sale_multiplier || '') ||
+      source !== savedSource ||
+      margin !== savedMargin) &&
+    (mode === 'fixed' ||
+      (source > 0 &&
+        (product?.rate_source_key_id === source ||
+          product?.routes.some((r) => r.library_id === source)))) &&
+    routeIds.length === savedRouteIds.length &&
+    routeIds.every((id) => savedRouteIds.includes(id))
   const valid =
+    pricingValid &&
     !!name.trim() &&
     !!selected &&
     !!rate &&
-    (usePrimary || extras.length > 0) &&
-    extras.every(
-      (id) => id !== 0 && id !== primary && keys.some((key) => key.id === id)
-    ) &&
-    new Set(extras).size === extras.length &&
-    (margin === '' ||
-      (Number.isFinite(Number(margin)) &&
-        Number(margin) >= 0 &&
-        Number(margin) <= 95))
+    routeIds.length > 0 &&
+    missing.length === 0
   /** 每次提交都复核草稿版本。其他组变更可以重新报价，同组被修改则先回读再编辑。 */
   async function submit(publish: boolean) {
-    if (busy || !valid) return
+    if (busy || !(publish && priceOnly && !review ? pricingValid : valid)) {
+      return
+    }
     setBusy(true)
     setFailure('')
     try {
-      let input: RetailLaunchInput
-      if (review) input = review.input
-      else {
-        const latest = await getRetailPricing(new AbortController().signal)
-        if (editing && latest.version !== editing.version) {
-          const current = latest.book.products.find(
-            (p) => p.id === editing.product.id
-          )
-          if (!current) {
-            throw new Error('Retail pricing changed. Reload before saving.')
-          }
-          const fresh = groupEditSnapshot(current, latest.book, latest.version)
-          if (
-            JSON.stringify(fresh.product) !== JSON.stringify(editing.product) ||
-            JSON.stringify(fresh.bindings) !== JSON.stringify(editing.bindings)
-          ) {
-            onReload(fresh)
-            toast.error(
-              t('Group routing changed. Reload the saved group to continue.')
+      if (publish && priceOnly && !review && editing) {
+        await saveRetailGroupFactor(
+          editing.product.id,
+          editing.version,
+          fixed,
+          mode === 'upstream'
+            ? { key_id: source, margin_bps: marginBps }
+            : undefined
+        )
+      } else {
+        let input: RetailLaunchInput
+        if (review) input = review.input
+        else {
+          const latest = await getRetailPricing(new AbortController().signal)
+          if (editing && latest.version !== editing.version) {
+            const current = latest.book.products.find(
+              (p) => p.id === editing.product.id
             )
-            return
+            if (!current) {
+              throw new Error('Retail pricing changed. Reload before saving.')
+            }
+            const fresh = groupEditSnapshot(
+              current,
+              latest.book,
+              latest.version
+            )
+            if (
+              JSON.stringify(fresh.product) !==
+                JSON.stringify(editing.product) ||
+              JSON.stringify(fresh.bindings) !==
+                JSON.stringify(editing.bindings)
+            ) {
+              onReload(fresh)
+              toast.error(
+                t('Group routing changed. Reload the saved group to continue.')
+              )
+              return
+            }
+          }
+          input = {
+            expected_version: latest.version,
+            library_id: primary,
+            fixed_sale_multiplier: fixed,
+            additional_key_ids: extras,
+            local_group: name.trim(),
+            pricing_only: !usePrimary,
+            product_id: product?.id,
+            ...(margin !== '' && {
+              margin_bps: Math.round(Number(margin) * 100),
+            }),
           }
         }
-        input = {
-          expected_version: latest.version,
-          library_id: primary,
-          additional_key_ids: extras,
-          local_group: name.trim(),
-          pricing_only: !usePrimary,
-          product_id: product?.id,
-          ...(margin !== '' && {
-            margin_bps: Math.round(Number(margin) * 100),
-          }),
+        const result = await launchRetailGroup(
+          publish && !review ? { ...input, apply: true } : input,
+          review?.result.review || ''
+        )
+        if (!result.applied) {
+          setReview({ input, result })
+          return
         }
-      }
-      const result = await launchRetailGroup(
-        publish && !review ? { ...input, apply: true } : input,
-        review?.result.review || ''
-      )
-      if (!result.applied) {
-        setReview({ input, result })
-        return
       }
       await Promise.all(
         [
@@ -1120,132 +1204,243 @@ function InventoryLaunchForm({
               <Input value={name} onChange={(e) => setName(e.target.value)} />
             </label>
           )}
-          <div className='gm-key-panel'>
-            <div className='gm-key-panel-head'>
-              <label htmlFor='group-inventory-key'>
-                <KeyRound aria-hidden />
-                {t('Inventory Key')}
-              </label>
-              {selected ? (
-                <EditLibraryKeyButton
-                  id={selected.id}
-                  identity={identity}
-                  label={`${t('Edit Key')} · ${selected.name} #${selected.id}`}
-                >
-                  {t('Edit Key')}
-                  <ArrowUpRight aria-hidden />
-                </EditLibraryKeyButton>
-              ) : (
-                <AddLibraryKey identity={identity} />
+          <Tabs defaultValue='routes'>
+            <TabsList aria-label={t('Configure routes')}>
+              <TabsTrigger value='routes'>{t('Call group routes')}</TabsTrigger>
+              <TabsTrigger value='pricing'>
+                {t('Group pricing settings')}
+              </TabsTrigger>
+            </TabsList>
+            <TabsContent value='routes' className='space-y-4 pt-2'>
+              {product?.rate_source_channel_id ||
+              product?.fixed_sale_multiplier ? (
+                <div className='flex items-center justify-between border-b pb-3 text-sm'>
+                  <span>{t('Group selling multiplier')}</span>
+                  <strong className='tabular-nums'>
+                    {publishedFactor ? `${publishedFactor}×` : t('Unavailable')}
+                  </strong>
+                </div>
+              ) : null}
+              <fieldset className='min-w-0'>
+                <legend className='mb-2 text-sm font-semibold'>
+                  {t('Request routes (multiple)')}
+                </legend>
+                <div className='text-muted-foreground mb-1 flex justify-between px-4 text-xs'>
+                  <span>{t('Inventory Key')}</span>
+                  <span>{t('Purchase multiplier')}</span>
+                </div>
+                <div className='divide-border border-border max-h-64 divide-y overflow-y-auto rounded-xl border'>
+                  {keys.map((key) => (
+                    <label
+                      key={key.id}
+                      className='hover:bg-muted/50 flex cursor-pointer items-center gap-3 px-4 py-3 text-sm'
+                    >
+                      <Checkbox
+                        checked={routeIds.includes(key.id)}
+                        disabled={busy || !!review}
+                        onCheckedChange={(checked) =>
+                          setRouteIds((ids) =>
+                            checked
+                              ? [...ids, key.id]
+                              : ids.filter((id) => id !== key.id)
+                          )
+                        }
+                      />
+                      <span className='min-w-0 flex-1 break-words'>
+                        <span className='font-medium'>{key.name}</span>
+                        <small className='text-muted-foreground ml-2'>
+                          #{key.id} · {key.upstream_group}
+                        </small>
+                      </span>
+                      <span className='text-sm tabular-nums'>
+                        {purchaseRate(key)?.multiplier
+                          ? `${purchaseRate(key)?.multiplier}×`
+                          : '—'}
+                      </span>
+                    </label>
+                  ))}
+                  {missing.map((id) => (
+                    <div
+                      key={id}
+                      className='flex items-center justify-between gap-2 px-4 py-2 text-sm'
+                    >
+                      <span>
+                        {t('Unavailable')} ·{' '}
+                        {id < 0 ? t('Channel #{{id}}', { id: -id }) : `#${id}`}
+                      </span>
+                      <Button
+                        type='button'
+                        variant='ghost'
+                        onClick={() =>
+                          setRouteIds((ids) =>
+                            ids.filter((item) => item !== id)
+                          )
+                        }
+                      >
+                        {t('Remove')}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+                {routeIds.length === 0 && (
+                  <p className='text-muted-foreground mt-2 text-xs'>
+                    {t('Select at least one route')}
+                  </p>
+                )}
+              </fieldset>
+              {!primary && !fixed && (
+                <p className='text-muted-foreground text-xs'>
+                  {t('Set the group price before saving.')}
+                </p>
               )}
-            </div>
-            <NativeSelect
-              id='group-inventory-key'
-              className='w-full'
-              value={primary}
-              onChange={(e) => setPrimary(Number(e.target.value))}
-            >
-              <NativeSelectOption value={0}>
-                {t('Select a Key')}
-              </NativeSelectOption>
-              {keys.map((key) => (
-                <NativeSelectOption key={key.id} value={key.id}>
-                  {key.name} · #{key.id} · {key.upstream_group}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-            {selected && (
-              <dl className='gm-key-details'>
-                <div>
-                  <dt>{t('Supply site')}</dt>
-                  <dd>{site?.name}</dd>
-                </div>
-                <div>
-                  <dt>{t('Upstream group')}</dt>
-                  <dd>{selected.upstream_group}</dd>
-                </div>
-                <div>
-                  <dt>{t('Procurement rate')}</dt>
-                  <dd>{rate ? `${rate.multiplier}×` : t('Unavailable')}</dd>
-                </div>
-              </dl>
-            )}
-          </div>
-          <label className='gm-field gm-margin'>
-            {t('Target margin (%)')}
-            <Input
-              type='number'
-              min={0}
-              max={95}
-              step={0.01}
-              value={margin}
-              placeholder={t('Site default ({{value}}%)', {
-                value: state.sale_policy.margin_bps / 100,
-              })}
-              onChange={(e) => setMargin(e.target.value)}
-            />
-          </label>
-          <details
-            className='gm-disclosure'
-            open={extras.length > 0 || !usePrimary || undefined}
-          >
-            <summary>{t('Additional upstream routes')}</summary>
-            <label className='flex items-center gap-2 py-2'>
-              <Checkbox
-                checked={usePrimary}
-                onCheckedChange={(v) => setUsePrimary(v === true)}
-              />
-              {t('Route requests to the selling multiplier source')}
-            </label>
-            {extras.map((id) => (
-              <div key={id} className='flex items-center justify-between'>
-                <span>
-                  {keys.find((key) => key.id === id)?.name || t('Unavailable')}
-                </span>
-                <Button
-                  variant='ghost'
-                  onClick={() =>
-                    setExtras(extras.filter((item) => item !== id))
-                  }
+            </TabsContent>
+            <TabsContent value='pricing' className='grid gap-4 pt-2'>
+              <fieldset className='grid gap-2'>
+                <legend className='mb-2 text-sm font-medium'>
+                  {t('Pricing mode')}
+                </legend>
+                <RadioGroup
+                  aria-label={t('Pricing mode')}
+                  value={mode}
+                  disabled={busy || !!review}
+                  onValueChange={(next) => {
+                    if (next === 'fixed' || next === 'upstream') setMode(next)
+                  }}
+                  className='grid-cols-2'
                 >
-                  {t('Remove')}
-                </Button>
-              </div>
-            ))}
-            <NativeSelect
-              aria-label={t('Add upstream route')}
-              value=''
-              onChange={(e) => setExtras([...extras, Number(e.target.value)])}
-            >
-              <NativeSelectOption value=''>
-                {t('Select a Key')}
-              </NativeSelectOption>
-              {keys
-                .filter((key) => key.id !== primary && !extras.includes(key.id))
-                .map((key) => (
-                  <NativeSelectOption key={key.id} value={key.id}>
-                    {key.name} · {key.upstream_group}
-                  </NativeSelectOption>
-                ))}
-            </NativeSelect>
-          </details>
+                  {(['fixed', 'upstream'] as const).map((choice) => (
+                    <label
+                      key={choice}
+                      className='border-border has-[[data-checked]]:border-primary flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2.5 text-sm'
+                    >
+                      <RadioGroupItem value={choice} />
+                      {t(
+                        choice === 'fixed'
+                          ? 'Fixed multiplier'
+                          : 'Follow upstream'
+                      )}
+                    </label>
+                  ))}
+                </RadioGroup>
+              </fieldset>
+              {mode === 'fixed' ? (
+                <label className='gm-field gm-margin'>
+                  {t('Fixed selling multiplier')}
+                  <span className='relative block w-40'>
+                    <Input
+                      aria-label={t('Fixed selling multiplier')}
+                      aria-invalid={!fixedValid}
+                      inputMode='decimal'
+                      value={fixed}
+                      placeholder='0.6'
+                      className='pr-8 tabular-nums'
+                      onChange={(event) => setFixed(event.target.value)}
+                    />
+                    <span
+                      aria-hidden
+                      className='text-muted-foreground pointer-events-none absolute top-1/2 right-3 -translate-y-1/2'
+                    >
+                      ×
+                    </span>
+                  </span>
+                  {!!fixed && !fixedValid && (
+                    <small className='text-destructive font-normal'>
+                      {t(
+                        'Enter a multiplier above 0 and up to 100, with up to 8 decimal places.'
+                      )}
+                    </small>
+                  )}
+                </label>
+              ) : (
+                <>
+                  <div className='gm-key-panel'>
+                    <div className='gm-key-panel-head'>
+                      <label htmlFor='group-inventory-key'>
+                        <KeyRound aria-hidden />
+                        {t('Selling multiplier source')}
+                      </label>
+                      {selected ? (
+                        <EditLibraryKeyButton
+                          id={selected.id}
+                          identity={identity}
+                          label={`${t('Edit Key')} · ${selected.name} #${selected.id}`}
+                        >
+                          {t('Edit Key')}
+                          <ArrowUpRight aria-hidden />
+                        </EditLibraryKeyButton>
+                      ) : (
+                        <AddLibraryKey identity={identity} />
+                      )}
+                    </div>
+                    <NativeSelect
+                      id='group-inventory-key'
+                      className='w-full'
+                      value={primary}
+                      onChange={(e) => setPrimary(Number(e.target.value))}
+                    >
+                      <NativeSelectOption value={0}>
+                        {t('Select a Key')}
+                      </NativeSelectOption>
+                      {keys.map((key) => (
+                        <NativeSelectOption key={key.id} value={key.id}>
+                          {key.name} · #{key.id} · {key.upstream_group}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                    {selected && (
+                      <dl className='gm-key-details'>
+                        <div>
+                          <dt>{t('Supply site')}</dt>
+                          <dd>{site?.name}</dd>
+                        </div>
+                        <div>
+                          <dt>{t('Upstream group')}</dt>
+                          <dd>{selected.upstream_group}</dd>
+                        </div>
+                        <div>
+                          <dt>{t('Procurement rate')}</dt>
+                          <dd>
+                            {rate ? `${rate.multiplier}×` : t('Unavailable')}
+                          </dd>
+                        </div>
+                      </dl>
+                    )}
+                  </div>
+                  <label className='gm-field gm-margin'>
+                    {t('Target margin (%)')}
+                    <Input
+                      type='number'
+                      min={0}
+                      max={95}
+                      step={0.01}
+                      value={margin}
+                      placeholder={t('Site default ({{value}}%)', {
+                        value: state.sale_policy.margin_bps / 100,
+                      })}
+                      onChange={(e) => setMargin(e.target.value)}
+                    />
+                  </label>
+                  {site && !review && (
+                    <SiteFeedEditor
+                      key={site.id}
+                      site={site.id}
+                      baseUrl={site.base_url}
+                      feed={feed}
+                      version={state.version}
+                      initialOpen={false}
+                      legacyFollow={state.sync.enabled}
+                      onSaved={async () => {
+                        await client.invalidateQueries({
+                          queryKey: ['retail-group-bindings', identity],
+                        })
+                      }}
+                    />
+                  )}
+                </>
+              )}
+            </TabsContent>
+          </Tabs>
         </fieldset>
-        {site && !review && (
-          <SiteFeedEditor
-            key={site.id}
-            site={site.id}
-            baseUrl={site.base_url}
-            feed={feed}
-            version={state.version}
-            initialOpen={false}
-            legacyFollow={state.sync.enabled}
-            onSaved={async () => {
-              await client.invalidateQueries({
-                queryKey: ['retail-group-bindings', identity],
-              })
-            }}
-          />
-        )}
         {failure && (
           <p className='gm-notice' role='alert'>
             {failure}
@@ -1282,7 +1477,7 @@ function InventoryLaunchForm({
         <Button
           disabled={
             busy ||
-            !valid ||
+            !(priceOnly && !review ? pricingValid : valid) ||
             !state.pricing_enabled ||
             (!!review && !review.result.review)
           }

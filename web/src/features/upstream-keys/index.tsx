@@ -132,7 +132,7 @@ function CredentialDialog({
               )
               return (
                 <div key={p.id} className='rounded-md border p-2 text-sm'>
-                  <strong>{p.binding_group || p.name}</strong>
+                  <strong>{p.name}</strong>
                   {p.rate_source_channel_id === row.id && (
                     <div>{t('Selling multiplier source')}</div>
                   )}
@@ -346,9 +346,7 @@ export function InventoryPanel({ identity }: { identity: string }) {
                       const uses = credentialUses(data, row.id)
                       const names = [
                         ...new Set([
-                          ...uses.products.map(
-                            (p) => p.binding_group || p.name
-                          ),
+                          ...uses.products.map((p) => p.name),
                           ...uses.bindings.map((b) => b.local_group),
                         ]),
                       ]

@@ -135,12 +135,14 @@ it('keeps both routes and their individual switches when a search matches only t
   )
   const primary = screen.getByRole('row', { name: /claude-normal.*Kiro/ })
   expect(within(primary).getByText('#9')).toBeVisible()
+  expect(within(primary).getByRole('switch')).toBeChecked()
   expect(within(primary).getByText('Enabled')).toBeVisible()
   const backup = screen.getByRole('row', { name: /Channel #5/ })
+  expect(within(backup).getByRole('switch')).not.toBeChecked()
   expect(within(backup).getByText('Disabled')).toBeVisible()
   expect(screen.queryByText('private-preview')).not.toBeInTheDocument()
   expect(
-    screen.getAllByRole('button', { name: /Edit call group routing/ })
+    screen.getAllByRole('button', { name: /Configure routes/ })
   ).toHaveLength(1)
 })
 
@@ -156,15 +158,13 @@ it('keeps the published bindings and offers a retry when supply metadata cannot 
     />
   )
   expect(screen.getByText('#9')).toBeVisible()
-  expect(screen.getAllByText('Unknown')).toHaveLength(2)
-  for (const control of screen.getAllByRole('switch')) {
-    expect(control).toHaveAttribute('aria-disabled', 'true')
-  }
+  expect(screen.getAllByText('Could not load status')).toHaveLength(2)
+  expect(screen.queryByRole('switch')).not.toBeInTheDocument()
   expect(screen.getByText('legacy-cursor')).toBeVisible()
   expect(screen.getByText('No routes configured')).toBeVisible()
   expect(
     screen.queryByRole('button', {
-      name: /Edit call group routing.*private-preview/,
+      name: /Configure routes.*private-preview/,
     })
   ).not.toBeInTheDocument()
   fireEvent.click(
@@ -183,7 +183,7 @@ it('restores the directory after an empty search and finds a Key by its inventor
   expect(screen.getByRole('rowheader', { name: 'claude-normal' })).toBeVisible()
   fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
   expect(
-    screen.getByRole('rowheader', { name: 'private-preview' })
+    screen.getByRole('rowheader', { name: /private-preview.*Restricted access/ })
   ).toBeVisible()
 })
 
@@ -350,3 +350,69 @@ it.each([false, true])(
     expect(backup).not.toBeChecked()
   }
 )
+
+/** 预览和取消不改变上架状态；确认必须携带服务端的绑定数与当前价表版本，恢复沿用同一契约。 */
+it('previews bound Keys, cancels without saving, then withdraws and relists the same group', async () => {
+  const endpoint = '/api/retail/admin/pricing/group-listing'
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => ({
+    data: {
+      success: true,
+      data: {
+        keys: 3,
+        version: (body as { expected_version: number }).expected_version,
+      },
+    },
+  }))
+  for (const withdrawn of [false, true]) {
+    const version = withdrawn ? 8 : 7
+    const product = { ...book.products[0], withdrawn }
+    const view = renderDirectory(
+      <PublishedGroupDirectory
+        {...props}
+        book={{ ...book, products: [product] }}
+        version={version}
+      />
+    )
+    const label = withdrawn ? 'Relist group' : 'Withdraw group'
+    const open = screen.getByRole('button', {
+      name: `${label} · claude-normal`,
+    })
+    const preview = {
+      product_id: product.id,
+      expected_version: version,
+      withdrawn: !withdrawn,
+      reviewed_keys: undefined,
+    }
+    fireEvent.click(open)
+    await waitFor(() =>
+      expect(screen.getByRole('alertdialog')).toHaveTextContent(
+        'Bound API Keys: 3'
+      )
+    )
+    expect(post).toHaveBeenLastCalledWith(endpoint, preview)
+    fireEvent.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', {
+        name: 'Cancel',
+      })
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    )
+    expect(post).toHaveBeenCalledTimes(1)
+    fireEvent.click(open)
+    const dialog = screen.getByRole('alertdialog')
+    const save = within(dialog).getByRole('button', { name: label })
+    await waitFor(() => expect(save).toBeEnabled())
+    fireEvent.click(save)
+    await waitFor(() =>
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    )
+    expect(post.mock.calls).toEqual([
+      [endpoint, preview],
+      [endpoint, preview],
+      [endpoint, { ...preview, reviewed_keys: 3 }],
+    ])
+    view.unmount()
+    post.mockClear()
+  }
+})

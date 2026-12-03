@@ -263,7 +263,7 @@ func projectRetailAvailability(book retailprice.Book, channels []model.RetailBin
 	// 价表允许多个产品共用一个调用分组。聚合键用分组名，公开页始终只有一条时间轴。
 	groups := map[string]*groupActivity{}
 	for _, product := range book.Products {
-		if !product.Public || !retailprice.ValidBindingGroup(product.BindingGroup) {
+		if product.Withdrawn || !product.Public || !retailprice.ValidBindingGroup(product.BindingGroup) {
 			continue
 		}
 		activity := groups[product.BindingGroup]

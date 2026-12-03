@@ -119,6 +119,8 @@ type Route struct {
 
 // Product defines independently authorized sales access and equivalent procurement routes.
 type Product struct {
+	FixedSaleMultiplier string   `json:"fixed_sale_multiplier,omitempty"` // 留空沿用已有定价规则，采购倍率仍逐线路校验。
+	Withdrawn           bool     `json:"withdrawn,omitempty"`             // 只控制该商品的新请求，不改变共享线路或账号分组。
 	RateSourceKeyID     int      `json:"rate_source_key_id,omitempty"`
 	RateSourceChannelID int      `json:"rate_source_channel_id,omitempty"` // 旧组为 0，继续按原有报价规则。
 	MarginBPS           *int     `json:"margin_bps,omitempty"`             // Nil products inherit the site margin, including every historical product.
@@ -133,7 +135,7 @@ type Product struct {
 // AllowsGroup checks sales access only; procurement uses BindingGroup, not the customer's account group.
 // Missing public on historical books retains their explicit account-group restrictions.
 func (p Product) AllowsGroup(group string) bool {
-	return p.Public || slices.Contains(p.UserGroups, group)
+	return !p.Withdrawn && (p.Public || slices.Contains(p.UserGroups, group))
 }
 
 // RegisteredGroups returns the upstream identity independently of any customer route.
@@ -244,6 +246,15 @@ func Amount(raw string) (decimal.Decimal, error) {
 	return value, nil
 }
 
+// FixedFactor 只接受大于零且不超过 100 的十进制售价倍率，沿用金额字段的八位小数精度。
+func FixedFactor(raw string) (decimal.Decimal, error) {
+	factor, err := Amount(raw)
+	if err != nil || !factor.IsPositive() || factor.GreaterThan(decimal.NewFromInt(100)) {
+		return decimal.Zero, ErrConfig
+	}
+	return factor, nil
+}
+
 // Values returns the stable ordering shared by pricing, comparison, and settlement.
 func (p Prices) Values() []string {
 	return []string{p.Input, p.Output, p.CacheRead, p.CacheWrite, p.CacheWrite1h}
@@ -324,6 +335,11 @@ func (b Book) Validate(now int64) error {
 		rates[r.ID] = true
 	}
 	for _, p := range b.Products {
+		if p.FixedSaleMultiplier != "" {
+			if _, err := FixedFactor(p.FixedSaleMultiplier); err != nil || !p.Public {
+				return ConfigRule("product_fixed_multiplier")
+			}
+		}
 		if p.MarginBPS != nil && (*p.MarginBPS < 0 || *p.MarginBPS > 9500) {
 			return ConfigRule("product_margin")
 		}
@@ -546,7 +562,21 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 	var groupMultiplier string
 	expires := official.ValidUntil
 	routeFloor := b
-	if product.RateSourceChannelID != 0 {
+	if product.FixedSaleMultiplier != "" {
+		// 手填倍率已经是最终售价。请求先锁价，再逐条检查采购成本；切换供货线路不改价。
+		factor, err := FixedFactor(product.FixedSaleMultiplier)
+		if err != nil {
+			return nil, err
+		}
+		saleFactor = factor
+		// 搜索工具仍按原始分组倍率单独计费。读不到来源时只拒绝搜索附加费，不影响普通模型报价。
+		if binding := b.Binding(product.BindingGroup, product.RateSourceChannelID); binding != nil {
+			if rate, err := b.BoundRate(*binding); err == nil {
+				groupMultiplier = rate.Multiplier
+			}
+		}
+		routeFloor.MarginBPS = 0
+	} else if product.RateSourceChannelID != 0 {
 		rate, factor, err := b.AnchoredSaleFactor(*product)
 		if err != nil {
 			return nil, err
@@ -603,8 +633,16 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 			if err != nil {
 				return nil, err
 			}
-			if product.RateSourceChannelID != 0 {
+			if product.FixedSaleMultiplier != "" || product.RateSourceChannelID != 0 {
 				if factor.LessThanOrEqual(saleFactor) {
+					// 无锚点的历史组沿用可用线路中最低的原始倍率计算搜索附加费。
+					if product.FixedSaleMultiplier != "" && product.RateSourceChannelID == 0 {
+						prior, _ := Amount(groupMultiplier)
+						current, _ := Amount(r.Multiplier)
+						if groupMultiplier == "" || current.LessThan(prior) {
+							groupMultiplier = r.Multiplier
+						}
+					}
 					channels = append(channels, route.ChannelID)
 					expires = min(expires, r.ValidUntil)
 				}

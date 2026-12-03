@@ -106,9 +106,15 @@ it('previews a new Claude credential and retains the draft after a conflicting p
     </QueryClientProvider>
   )
   // 即使账号定价表没有同名分组，已保存的调用分组和真实供货线路也必须可见。
-  expect(await screen.findByRole('rowheader', { name: 'claude' })).toBeVisible()
-  const legacyRow = screen.getByRole('row', { name: /claude.*actual-upstream/ })
-  expect(within(legacyRow).getByText('Channel #5')).toBeVisible()
+  expect(
+    await screen.findByText('claude', { selector: '.gm-group-name' })
+  ).toBeVisible()
+  const legacyRow = screen.getByRole('row', {
+    name: /claude.*actual-upstream/,
+  })
+  expect(
+    within(legacyRow).getByRole('cell', { name: 'Channel #5' })
+  ).toBeVisible()
   fireEvent.click(screen.getByRole('button', { name: 'Publish a call group' }))
   fireEvent.change(await screen.findByLabelText('Selling multiplier source'), {
     target: { value: 'claude' },
@@ -307,7 +313,7 @@ it('re-previews a draft at the current price version and protects concurrent gro
     </QueryClientProvider>
   )
   fireEvent.click(
-    await screen.findByRole('button', { name: /Edit call group routing/ })
+    await screen.findByRole('button', { name: /Configure routes/ })
   )
   const input = await screen.findByLabelText('Target margin (%)')
   fireEvent.change(input, { target: { value: '30' } })
@@ -436,7 +442,7 @@ it('scopes identical upstream group names to their site and refreshes without ch
 })
 
 /** The local group sends only inventory references. The server resolves the supplier and its tariff. */
-it('publishes a local group using its selected inventory Key ID', async () => {
+it('keeps both selected request routes when switching the price source', async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   })
@@ -457,6 +463,12 @@ it('publishes a local group using its selected inventory Key ID', async () => {
         : {
             inventory_keys: [
               { id: 9, owner_site_id: 2, name: 'Kiro', upstream_group: 'kiro' },
+              {
+                id: 13,
+                owner_site_id: 2,
+                name: 'Cursor',
+                upstream_group: 'cursor',
+              },
             ],
             version: 23,
             local_groups: [],
@@ -466,7 +478,12 @@ it('publishes a local group using its selected inventory Key ID', async () => {
             sale_policy: { margin_bps: 2000 },
             sync: {
               enabled: true,
-              snapshot: { groups: [{ group: 'kiro', multiplier: '0.45' }] },
+              snapshot: {
+                groups: [
+                  { group: 'kiro', multiplier: '0.45' },
+                  { group: 'cursor', multiplier: '0.5' },
+                ],
+              },
             },
           },
     },
@@ -484,9 +501,33 @@ it('publishes a local group using its selected inventory Key ID', async () => {
   )
   const field = await screen.findByLabelText('Call group name')
   fireEvent.change(field, { target: { value: 'claude-normal' } })
-  fireEvent.change(screen.getByLabelText('Inventory Key'), {
+  fireEvent.click(screen.getByRole('tab', { name: 'Group pricing settings' }))
+  fireEvent.change(screen.getByLabelText('Selling multiplier source'), {
     target: { value: '9' },
   })
+  expect(
+    screen.getByRole('button', { name: 'Save and publish group' })
+  ).toBeDisabled()
+  fireEvent.click(screen.getByRole('tab', { name: 'Call group routes' }))
+  expect(screen.queryByLabelText('Selling multiplier source')).toBeNull()
+  expect(screen.getByText('0.45×')).toBeVisible()
+  expect(screen.getByText('0.5×')).toBeVisible()
+  fireEvent.click(screen.getByRole('checkbox', { name: /Kiro/ }))
+  fireEvent.click(screen.getByRole('checkbox', { name: /Cursor/ }))
+  fireEvent.click(screen.getByRole('tab', { name: 'Group pricing settings' }))
+  fireEvent.change(screen.getByLabelText('Selling multiplier source'), {
+    target: { value: '13' },
+  })
+  fireEvent.click(screen.getByRole('radio', { name: 'Fixed multiplier' }))
+  const save = screen.getByRole('button', { name: 'Save and publish group' })
+  expect(save).toBeDisabled()
+  fireEvent.change(screen.getByLabelText('Fixed selling multiplier'), {
+    target: { value: '0.6' },
+  })
+  expect(save).toBeEnabled()
+  fireEvent.click(screen.getByRole('radio', { name: 'Follow upstream' }))
+  expect(screen.queryByLabelText('Fixed selling multiplier')).toBeNull()
+  expect(screen.getByLabelText('Selling multiplier source')).toHaveValue('13')
   expect(screen.queryByLabelText('Upstream group')).toBeNull()
   fireEvent.click(
     screen.getByRole('button', { name: 'Save and publish group' })
@@ -494,8 +535,10 @@ it('publishes a local group using its selected inventory Key ID', async () => {
   await waitFor(() => expect(post).toHaveBeenCalled())
   const body = post.mock.calls[0][1]
   expect(body).toMatchObject({
-    library_id: 9,
-    additional_key_ids: [],
+    library_id: 13,
+    pricing_only: false,
+    additional_key_ids: [9],
+    fixed_sale_multiplier: '',
     local_group: 'claude-normal',
     expected_version: 23,
   })

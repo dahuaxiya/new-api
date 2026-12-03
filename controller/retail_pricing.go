@@ -12,6 +12,27 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// RetailGroupListing 在单组上下架之前以同一接口核对版本和绑定数量，不修改账号分组。
+func RetailGroupListing(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
+	var input struct {
+		ProductID    string `json:"product_id"`
+		Version      int64  `json:"expected_version"`
+		Withdrawn    *bool  `json:"withdrawn"`
+		ReviewedKeys *int   `json:"reviewed_keys"`
+	}
+	if c.ShouldBindJSON(&input) != nil || input.Withdrawn == nil {
+		retailPricingManagementError(c, retailprice.ErrConfig)
+		return
+	}
+	result, err := model.ReviewRetailGroupListing(c.Request.Context(), input.ProductID, input.Version, *input.Withdrawn, input.ReviewedKeys, c.GetInt("id"))
+	if err != nil {
+		retailPricingManagementError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": result})
+}
+
 // GetRetailPricingAdmin 返回管理员的正式价表、账号分组和同一版本的售价倍率；不改动价表或权限。
 func GetRetailPricingAdmin(c *gin.Context) {
 	book, version, err := model.GetRetailPriceBook()

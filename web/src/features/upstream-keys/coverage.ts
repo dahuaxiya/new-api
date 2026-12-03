@@ -43,10 +43,13 @@ export function indexConsumerPrices(state: RetailPricingState) {
     { product: RetailPriceBook['products'][number]; multiplier?: string }[]
   >()
   for (const product of state.book?.products ?? []) {
-    const name = product.binding_group || product.name
-    const rows = grouped.get(name) ?? []
-    rows.push({ product, multiplier: state.sale_multipliers?.[product.id] })
-    grouped.set(name, rows)
+    // 旧版库存接口按绑定标识返回引用；滚动升级时两种名称都必须找到同一商品的售价。
+    for (const name of new Set([product.name, product.binding_group])) {
+      if (!name) continue
+      const rows = grouped.get(name) ?? []
+      rows.push({ product, multiplier: state.sale_multipliers?.[product.id] })
+      grouped.set(name, rows)
+    }
   }
   return grouped
 }

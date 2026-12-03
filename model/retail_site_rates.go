@@ -139,7 +139,7 @@ func GetQuotableRetailPriceBook() (retailprice.Book, int64, error) {
 // 账号分组、模型可用性和实际选路不参与。旧商品按请求选价，因此没有固定倍率。
 func RetailGroupSaleMultipliers(book retailprice.Book) (map[string]string, error) {
 	factors := make(map[string]string)
-	if !slices.ContainsFunc(book.Products, func(p retailprice.Product) bool { return p.RateSourceChannelID > 0 }) {
+	if !slices.ContainsFunc(book.Products, func(p retailprice.Product) bool { return p.RateSourceChannelID > 0 || p.FixedSaleMultiplier != "" }) {
 		return factors, nil
 	}
 	// 和正式报价使用同一批量校验，保留原价表供管理员修复；单组缺价不影响其余行。
@@ -147,7 +147,9 @@ func RetailGroupSaleMultipliers(book retailprice.Book) (map[string]string, error
 		return nil, err
 	}
 	for _, product := range book.Products {
-		if product.RateSourceChannelID > 0 {
+		if product.FixedSaleMultiplier != "" {
+			factors[product.ID] = product.FixedSaleMultiplier
+		} else if product.RateSourceChannelID > 0 {
 			if _, factor, err := book.AnchoredSaleFactor(product); err == nil {
 				factors[product.ID] = factor.String()
 			}
