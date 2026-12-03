@@ -15,7 +15,7 @@ import (
 func TestAdminRetailWalletIsolation(t *testing.T) {
 	t.Setenv("SITE_MODE", "retail")
 	actor, identity, target := setupAdminUserTest(t)
-	require.NoError(t, model.DB.AutoMigrate(&model.RetailCharge{}, &model.WalletPayment{}, &model.TopUp{}, &model.Redemption{}, &model.RetailWalletMovement{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.RetailCharge{}, &model.WalletPayment{}, &model.TopUp{}, &model.SubscriptionOrder{}, &model.Redemption{}, &model.RetailWalletMovement{}))
 	now := time.Now().Unix()
 	old := now - 90*86400
 	for _, owner := range []int{actor.Id, target.Id} {
@@ -59,4 +59,44 @@ func TestAdminRetailWalletIsolation(t *testing.T) {
 	require.Equal(t, 403, adminUserRequest("GET", "/?view=pending", "", "", identity, 1, params, GetAdminRetailWalletDetails).Code)
 	t.Setenv("SITE_MODE", "hosting")
 	require.Equal(t, 404, adminUserRequest("GET", "/", "", "", identity, 100, params, GetAdminRetailWalletDetails).Code)
+}
+
+// TestAdminRechargeOverview reconciles counted orders and receipts, without mixing subscription purchases or peer administrators into the report.
+func TestAdminRechargeOverview(t *testing.T) {
+	t.Setenv("SITE_MODE", "retail")
+	actor, identity, target := setupAdminUserTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.RetailWalletMovement{}, &model.TopUp{}, &model.WalletPayment{}, &model.SubscriptionOrder{}))
+	require.NoError(t, model.DB.Model(actor).Update("role", common.RoleAdminUser).Error)
+	for _, r := range []struct{ ref, status string }{{"official", "success"}, {"channel", "success"}, {"legacy", "success"}, {"open", "pending"}, {"plan", "success"}, {"expired", "expired"}} {
+		require.NoError(t, model.DB.Create(&model.TopUp{UserId: target.Id, TradeNo: r.ref, PaymentProvider: model.PaymentProviderAlipayOfficial, Status: r.status, Money: 99}).Error)
+	}
+	require.NoError(t, model.DB.Create(&model.SubscriptionOrder{TradeNo: "plan", UserId: target.Id}).Error)
+	require.NoError(t, model.DB.Create(&model.WalletPayment{OrderID: "official", UserID: target.Id, Quota: 8000000, PriceCents: 1200, Status: "paid"}).Error)
+	require.NoError(t, model.DB.Create(&model.RetailWalletMovement{UserID: target.Id, Reference: "channel", Kind: "other_topup", Delta: 1000000}).Error)
+	peer := &model.User{Username: "peer", Role: common.RoleAdminUser, AffCode: "overview-peer"}
+	require.NoError(t, model.DB.Create(peer).Error)
+	require.NoError(t, model.DB.Create(&model.TopUp{UserId: peer.Id, TradeNo: "hidden", Status: "success"}).Error)
+	for _, tc := range []struct {
+		query       string
+		users, rows int
+	}{{"", 2, 2}, {"?keyword=managed", 1, 1}, {"?page=2", 2, 0}} {
+		resp := adminUserRequest("GET", "/"+tc.query, "", "", identity, common.RoleAdminUser, nil, GetAdminRechargeOverview)
+		require.Equal(t, 200, resp.Code, resp.Body.String())
+		var v struct{ Data model.RechargeOverview }
+		require.NoError(t, common.Unmarshal(resp.Body.Bytes(), &v))
+		require.EqualValues(t, tc.users, v.Data.Users)
+		require.EqualValues(t, 1, v.Data.Payers)
+		require.Equal(t, model.RechargeFigures{Paid: 3, Pending: 1, Credit: 9000000, Cents: 1200, Missing: 1}, v.Data.RechargeFigures)
+		require.Len(t, v.Data.Items, tc.rows)
+		if tc.rows > 0 {
+			require.Equal(t, target.Id, v.Data.Items[0].ID)
+		}
+	}
+	// A drill-down must not reintroduce mirrored subscription payments excluded from the overview.
+	orders := adminUserRequest("GET", "/?view=orders", "", "", identity, common.RoleAdminUser, gin.Params{{Key: "id", Value: strconv.Itoa(target.Id)}}, GetAdminRetailWalletDetails)
+	require.Equal(t, 200, orders.Code)
+	require.NotContains(t, orders.Body.String(), `"trade_no":"plan"`)
+	require.Contains(t, orders.Body.String(), `"trade_no":"legacy"`)
+	require.NoError(t, model.DB.Model(actor).Update("status", common.UserStatusDisabled).Error)
+	require.Equal(t, 403, adminUserRequest("GET", "/", "", "", identity, 100, nil, GetAdminRechargeOverview).Code)
 }

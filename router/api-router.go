@@ -255,6 +255,7 @@ func SetApiRouter(router *gin.Engine) {
 				adminRoute.POST("/topup/complete", controller.AdminCompleteTopUp)
 				adminRoute.GET("/search", controller.SearchUsers)
 				adminRoute.GET("/token_counts", middleware.DisableCache(), controller.GetAdminUserTokenCounts)
+				adminRoute.GET("/recharge-overview", middleware.DisableCache(), controller.GetAdminRechargeOverview)
 				adminRoute.GET("/:id/wallet-history", middleware.DisableCache(), controller.GetAdminRetailWalletDetails)
 				adminRoute.GET("/:id/tokens", middleware.DisableCache(), controller.GetAdminUserTokens)
 				adminRoute.POST("/:id/tokens/:token_id/key", middleware.DisableCache(), middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("admin-user-token"), controller.ManageAdminUserToken)

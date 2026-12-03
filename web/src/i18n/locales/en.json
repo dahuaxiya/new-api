@@ -1,5 +1,16 @@
 {
   "translation": {
+    "Recharge overview": "Recharge overview",
+    "Verified wallet credits": "Verified wallet credits",
+    "Verified Alipay payments": "Verified Alipay payments",
+    "Paying users": "Paying users",
+    "Successful orders": "Successful orders",
+    "Pending orders": "Pending orders",
+    "Orders without credit receipts": "Orders without credit receipts",
+    "Lifetime wallet top-ups. Subscription purchases and redemptions are excluded.": "Lifetime wallet top-ups. Subscription purchases and redemptions are excluded.",
+    "Amounts use recorded receipts only. Pending orders are not included.": "Amounts use recorded receipts only. Pending orders are not included.",
+    "Username or user ID": "Username or user ID",
+    "No matching users": "No matching users",
     "Wallet details": "Wallet details",
     "Listed for sale": "Listed for sale",
     "Restricted access": "Restricted access",

@@ -433,7 +433,7 @@ func searchAdminTopUps(owner int, keyword string, pageInfo *common.PageInfo) (to
 
 	query := tx.Model(&TopUp{})
 	if owner > 0 {
-		query = query.Where("user_id = ?", owner)
+		query = query.Where("user_id = ?", owner).Where("NOT EXISTS (SELECT 1 FROM subscription_orders s WHERE s.trade_no = top_ups.trade_no)")
 	}
 	if keyword != "" {
 		pattern, perr := sanitizeLikePattern(keyword)

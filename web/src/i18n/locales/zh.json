@@ -1,5 +1,16 @@
 {
   "translation": {
+    "Recharge overview": "充值总览",
+    "Verified wallet credits": "已核实到账额度",
+    "Verified Alipay payments": "支付宝实付（已核实）",
+    "Paying users": "充值用户 / 匹配用户",
+    "Successful orders": "成功订单",
+    "Pending orders": "待付款订单",
+    "Orders without credit receipts": "缺到账凭据的成功订单",
+    "Lifetime wallet top-ups. Subscription purchases and redemptions are excluded.": "全部历史钱包充值，不含订阅购买和兑换码入账。",
+    "Amounts use recorded receipts only. Pending orders are not included.": "到账额度按钱包入账凭据统计；实付金额仅统计有官方支付宝付款凭据的人民币。待付款订单不计入金额。",
+    "Username or user ID": "用户名或用户 ID",
+    "No matching users": "没有匹配的用户",
     "Wallet details": "资金明细",
     "Listed for sale": "已上架",
     "Restricted access": "限定账号组",

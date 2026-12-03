@@ -1,5 +1,16 @@
 {
   "translation": {
+    "Recharge overview": "Vue des recharges",
+    "Verified wallet credits": "Crédits confirmés",
+    "Verified Alipay payments": "Paiements Alipay confirmés",
+    "Paying users": "Payeurs / utilisateurs",
+    "Successful orders": "Commandes réussies",
+    "Pending orders": "En attente de paiement",
+    "Orders without credit receipts": "Commandes réussies sans justificatif de crédit",
+    "Lifetime wallet top-ups. Subscription purchases and redemptions are excluded.": "Toutes les recharges, hors abonnements et codes.",
+    "Amounts use recorded receipts only. Pending orders are not included.": "Crédits sur justificatif. Paiements en CNY via Alipay officiel uniquement. Hors commandes en attente.",
+    "Username or user ID": "Nom ou ID utilisateur",
+    "No matching users": "Aucun utilisateur correspondant",
     "Wallet details": "Détail du portefeuille",
     "Listed for sale": "En vente",
     "Restricted access": "Accès restreint",

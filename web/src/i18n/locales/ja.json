@@ -1,5 +1,16 @@
 {
   "translation": {
+    "Recharge overview": "チャージ一覧",
+    "Verified wallet credits": "確認済み入金額",
+    "Verified Alipay payments": "確認済みAlipay支払額",
+    "Paying users": "入金者数 / 対象者数",
+    "Successful orders": "成立した注文",
+    "Pending orders": "支払い待ち",
+    "Orders without credit receipts": "入金記録のない成立注文",
+    "Lifetime wallet top-ups. Subscription purchases and redemptions are excluded.": "全期間のチャージ。サブスクリプションとコード交換を除きます。",
+    "Amounts use recorded receipts only. Pending orders are not included.": "入金額は記録に基づきます。実支払額は公式Alipayの人民元領収書のみ。未払いを除きます。",
+    "Username or user ID": "ユーザー名またはID",
+    "No matching users": "該当ユーザーなし",
     "Wallet details": "ウォレット明細",
     "Listed for sale": "公開中",
     "Restricted access": "対象グループ限定",

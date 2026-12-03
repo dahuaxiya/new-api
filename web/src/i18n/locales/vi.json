@@ -1,5 +1,16 @@
 {
   "translation": {
+    "Recharge overview": "Tổng quan nạp tiền",
+    "Verified wallet credits": "Số dư đã ghi có",
+    "Verified Alipay payments": "Thực trả Alipay đã xác minh",
+    "Paying users": "Người đã nạp / phù hợp",
+    "Successful orders": "Đơn thành công",
+    "Pending orders": "Đơn chờ thanh toán",
+    "Orders without credit receipts": "Đơn thành công thiếu chứng từ ghi có",
+    "Lifetime wallet top-ups. Subscription purchases and redemptions are excluded.": "Toàn bộ lịch sử nạp ví, không gồm gói đăng ký và mã đổi.",
+    "Amounts use recorded receipts only. Pending orders are not included.": "Ghi có theo chứng từ ví; thực trả chỉ tính CNY có chứng từ Alipay chính thức. Không tính đơn chờ thanh toán.",
+    "Username or user ID": "Tên hoặc ID người dùng",
+    "No matching users": "Không có người dùng phù hợp",
     "Wallet details": "Chi tiết ví",
     "Listed for sale": "Đang mở bán",
     "Restricted access": "Giới hạn nhóm tài khoản",

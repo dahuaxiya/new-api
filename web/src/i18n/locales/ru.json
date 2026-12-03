@@ -1,5 +1,16 @@
 {
   "translation": {
+    "Recharge overview": "Обзор пополнений",
+    "Verified wallet credits": "Подтверждено зачислений",
+    "Verified Alipay payments": "Подтверждено через Alipay",
+    "Paying users": "Плательщики / пользователи",
+    "Successful orders": "Успешные заказы",
+    "Pending orders": "Ожидают оплаты",
+    "Orders without credit receipts": "Успешные без подтверждения зачисления",
+    "Lifetime wallet top-ups. Subscription purchases and redemptions are excluded.": "Все пополнения, кроме подписок и кодов.",
+    "Amounts use recorded receipts only. Pending orders are not included.": "Зачисления по квитанциям. Оплата в юанях только по квитанциям Alipay. Неоплаченные не включены.",
+    "Username or user ID": "Имя или ID пользователя",
+    "No matching users": "Нет подходящих пользователей",
     "Wallet details": "Операции кошелька",
     "Listed for sale": "В продаже",
     "Restricted access": "Ограниченный доступ",

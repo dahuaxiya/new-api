@@ -32,6 +32,7 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { HostingResources } from './components/hosting-resources'
+import { RechargeOverview } from './components/recharge-overview'
 import { UsersDeleteDialog } from './components/users-delete-dialog'
 import { UsersMutateDrawer } from './components/users-mutate-drawer'
 import { UsersPrimaryButtons } from './components/users-primary-buttons'
@@ -53,7 +54,8 @@ function UsersContent() {
   const [resources, setResources] = useState(
     search.resources === true && isRoot
   )
-  const tab = search.tab || 'list'
+  const tab =
+    search.tab === 'recharges' && !retail ? 'list' : search.tab || 'list'
   useEffect(() => {
     if (search.create) {
       setOpen('create')
@@ -111,7 +113,12 @@ function UsersContent() {
                 navigate({
                   search: (prev) => ({
                     ...prev,
-                    tab: value === 'usage' ? 'usage' : 'list',
+                    tab:
+                      value === 'usage'
+                        ? 'usage'
+                        : value === 'recharges' && retail
+                          ? 'recharges'
+                          : 'list',
                   }),
                 })
               }
@@ -119,9 +126,20 @@ function UsersContent() {
               <TabsList variant='line'>
                 <TabsTrigger value='list'>{t('User list')}</TabsTrigger>
                 <TabsTrigger value='usage'>{t('Usage statistics')}</TabsTrigger>
+                {retail && (
+                  <TabsTrigger value='recharges'>
+                    {t('Recharge overview')}
+                  </TabsTrigger>
+                )}
               </TabsList>
             </Tabs>
-            {tab === 'usage' ? <UserUsageOverview embedded /> : <UsersTable />}
+            {tab === 'usage' ? (
+              <UserUsageOverview embedded />
+            ) : tab === 'recharges' ? (
+              <RechargeOverview />
+            ) : (
+              <UsersTable />
+            )}
           </div>
         </SectionPageLayout.Content>
       </SectionPageLayout>

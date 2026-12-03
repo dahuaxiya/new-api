@@ -1,5 +1,16 @@
 {
   "translation": {
+    "Recharge overview": "充值總覽",
+    "Verified wallet credits": "已核實到帳額度",
+    "Verified Alipay payments": "支付寶實付（已核實）",
+    "Paying users": "充值用戶 / 相符用戶",
+    "Successful orders": "成功訂單",
+    "Pending orders": "待付款訂單",
+    "Orders without credit receipts": "缺到帳憑據的成功訂單",
+    "Lifetime wallet top-ups. Subscription purchases and redemptions are excluded.": "全部歷史錢包充值，不含訂閱購買和兌換碼入帳。",
+    "Amounts use recorded receipts only. Pending orders are not included.": "到帳額度依錢包入帳憑據統計；實付僅計有官方支付寶付款憑據的人民幣。待付款不計入金額。",
+    "Username or user ID": "用戶名或用戶 ID",
+    "No matching users": "沒有相符的用戶",
     "Wallet details": "資金明細",
     "Listed for sale": "已上架",
     "Restricted access": "限定帳號群組",

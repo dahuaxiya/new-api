@@ -23,17 +23,50 @@ func GetRetailWalletHistory(c *gin.Context) {
 	readRetailWalletHistory(c, c.GetInt("id"))
 }
 
-// GetAdminRetailWalletDetails serves one account's ledger or top-up orders, never a global list.
-// The self-service endpoint deliberately does not accept this target parameter.
-func GetAdminRetailWalletDetails(c *gin.Context) {
+// adminWalletOperator checks the site and dashboard credential before any financial query. A zero result means the response is already written.
+func adminWalletOperator(c *gin.Context) int {
 	c.Header("Cache-Control", "private, no-store")
 	if !common.IsRetailSite() {
 		c.AbortWithStatus(http.StatusNotFound)
-		return
+		return 0
 	}
 	identity, ok := middleware.GetSessionAuthIdentity(c)
 	if !ok || c.GetBool("use_access_token") || strings.HasPrefix(identity.SessionID, "pat:") || c.GetInt("role") < common.RoleAdminUser {
 		c.AbortWithStatus(http.StatusForbidden)
+		return 0
+	}
+	return identity.UserID
+}
+
+// GetAdminRechargeOverview lists the authorized accounts and totals, including those with no orders.
+func GetAdminRechargeOverview(c *gin.Context) {
+	actor := adminWalletOperator(c)
+	if actor == 0 {
+		return
+	}
+	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
+	keyword := strings.TrimSpace(c.Query("keyword"))
+	if err != nil || page < 1 || page > 1000000 || len(keyword) > 100 {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	result, err := model.ReadAdminRechargeOverview(c.Request.Context(), actor, keyword, page)
+	if errors.Is(err, model.ErrAdminTokenForbidden) {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	if err != nil {
+		c.AbortWithStatus(http.StatusInternalServerError)
+		return
+	}
+	common.ApiSuccess(c, result)
+}
+
+// GetAdminRetailWalletDetails serves one account's ledger or top-up orders, never a global list.
+// The self-service endpoint deliberately does not accept this target parameter.
+func GetAdminRetailWalletDetails(c *gin.Context) {
+	actor := adminWalletOperator(c)
+	if actor == 0 {
 		return
 	}
 	target, err := strconv.Atoi(c.Param("id"))
@@ -42,7 +75,7 @@ func GetAdminRetailWalletDetails(c *gin.Context) {
 		return
 	}
 	// Re-read the operator and the target: a stale browser role must not grant financial access.
-	if err := model.AuthorizeAdminWalletRead(identity.UserID, target); err != nil {
+	if err := model.AuthorizeAdminWalletRead(actor, target); err != nil {
 		if errors.Is(err, model.ErrAdminTokenForbidden) {
 			c.AbortWithStatus(http.StatusForbidden)
 		} else {
