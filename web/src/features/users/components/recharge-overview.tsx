@@ -1,3 +1,4 @@
+import './recharge-overview.css'
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -62,8 +63,11 @@ export function RechargeOverview() {
       maximumFractionDigits: 6,
     })
   return (
-    <section className='space-y-4' aria-label={t('Recharge overview')}>
-      <div className='flex flex-wrap items-end justify-between gap-3'>
+    <section
+      className='recharge-overview space-y-4'
+      aria-label={t('Recharge overview')}
+    >
+      <div className='recharge-toolbar'>
         <div>
           <h2 className='text-xl font-semibold'>{t('Recharge overview')}</h2>
           <p className='text-muted-foreground mt-1 text-sm'>
@@ -73,7 +77,7 @@ export function RechargeOverview() {
           </p>
         </div>
         <form
-          className='flex gap-2'
+          className='recharge-search'
           onSubmit={(e) => {
             e.preventDefault()
             setKeyword(draft.trim())
@@ -107,7 +111,7 @@ export function RechargeOverview() {
       </div>
       {data && (
         <>
-          <div className='grid grid-cols-2 gap-3 lg:grid-cols-4'>
+          <div className='recharge-metrics'>
             {[
               [t('Verified wallet credits'), money(data.credit / data.unit)],
               [t('Verified Alipay payments'), money(data.cents / 100)],
@@ -134,7 +138,7 @@ export function RechargeOverview() {
               </span>
             )}
           </p>
-          <div className='overflow-hidden rounded-xl border'>
+          <div className='recharge-wide overflow-hidden rounded-xl border'>
             <Table>
               <TableHeader>
                 <TableRow>
@@ -144,7 +148,7 @@ export function RechargeOverview() {
                     'Verified Alipay payments',
                     'Successful orders',
                     'Pending orders',
-                    'Orders without credit receipts',
+                    ...(data.missing ? ['Orders without credit receipts'] : []),
                     'Top-up history',
                   ].map((k) => (
                     <TableHead key={k}>{t(k)}</TableHead>
@@ -164,7 +168,7 @@ export function RechargeOverview() {
                     <TableCell>{money(r.cents / 100)}</TableCell>
                     <TableCell>{r.paid}</TableCell>
                     <TableCell>{r.pending}</TableCell>
-                    <TableCell>{r.missing}</TableCell>
+                    {data.missing > 0 && <TableCell>{r.missing}</TableCell>}
                     <TableCell>
                       <Button
                         variant='link'
@@ -179,6 +183,42 @@ export function RechargeOverview() {
               </TableBody>
             </Table>
           </div>
+          {/* The overview also opens in narrow side panels on desktop; use available panel width, not the device width. */}
+          <ul className='recharge-compact' aria-label={t('Users')}>
+            {data.items.map((r) => (
+              <li key={r.id} className='bg-card rounded-xl border p-4'>
+                <div className='flex items-center justify-between gap-2'>
+                  <div className='min-w-0'>
+                    <strong className='break-all'>{r.username}</strong>{' '}
+                    <small className='text-muted-foreground'>#{r.id}</small>
+                  </div>
+                  <Button
+                    variant='outline'
+                    size='sm'
+                    onClick={() => setOwner(r)}
+                  >
+                    {t('Top-up history')}
+                  </Button>
+                </div>
+                <dl className='mt-3 grid grid-cols-2 gap-x-3 gap-y-2 border-t pt-3'>
+                  {[
+                    [t('Verified wallet credits'), money(r.credit / data.unit)],
+                    [t('Verified Alipay payments'), money(r.cents / 100)],
+                    [t('Successful orders'), r.paid],
+                    [t('Pending orders'), r.pending],
+                    ...(r.missing
+                      ? [[t('Orders without credit receipts'), r.missing]]
+                      : []),
+                  ].map(([label, value]) => (
+                    <div key={label}>
+                      <dt className='text-muted-foreground text-xs'>{label}</dt>
+                      <dd className='font-medium tabular-nums'>{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </li>
+            ))}
+          </ul>
           {!data.items.length && (
             <p role='status' className='text-muted-foreground p-3 text-center'>
               {t('No matching users')}
@@ -191,7 +231,7 @@ export function RechargeOverview() {
               disabled={page <= 1}
               onClick={() => setPage(page - 1)}
             >
-              {t('Previous')}
+              {t('Previous page')}
             </Button>
             <span>
               {page} / {Math.max(1, Math.ceil(data.users / 20))}
@@ -202,7 +242,7 @@ export function RechargeOverview() {
               disabled={page * 20 >= data.users}
               onClick={() => setPage(page + 1)}
             >
-              {t('Next')}
+              {t('Next page')}
             </Button>
           </div>
         </>

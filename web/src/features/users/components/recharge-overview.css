@@ -1,0 +1,56 @@
+.recharge-overview {
+  container: recharge / inline-size;
+  min-width: 0;
+}
+.recharge-toolbar {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+.recharge-search {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: min(100%, 22rem);
+}
+.recharge-search button {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.recharge-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+.recharge-compact {
+  display: none;
+}
+/* Switch on the space inside the admin layout: a desktop browser may have only a phone-width panel. */
+@container recharge (max-width: 58rem) {
+  .recharge-wide {
+    display: none;
+  }
+  .recharge-compact {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+  }
+}
+@container recharge (max-width: 40rem) {
+  .recharge-toolbar {
+    display: grid;
+    align-items: start;
+    justify-content: stretch;
+  }
+  .recharge-search {
+    width: 100%;
+  }
+  .recharge-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .recharge-compact {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
