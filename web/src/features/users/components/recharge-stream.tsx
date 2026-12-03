@@ -3,9 +3,18 @@ import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { SectionPageLayout } from '@/components/layout/components/section-page-layout'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectTrigger,
+  SelectValue,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+} from '@/components/ui/select'
 import {
   Table,
   TableBody,
@@ -45,28 +54,51 @@ export type RechargeView = 'recharges' | 'recharge-stream'
 export function RechargeWorkspace({
   view,
   onChange,
+  onBack,
 }: {
   view: RechargeView
   onChange: (v: RechargeView) => void
+  onBack: () => void
 }) {
   const { t } = useTranslation()
   return (
-    <div className='min-w-0 space-y-4'>
-      <Tabs
-        value={view}
-        onValueChange={(v) => {
-          if (v === 'recharges' || v === 'recharge-stream') onChange(v)
-        }}
-      >
-        <TabsList aria-label={t('Top-up history')}>
-          <TabsTrigger value='recharge-stream'>
-            {t('Recharge ledger')}
-          </TabsTrigger>
-          <TabsTrigger value='recharges'>{t('By user')}</TabsTrigger>
-        </TabsList>
-      </Tabs>
-      {view === 'recharges' ? <RechargeOverview /> : <RechargeStream />}
-    </div>
+    <SectionPageLayout
+      className='luobo-workspace'
+      description={t(
+        view === 'recharges'
+          ? 'Lifetime wallet top-ups. Subscription purchases and redemptions are excluded.'
+          : 'Wallet orders across users, newest first.'
+      )}
+    >
+      <SectionPageLayout.Breadcrumb>
+        <button
+          type='button'
+          className='text-muted-foreground hover:text-foreground text-xs'
+          onClick={onBack}
+        >
+          ← {t('Users')}
+        </button>
+      </SectionPageLayout.Breadcrumb>
+      <SectionPageLayout.Title>{t('Top-up history')}</SectionPageLayout.Title>
+      <SectionPageLayout.Actions>
+        <Tabs
+          value={view}
+          onValueChange={(v) => {
+            if (v === 'recharges' || v === 'recharge-stream') onChange(v)
+          }}
+        >
+          <TabsList aria-label={t('Top-up history')}>
+            <TabsTrigger value='recharge-stream'>
+              {t('Recharge ledger')}
+            </TabsTrigger>
+            <TabsTrigger value='recharges'>{t('By user')}</TabsTrigger>
+          </TabsList>
+        </Tabs>
+      </SectionPageLayout.Actions>
+      <SectionPageLayout.Content>
+        {view === 'recharges' ? <RechargeOverview /> : <RechargeStream />}
+      </SectionPageLayout.Content>
+    </SectionPageLayout>
   )
 }
 
@@ -100,44 +132,17 @@ function RechargeStream() {
     'Order amount',
     'Status',
   ]
-  /** Use identical fields in the table and compact cards; unknown legacy currencies and statuses must not be inferred. */
-  function cells(r: Order) {
-    const state = getStatusConfig(r.status)
-    return [
-      r.create_time ? formatTimestamp(r.create_time) : '—',
-      <button
-        type='button'
-        className='text-primary font-medium underline-offset-4 hover:underline'
-        onClick={() => setOwner({ id: r.user_id, username: r.username })}
-      >
-        {r.username} <small>#{r.user_id}</small>
-      </button>,
-      <span className='font-mono text-xs break-all whitespace-normal'>
-        {r.trade_no}
-      </span>,
-      getPaymentMethodName(r.payment_method, t) || '—',
-      <strong className='tabular-nums'>
-        {r.payment_provider === 'alipay_official'
-          ? `¥${r.money.toFixed(2)}`
-          : r.money.toLocaleString(undefined, { maximumFractionDigits: 8 })}
-      </strong>,
-      <StatusBadge
-        variant={state.variant}
-        label={t(state.label)}
-        copyable={false}
-      />,
-    ]
-  }
+  const statusItems = [
+    { value: 'all', label: t('All statuses') },
+    ...Object.entries(statuses).map(([value, config]) => ({
+      value,
+      label: t(config.label),
+    })),
+  ]
   return (
-    <section className='recharge-overview space-y-4'>
-      <div>
-        <h2 className='text-xl font-semibold'>{t('Recharge ledger')}</h2>
-        <p className='text-muted-foreground mt-1 text-sm'>
-          {t('Wallet orders across users, newest first.')}
-        </p>
-      </div>
+    <section className='min-w-0 space-y-3' aria-label={t('Recharge ledger')}>
       <form
-        className='flex flex-wrap items-end gap-2 rounded-xl border p-3'
+        className='flex flex-wrap items-end gap-2'
         onSubmit={(e) => {
           e.preventDefault()
           setFilters({
@@ -164,21 +169,30 @@ function RechargeStream() {
             />
           </label>
         ))}
-        <label className='grid gap-1 text-xs'>
-          {t('Status')}
-          <select
-            className='bg-background h-9 rounded-md border px-2 text-sm'
-            value={draft.status}
-            onChange={(e) => setDraft({ ...draft, status: e.target.value })}
+        <div className='grid gap-1 text-xs'>
+          <span>{t('Status')}</span>
+          <Select
+            items={statusItems}
+            value={draft.status || 'all'}
+            onValueChange={(value) => {
+              if (value)
+                setDraft({ ...draft, status: value === 'all' ? '' : value })
+            }}
           >
-            <option value=''>{t('All statuses')}</option>
-            {Object.entries(statuses).map(([k, v]) => (
-              <option key={k} value={k}>
-                {t(v.label)}
-              </option>
-            ))}
-          </select>
-        </label>
+            <SelectTrigger aria-label={t('Status')} className='min-w-28'>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent alignItemWithTrigger={false}>
+              <SelectGroup>
+                {statusItems.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        </div>
         <Button type='submit'>{t('Search')}</Button>
         <Button
           type='button'
@@ -203,59 +217,87 @@ function RechargeStream() {
       )}
       {data && (
         <>
-          <div className='text-muted-foreground text-sm'>
-            {t('Total')}: {data.total}
-          </div>
-          <div className='recharge-wide overflow-hidden rounded-xl border'>
-            <Table>
-              <TableHeader>
+          {/* Keep one chronological table at every width. The table container scrolls locally in narrow panels. */}
+          <div className='bg-card overflow-hidden rounded-lg border'>
+            <Table
+              aria-label={t('Recharge ledger')}
+              className='min-w-[41rem] [&_td]:text-[13px] [&_th]:text-[13px]'
+            >
+              <TableHeader className='bg-muted/60'>
                 <TableRow>
                   {cols.map((k) => (
-                    <TableHead key={k}>{t(k)}</TableHead>
+                    <TableHead
+                      key={k}
+                      className={
+                        k === 'Order amount' ? 'text-right' : undefined
+                      }
+                    >
+                      {t(k)}
+                    </TableHead>
                   ))}
                 </TableRow>
               </TableHeader>
-              <TableBody>
-                {data.items.map((r) => (
-                  <TableRow key={r.id}>
-                    {cells(r).map((v, i) => (
-                      <TableCell key={cols[i]}>{v}</TableCell>
-                    ))}
-                  </TableRow>
-                ))}
+              <TableBody className='[&>tr]:h-11'>
+                {data.items.map((r) => {
+                  const state = getStatusConfig(r.status)
+                  return (
+                    <TableRow key={r.id}>
+                      <TableCell>
+                        {r.create_time ? formatTimestamp(r.create_time) : '—'}
+                      </TableCell>
+                      <TableCell>
+                        <button
+                          type='button'
+                          className='text-primary underline-offset-4 hover:underline'
+                          onClick={() =>
+                            setOwner({ id: r.user_id, username: r.username })
+                          }
+                        >
+                          {r.username}{' '}
+                          <span
+                            data-table-text='secondary'
+                            className='text-muted-foreground'
+                          >
+                            #{r.user_id}
+                          </span>
+                        </button>
+                      </TableCell>
+                      <TableCell className='max-w-72 whitespace-normal'>
+                        <span className='break-all'>{r.trade_no}</span>
+                      </TableCell>
+                      <TableCell>
+                        {getPaymentMethodName(r.payment_method, t) || '—'}
+                      </TableCell>
+                      {/* Only official Alipay freezes the order price in CNY. Do not label legacy channels with a guessed currency. */}
+                      <TableCell className='text-right tabular-nums'>
+                        {r.payment_provider === 'alipay_official'
+                          ? `¥${r.money.toFixed(2)}`
+                          : r.money.toLocaleString(undefined, {
+                              maximumFractionDigits: 8,
+                            })}
+                      </TableCell>
+                      <TableCell>
+                        <StatusBadge
+                          variant={state.variant}
+                          label={t(state.label)}
+                          copyable={false}
+                        />
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
               </TableBody>
             </Table>
           </div>
-          <ul className='recharge-compact'>
-            {data.items.map((r) => {
-              const v = cells(r)
-              return (
-                <li
-                  key={r.id}
-                  className='bg-card min-w-0 rounded-xl border p-4'
-                >
-                  <div className='flex items-center justify-between gap-2'>
-                    {v[1]}
-                    {v[5]}
-                  </div>
-                  <div className='mt-2 flex flex-wrap items-baseline justify-between gap-2'>
-                    {v[2]}
-                    {v[4]}
-                  </div>
-                  <div className='text-muted-foreground mt-2 flex justify-between border-t pt-2 text-xs'>
-                    <span>{v[0]}</span>
-                    <span>{v[3]}</span>
-                  </div>
-                </li>
-              )
-            })}
-          </ul>
           {!data.total && (
             <p role='status' className='text-muted-foreground p-4 text-center'>
               {t('No matching orders')}
             </p>
           )}
-          <div className='flex items-center justify-end gap-3'>
+          <div className='flex flex-wrap items-center justify-end gap-3'>
+            <span className='text-muted-foreground mr-auto text-sm'>
+              {t('Total')}: {data.total}
+            </span>
             <Button
               size='sm'
               variant='outline'

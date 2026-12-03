@@ -68,14 +68,6 @@ export function RechargeOverview() {
       aria-label={t('Recharge overview')}
     >
       <div className='recharge-toolbar'>
-        <div>
-          <h2 className='text-xl font-semibold'>{t('Recharge overview')}</h2>
-          <p className='text-muted-foreground mt-1 text-sm'>
-            {t(
-              'Lifetime wallet top-ups. Subscription purchases and redemptions are excluded.'
-            )}
-          </p>
-        </div>
         <form
           className='recharge-search'
           onSubmit={(e) => {

@@ -89,6 +89,19 @@ function UsersContent() {
         <WalletLedger key={currentRow.id} owner={currentRow} />
       </>
     )
+  // Financial records share the logs page layout. The user-list workspace overrides the brand palette locally.
+  if (tab === 'recharges' || tab === 'recharge-stream')
+    return (
+      <RechargeWorkspace
+        view={tab}
+        onChange={(v) =>
+          void navigate({ search: (prev) => ({ ...prev, tab: v }) })
+        }
+        onBack={() =>
+          void navigate({ search: (prev) => ({ ...prev, tab: 'list' }) })
+        }
+      />
+    )
   return (
     <>
       <SectionPageLayout
@@ -110,7 +123,7 @@ function UsersContent() {
         <SectionPageLayout.Content>
           <div className='flex min-h-0 flex-1 flex-col gap-4'>
             <Tabs
-              value={tab === 'recharge-stream' ? 'recharges' : tab}
+              value={tab}
               onValueChange={(value) =>
                 navigate({
                   search: (prev) => ({
@@ -135,18 +148,7 @@ function UsersContent() {
                 )}
               </TabsList>
             </Tabs>
-            {tab === 'usage' ? (
-              <UserUsageOverview embedded />
-            ) : tab === 'recharges' || tab === 'recharge-stream' ? (
-              <RechargeWorkspace
-                view={tab}
-                onChange={(v) =>
-                  void navigate({ search: (prev) => ({ ...prev, tab: v }) })
-                }
-              />
-            ) : (
-              <UsersTable />
-            )}
+            {tab === 'usage' ? <UserUsageOverview embedded /> : <UsersTable />}
           </div>
         </SectionPageLayout.Content>
       </SectionPageLayout>
