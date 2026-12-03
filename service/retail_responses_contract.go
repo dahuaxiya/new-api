@@ -65,7 +65,7 @@ func isMagpieResponsesProbe(raw []byte) bool {
 // validateResponsesContract 校验请求与选中供应线路的参数约定。
 // magpieProbe 仅由入口按请求原文识别，允许固定探测以尽力限制输出的方式交给上游。
 // Null optional fields mean omitted. Fixed defaults remain usable for SDKs that send them explicitly.
-func validateResponsesContract(raw []byte, limited, magpieProbe bool, modelOutputLimit int, fasterGroup bool) *types.NewAPIError {
+func validateResponsesContract(raw []byte, limited, magpieProbe bool, modelOutputLimit int, fasterGroup, serialClientTools bool) *types.NewAPIError {
 	root := gjson.ParseBytes(raw)
 	for _, field := range []string{"background", "service_tier", "prompt"} {
 		v := root.Get(field)
@@ -105,7 +105,7 @@ func validateResponsesContract(raw []byte, limited, magpieProbe bool, modelOutpu
 			// 压缩对话时客户端显式禁用并行；空工具列表下没有工具可并行。
 			tools := root.Get("tools")
 			noTools := tools.Type == gjson.Null || (tools.IsArray() && len(tools.Array()) == 0)
-			if v.Type == gjson.True || (v.Type == gjson.False && noTools) {
+			if v.Type == gjson.True || (v.Type == gjson.False && (noTools || serialClientTools)) {
 				continue
 			}
 		case "metadata":

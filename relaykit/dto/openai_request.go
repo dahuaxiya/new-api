@@ -1206,6 +1206,7 @@ type Input struct {
 	ToolInput json.RawMessage `json:"input,omitempty"`
 	Action    json.RawMessage `json:"action,omitempty"`
 	Output    json.RawMessage `json:"output,omitempty"`
+	Tools     json.RawMessage `json:"tools,omitempty"`
 }
 
 type MediaInput struct {
@@ -1251,6 +1252,17 @@ func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
 			switch input.Type {
 			case "function_call":
 				content = input.Arguments
+			case "tool_search_call", "tool_search_output":
+				// 原生客户端发现把查询放在对象、目录放在 tools 数组。二者都是下一轮模型的输入文本。
+				var declaration json.RawMessage
+				if input.Type == "tool_search_call" {
+					declaration = input.Arguments
+				} else {
+					declaration = input.Tools
+				}
+				if len(declaration) > 0 {
+					mediaInputs = append(mediaInputs, MediaInput{Type: "input_text", Text: string(declaration)})
+				}
 			case "web_search_call":
 				// 历史动作里的查询和来源也占输入上下文；工具费只依据本轮上游输出。
 				if len(input.Action) > 0 {

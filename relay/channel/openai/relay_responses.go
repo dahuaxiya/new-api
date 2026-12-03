@@ -56,6 +56,12 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	}
 
 	service.ObserveResponsesEffort(info, &responsesResponse)
+	if c.GetBool("retail_serial_client_tools") {
+		var turn retailSerialToolTurn
+		if err := turn.observeOutput(gjson.GetBytes(responseBody, "output")); err != nil {
+			return nil, types.NewOpenAIError(err, "retail_serial_tool_conflict", http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+		}
+	}
 	if limit := c.GetInt("retail_search_stream_limit"); limit > 0 {
 		// A buffered result must pass the same identity/count check before exposing output or storing its ID.
 		seen := make(map[string]struct{})
@@ -201,6 +207,8 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	limit := c.GetInt("retail_search_stream_limit")
 	seenSearch := make(map[string]struct{})
 	var rejected bool
+	serial := c.GetBool("retail_serial_client_tools")
+	var serialTurn retailSerialToolTurn
 	// 旧版文本报价的 Kind 为空；图片和工具另有交付、计数要求，不能用文本进度结算。
 	q := info.RetailQuote
 	trackProgress := c.GetBool("retail_request") && q != nil && (q.Model.Kind == "text" || q.Model.Kind == "") && q.SearchLimit == 0 && q.ImageToolLimit == 0 && !service.HasStudioVision(c.Request)
@@ -213,6 +221,12 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
 			progress.unusable = true
 			logger.LogError(c, common.LogText("failed to unmarshal stream response: %s", err.Error()))
+			if serial {
+				rejected = true
+				sendResponsesStreamData(c, dto.ResponsesStreamResponse{Type: "error"}, retailSerialToolErrorFrame)
+				sr.Stop(errRetailSerialTools)
+				return
+			}
 			if limit > 0 {
 				// 本地计量依赖逐帧识别；无法解析时不能跳过本帧后继续按较低次数收费。
 				rejected = true
@@ -230,6 +244,17 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			sendResponsesStreamData(c, dto.ResponsesStreamResponse{Type: "error"}, `{"type":"error","code":"retail_search_usage_unverified","message":"Search call limit exceeded or usage could not be verified."}`)
 			sr.Stop(fmt.Errorf("retail search usage exceeds reservation or lacks call identity"))
 			return
+		}
+		deliver := true
+		if serial {
+			var err error
+			deliver, err = serialTurn.release(c, streamResponse.Type, data)
+			if err != nil {
+				rejected = true
+				sendResponsesStreamData(c, dto.ResponsesStreamResponse{Type: "error"}, retailSerialToolErrorFrame)
+				sr.Stop(err)
+				return
+			}
 		}
 		if trackProgress {
 			progress.observe(&streamResponse, data)
@@ -251,10 +276,17 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				}
 			}
 		}
-		sendResponsesStreamData(c, streamResponse, data)
+		if deliver {
+			sendResponsesStreamData(c, streamResponse, data)
+		}
 		accumulator.Observe(&streamResponse, common.StringToByteSlice(data))
 	})
 
+	if serial && !rejected && len(serialTurn.pending) > 0 {
+		// 断流时没有机会证明只产生一个调用。不能把已缓冲的本机操作当成成功交付。
+		rejected = true
+		sendResponsesStreamData(c, dto.ResponsesStreamResponse{Type: "error"}, retailSerialToolErrorFrame)
+	}
 	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
 	info.StreamStatus.RequireTerminal()
 	usage := accumulator.Finish()

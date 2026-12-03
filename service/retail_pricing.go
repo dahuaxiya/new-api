@@ -146,9 +146,17 @@ func PrepareRetailPricing(c *gin.Context, info *relaycommon.RelayInfo) (bool, *t
 		limited := limitedResponsesRoute(book, channelID, quote.ProductID, info.OriginModelName)
 		fastGroup := limited && book.RegisteredGroups()[channelID] == "GPT-UltraFast"
 		magpieProbe := limited && isMagpieResponsesProbe(raw)
-		if apiErr := validateResponsesContract(raw, limited, magpieProbe, quote.Model.MaxOutput, fastGroup); apiErr != nil {
+		channelType := common.GetContextKeyInt(c, constant.ContextKeyChannelType)
+		native := channelType == constant.ChannelTypeOpenAI || channelType == constant.ChannelTypeCodex
+		if c.GetBool("retail_client_discovery") && (channelType == constant.ChannelTypeAnthropic || channelType == constant.ChannelTypeGemini) {
+			// 这两种适配器无法回传原生发现的调用和结果，在预留前告知客户端。
+			return true, retailRejection(c, "input", "native_discovery_route", responsesParameterError("tools", "客户端工具发现需要支持原生 Responses 的线路。"))
+		}
+		serialLite := limited && native && c.GetBool("retail_codex_lite") && gjson.GetBytes(raw, "parallel_tool_calls").Type == gjson.False && retailClientOnlyCatalog(gjson.GetBytes(raw, "tools"))
+		if apiErr := validateResponsesContract(raw, limited, magpieProbe, quote.Model.MaxOutput, fastGroup, serialLite); apiErr != nil {
 			return true, retailRejection(c, "input", "responses_parameter", apiErr)
 		}
+		c.Set("retail_serial_client_tools", serialLite)
 		tier := gjson.GetBytes(raw, "service_tier").Str
 		if fastGroup && (tier == "priority" || tier == "ultrafast") {
 			// 优先级是供货 Key 的能力，出站必须保持同一高速组，不能降到普通组。
@@ -195,6 +203,13 @@ func PrepareRetailPricing(c *gin.Context, info *relaycommon.RelayInfo) (bool, *t
 	}
 	if err := validateRetailRequest(c, raw, quote.Model.Kind, c.Request.URL.Path, false); err != nil {
 		return true, retailRejection(c, "input", "request_contract", err)
+	}
+	if c.GetBool("retail_client_discovery") {
+		signature, err := retailDiscoverySignature(raw)
+		if err != nil {
+			return true, retailRejection(c, "input", "client_discovery_catalog", err)
+		}
+		c.Set("retail_client_discovery_signature", signature)
 	}
 	// 内嵌参考图经过协议转换与渠道参数覆盖，必须在出站前核对原顺序及内容。
 	if c.Request.URL.Path == "/v1/images/edits" && studioReferencePath(c.Request, true) == "" {
@@ -326,6 +341,9 @@ func retailDispatchModels(book retailprice.Book, productID string, channelID int
 // GuardRetailUpstream validates the final serialized body after model/parameter overrides, immediately before I/O.
 // Rates must still support the original sale quote; publishing a new version never reprices this request.
 func GuardRetailUpstream(c *gin.Context, req *http.Request, info *relaycommon.RelayInfo) error {
+	if c.GetBool("retail_client_discovery") && !strings.HasSuffix(req.URL.Path, "/responses") {
+		return responsesParameterError("tools", "客户端工具发现需要支持原生 Responses 的线路。")
+	}
 	quote := info.RetailQuote
 	if quote == nil {
 		// 已认证的历史引用只能走有最终凭据检查的计费路径。
@@ -413,6 +431,15 @@ func GuardRetailUpstream(c *gin.Context, req *http.Request, info *relaycommon.Re
 	if err := validateRetailRequest(c, raw, quote.Model.Kind, req.URL.Path, claudeSearch); err != nil {
 		return retailRejection(c, "dispatch", "request_contract", err)
 	}
+	if declared := gjson.GetBytes(raw, `tools.#(type=="tool_search").execution`).Str == "client"; declared != c.GetBool("retail_client_discovery") {
+		return retailRejection(c, "dispatch", "client_discovery_changed", retailprice.ErrConfig)
+	}
+	if expected, frozen := c.Get("retail_client_discovery_signature"); frozen {
+		actual, err := retailDiscoverySignature(raw)
+		if err != nil || expected != actual {
+			return retailRejection(c, "dispatch", "client_discovery_changed", retailprice.ErrConfig)
+		}
+	}
 	if original, ok := c.Get("retail_edit_references"); ok && !slices.Equal(original.([][sha256.Size]byte), retailEditDigests(raw)) {
 		return retailRejection(c, "dispatch", "edit_references", retailprice.ErrConfig)
 	}
@@ -476,10 +503,18 @@ func GuardRetailUpstream(c *gin.Context, req *http.Request, info *relaycommon.Re
 			c.Set("retail_search_stream_limit", searchLimit)
 			setTool = false
 		}
-		if setOutput || setTool {
+		serialLite := c.GetBool("retail_serial_client_tools")
+		if serialLite && (!strings.HasSuffix(req.URL.Path, "/responses") || (info.ChannelType != constant.ChannelTypeOpenAI && info.ChannelType != constant.ChannelTypeCodex) || !retailClientOnlyCatalog(gjson.GetBytes(raw, "tools")) || gjson.GetBytes(raw, "parallel_tool_calls").Type != gjson.False) {
+			return retailRejection(c, "dispatch", "serial_tool_route_changed", retailprice.ErrConfig)
+		}
+		if setOutput || setTool || serialLite {
 			var body map[string]common.RawMessage
 			if common.Unmarshal(raw, &body) != nil {
 				return retailRejection(c, "dispatch", "override_json", retailprice.ErrConfig)
+			}
+			if serialLite {
+				// 此线路无法执行 false。原生响应处理器只交付经验证的单次客户端调用。
+				delete(body, "parallel_tool_calls")
 			}
 			if setTool {
 				body["max_tool_calls"], err = common.Marshal(outgoingLimit)
@@ -680,26 +715,20 @@ func validateRetailChatWithOptions(raw []byte, vision map[string]int, responses 
 	}
 	toolField := "tools"
 	valid := true
+	clientDiscovery := false
 	root.Get("tools").ForEach(func(_, tool gjson.Result) bool {
 		typ := tool.Get("type").String()
 		if responses && typ == "namespace" {
-			// 命名空间仅组织客户端工具，逐项核对子工具以保留服务端工具的计费限制。
-			members := tool.Get("tools")
-			valid = tool.Get("name").Str != "" && members.IsArray() && len(members.Array()) > 0
-			if !valid {
-				toolField = retailItemField(raw, tool, "tools")
+			if field := retailClientToolField(tool); field != "" {
+				valid = false
+				toolField = retailItemField(raw, tool, field)
 			}
-			if valid {
-				members.ForEach(func(_, member gjson.Result) bool {
-					valid = member.Get("name").Str != "" && slices.Contains([]string{"function", "custom"}, member.Get("type").Str)
-					if !valid {
-						toolField = retailItemField(raw, member, "type")
-						if member.Get("name").Str == "" {
-							toolField = retailItemField(raw, member, "name")
-						}
-					}
-					return valid
-				})
+		} else if responses && typ == "tool_search" {
+			// 这里只出售模型文本；查询客户端的工具目录不触发托管联网搜索。
+			valid = tool.Get("execution").Str == "client"
+			clientDiscovery = valid
+			if !valid {
+				toolField = retailItemField(raw, tool, "execution")
 			}
 		} else if claudeSearch && typ == "web_search_20250305" {
 			valid = tool.Get("name").Str == dto.BuildInToolWebSearch
@@ -744,6 +773,19 @@ func validateRetailChatWithOptions(raw []byte, vision map[string]int, responses 
 				output := item.Get("output")
 				if output.Type != gjson.String && !output.IsArray() {
 					return retailFieldError{"tool_call_output", retailItemField(raw, item, "output")}
+				}
+			case "tool_search_call", "tool_search_output":
+				// 出站参数覆盖也会经过此处。仅放行本轮获准的客户端发现，并重新核对嵌套目录。
+				if !clientDiscovery || item.Get("execution").Str != "client" {
+					return retailFieldError{"unsupported_tool", retailItemField(raw, item, "execution")}
+				}
+				if _, err := retailClientSearchReplay(item); err != nil {
+					var field retailFieldError
+					if errors.As(err, &field) {
+						field.field = retailItemField(raw, item, field.field)
+						return field
+					}
+					return err
 				}
 			case "web_search_call":
 				// 历史动作只作为模型上下文，不访问 URL，也不启用新搜索。

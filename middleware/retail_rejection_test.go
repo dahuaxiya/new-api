@@ -20,7 +20,7 @@ func TestRetailNormalizationFailureReportsField(t *testing.T) {
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest("POST", "/v1/responses", nil)
 	c.Set(common.RequestIdKey, "fixture-normalize")
-	err := service.PrepareRetailResponsesInput(c, []byte(`[{"type":"image_generation_call","status":"completed","result":"not-base64-secret!"}]`))
+	err := service.PrepareRetailResponsesInput(c, []byte(`[{"type":"image_generation_call","status":"completed","result":"not-base64-secret!"}]`), nil)
 	require.Error(t, err)
 	api := service.RetailResponsesInputError(c, err)
 	abortWithOpenAiError(c, api.StatusCode, api.ToOpenAIError())

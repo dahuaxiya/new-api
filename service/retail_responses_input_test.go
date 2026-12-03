@@ -3,15 +3,156 @@ package service
 import (
 	"encoding/base64"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+// TestRetailCodexCatalogScope 验证本轮目录、已存历史和客户端发现之间的边界，包括串行与计量。
+func TestRetailCodexCatalogScope(t *testing.T) {
+	const discovery = `[{"type":"tool_search","execution":"client"}]`
+	const member = `{"type":"function","name":"lookup","defer_loading":true,"parameters":{"properties":{"ticket":{"type":"string"}}},"private":"LOCAL_ONLY"}`
+	const result = `{"type":"tool_search_output","call_id":"call_1","status":"completed","execution":"client","tools":[` + member + `]}`
+	const call = `{"type":"tool_search_call","id":"ts_1","call_id":"call_1","execution":"client","arguments":{"query":"tickets","limit":1,"private":"LOCAL_ONLY"}}`
+	const active = `{"type":"additional_tools","role":"developer","tools":` + discovery + `}`
+	const previous = `[{"type":"additional_tools","role":"developer","tools":[{"type":"image_generation"}]}]`
+	for _, tc := range []struct {
+		name, input, top, history, field string
+		lite                             bool
+	}{
+		{"active_before_cache", `[` + active + `,{"role":"user","internal_chat_message_metadata_passthrough":{"content_item_metadata":["LOCAL_ONLY"]},"content":[{"type":"input_file","filename":"case.txt","file_data":"data:text/plain;base64,aGk="}]},` + call + `,` + result + `]`, "", previous, "", true},
+		{"empty_current_catalog", `[{"type":"additional_tools","role":"developer","tools":[]},{"role":"user","content":"hi"}]`, "", previous, "", true},
+		{"standard_native", `[` + call + `,` + result + `]`, discovery, "", "", false},
+		{"empty_result", `[` + call + `,` + strings.Replace(result, member, "", 1) + `]`, discovery, "", "", false},
+		{"conflict", `[` + active + `]`, `[]`, "", "tools", true},
+		{"wrong_role", `[` + strings.Replace(active, "developer", "user", 1) + `]`, "", "", "input.0.tools", true},
+		{"server_discovery", `[{"role":"user","content":"hi"}]`, `[{"type":"tool_search","execution":"server"}]`, "", "tools.0.execution", false},
+		{"missing_pairing", `[` + strings.Replace(call, `"call_id":"call_1"`, `"call_id":null`, 1) + `]`, discovery, "", "input.0.call_id", false},
+		{"nested_hosted", `[` + strings.Replace(result, member, `{"type":"namespace","name":"bad","tools":[{"type":"web_search","name":"paid"}]}`, 1) + `]`, discovery, "", "input.0.tools.0.tools.0.type", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := `{"model":"test","input":` + tc.input
+			if tc.top != "" {
+				raw += `,"tools":` + tc.top
+			}
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest("POST", "/v1/responses", strings.NewReader(raw+"}"))
+			if tc.lite {
+				ctx.Request.Header.Set(retailCodexLiteHeader, "true")
+			}
+			ctx.Set("retail_previous_history", tc.history)
+			t.Cleanup(func() { common.CleanupBodyStorage(ctx) })
+			err := PrepareRetailResponsesInput(ctx, []byte(tc.input), []byte(tc.top))
+			var body []byte
+			if err == nil {
+				storage, readErr := common.GetBodyStorage(ctx)
+				require.NoError(t, readErr)
+				body, readErr = storage.Bytes()
+				require.NoError(t, readErr)
+				err = validateRetailChat(body, nil, true, "")
+			}
+			if tc.field != "" {
+				var field retailFieldError
+				require.ErrorAs(t, err, &field)
+				assert.Equal(t, tc.field, field.field)
+				return
+			}
+			require.NoError(t, err)
+			assert.Empty(t, ctx.GetHeader(retailCodexLiteHeader))
+			assert.NotContains(t, string(body), "LOCAL_ONLY")
+			root := gjson.ParseBytes(body)
+			if tc.history != "" {
+				assert.Contains(t, root.Get("input.0.content").Str, "image_generation")
+				assert.NotContains(t, root.Get("tools").Raw, "image_generation")
+			}
+			if tc.name == "empty_current_catalog" {
+				require.Equal(t, "[]", root.Get("tools").Raw)
+				return
+			}
+			require.JSONEq(t, discovery, root.Get("tools").Raw)
+			parsed := dto.OpenAIResponsesRequest{Input: []byte(root.Get("input").Raw)}
+			text := parsed.GetTokenCountMeta().CombineText
+			assert.Contains(t, text, "tickets")
+			if tc.name == "active_before_cache" {
+				assert.Contains(t, text, "case.txt\nhi")
+			}
+			if tc.name != "empty_result" {
+				assert.Contains(t, text, `"ticket"`)
+				assert.Contains(t, text, `"defer_loading":true`)
+			}
+		})
+	}
+}
+
+// TestRetailDiscoveryDispatch 验证适配器可以重排对象字段，但不能丢掉目录、配对或载荷。
+func TestRetailDiscoveryDispatch(t *testing.T) {
+	const prototype = `{"tools":[{"type":"tool_search","execution":"client"}],"input":[{"type":"tool_search_call","call_id":"call_a","arguments":{"query":"q"}},{"type":"tool_search_output","call_id":"call_a","tools":[]}]}`
+	signature, err := retailDiscoverySignature([]byte(prototype))
+	require.NoError(t, err)
+	reordered, err := retailDiscoverySignature([]byte(strings.Replace(prototype, `"type":"tool_search","execution":"client"`, `"execution":"client","type":"tool_search"`, 1)))
+	require.NoError(t, err)
+	assert.Equal(t, signature, reordered)
+	for _, changed := range []string{
+		strings.Replace(prototype, "call_a", "call_b", 1),
+		strings.Replace(prototype, `"tools":[]`, `"tools":[{"type":"function","name":"changed"}]`, 1),
+		strings.Replace(prototype, `"execution":"client"`, `"execution":"server"`, 1),
+	} {
+		current, err := retailDiscoverySignature([]byte(changed))
+		require.NoError(t, err)
+		assert.NotEqual(t, signature, current)
+	}
+}
+
+// TestRetailLiteIncrementalCatalog 验证只有有权读取上一条回复的 Key 可以续接 Lite 目录，store:false 的请求须完整回放。
+func TestRetailLiteIncrementalCatalog(t *testing.T) {
+	const catalog = `[{"type":"tool_search","execution":"client"}]`
+	const result = `[{"type":"tool_search_output","call_id":"call_saved","status":"completed","execution":"client","tools":[]}]`
+	for _, mode := range []string{"upstream", "local", "no_store"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Set("id", 9)
+			ctx.Set("token_id", 11)
+			ctx.Set("retail_codex_lite", true)
+			ctx.Set("retail_client_store", mode != "no_store")
+			ctx.Set("retail_client_no_store", mode == "no_store")
+			ctx.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+			outbound := httptest.NewRequest("POST", "https://fixture.example/v1/responses", nil)
+			outbound.Header.Set("Authorization", "Bearer fixture")
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 3, ChannelType: constant.ChannelTypeOpenAI}}
+			require.True(t, checkRetailResponseOrigin(ctx, outbound, info, []byte(`{"input":"original","store":true,"tools":`+catalog+`}`)))
+			id := "resp_lite_" + mode
+			RememberRetailResponse(ctx, id, gjson.Parse(`{"store":`+strconv.FormatBool(mode == "upstream")+`,"output":[]}`))
+			ctx.Set("token_id", 12)
+			require.False(t, BindRetailPreviousResponse(ctx, id))
+			ctx.Set("token_id", 11)
+			require.Equal(t, mode != "no_store", BindRetailPreviousResponse(ctx, id))
+			if mode == "no_store" {
+				return
+			}
+			ctx.Request = httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"previous_response_id":"`+id+`","input":`+result+`}`))
+			ctx.Request.Header.Set(retailCodexLiteHeader, "true")
+			t.Cleanup(func() { common.CleanupBodyStorage(ctx) })
+			require.NoError(t, PrepareRetailResponsesInput(ctx, []byte(result), nil))
+			storage, err := common.GetBodyStorage(ctx)
+			require.NoError(t, err)
+			raw, err := storage.Bytes()
+			require.NoError(t, err)
+			assert.JSONEq(t, catalog, gjson.GetBytes(raw, "tools").Raw)
+			assert.Equal(t, mode == "upstream", gjson.GetBytes(raw, "previous_response_id").Exists())
+			assert.Equal(t, "call_saved", gjson.GetBytes(raw, `input.#(type=="tool_search_output").call_id`).Str)
+		})
+	}
+}
 
 // TestRetailCodexHistory 验证回放顺序、图片许可和工具计费边界，并检查重试是否保持同一请求体。
 func TestRetailCodexHistory(t *testing.T) {
@@ -22,7 +163,7 @@ func TestRetailCodexHistory(t *testing.T) {
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"model":"test","tools":[],"input":`+input+`}`))
 	t.Cleanup(func() { common.CleanupBodyStorage(c) })
-	require.NoError(t, PrepareRetailResponsesInput(c, []byte(input)))
+	require.NoError(t, PrepareRetailResponsesInput(c, []byte(input), []byte(`[]`)))
 	storage, err := common.GetBodyStorage(c)
 	require.NoError(t, err)
 	raw, err := storage.Bytes()
@@ -42,7 +183,7 @@ func TestRetailCodexHistory(t *testing.T) {
 	limit, err := retailToolLimit(raw, "/v1/responses", "image_generation")
 	require.NoError(t, err)
 	require.Zero(t, limit)
-	require.NoError(t, PrepareRetailResponsesInput(c, []byte(root.Get("input").Raw)))
+	require.NoError(t, PrepareRetailResponsesInput(c, []byte(root.Get("input").Raw), []byte(root.Get("tools").Raw)))
 	again, err := common.GetBodyStorage(c)
 	require.NoError(t, err)
 	require.Same(t, storage, again)
@@ -96,7 +237,7 @@ func TestRetailCodexToolItems(t *testing.T) {
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"model":"test","tools":[],"input":`+input+`}`))
 	t.Cleanup(func() { common.CleanupBodyStorage(c) })
-	require.NoError(t, PrepareRetailResponsesInput(c, []byte(input)))
+	require.NoError(t, PrepareRetailResponsesInput(c, []byte(input), []byte(`[]`)))
 	storage, err := common.GetBodyStorage(c)
 	require.NoError(t, err)
 	raw, err := storage.Bytes()

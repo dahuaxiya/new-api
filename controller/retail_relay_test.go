@@ -313,6 +313,14 @@ func TestRetailHTTPRelay(t *testing.T) {
 							return
 						}
 						replayBody.Store(string(body))
+						if scenario.name == "responses_stream" && gjson.GetBytes(body, `tools.#(type=="tool_search").execution`).Str == "client" {
+							if r.Header.Get("x-openai-internal-codex-responses-lite") != "" {
+								http.Error(w, "standard supplier received a Lite header", 400)
+								return
+							}
+							serveRetailCodexToolFixture(w, body)
+							return
+						}
 					}
 					// Publish after dispatch but before returning usage: settlement must
 					// retain the accepted rate while the next request sees the increase.
@@ -780,6 +788,55 @@ func TestRetailHTTPRelay(t *testing.T) {
 				}
 
 				if priced && scenario.name == "responses_stream" {
+					// 新旧目录各走三次真实鉴权、选路、报价与 SSE：发现工具，调用该工具，回传结果。
+					const declaration = `[{"type":"namespace","name":"functions","description":"","tools":[{"type":"custom","name":"apply_patch"}]},{"type":"tool_search","execution":"client","parameters":{"type":"object"}}]`
+					const result = `{"type":"tool_search_output","id":"tso_1","call_id":"call_fixture","status":"completed","execution":"client","tools":[{"type":"namespace","name":"mcp__wire","description":"","tools":[{"type":"function","name":"lookup_record","parameters":{"type":"object"},"defer_loading":true}]}]}`
+					for _, lite := range []bool{false, true} {
+						input := `{"role":"user","content":"lookup record"}`
+						prefix := `"tools":` + declaration + `,`
+						if lite {
+							input = `{"type":"additional_tools","id":"at_fixture","role":"developer","tools":` + declaration + `},` + input
+							prefix = `"reasoning":{"context":"all_turns"},"parallel_tool_calls":false,`
+						}
+						for step, expected := range []string{"tool_search_call", "function_call", "message"} {
+							request := httptest.NewRequest("POST", scenario.path, strings.NewReader(`{"model":"gpt-4o","store":false,"stream":true,`+prefix+`"input":[`+input+`]}`))
+							request.Header = req.Header.Clone()
+							if lite {
+								request.Header.Set("x-openai-internal-codex-responses-lite", "true")
+							}
+							response := httptest.NewRecorder()
+							engine.ServeHTTP(response, request)
+							require.Equal(t, 200, response.Code, response.Body.String())
+							require.Contains(t, response.Body.String(), "event: response.completed")
+							var output gjson.Result
+							for line := range strings.SplitSeq(response.Body.String(), "\n") {
+								if data, ok := strings.CutPrefix(line, "data: "); ok && gjson.Get(data, "type").Str == "response.output_item.done" {
+									output = gjson.Get(data, "item")
+								}
+							}
+							require.Equal(t, expected, output.Get("type").Str, response.Body.String())
+							sent := gjson.Parse(replayBody.Load().(string))
+							require.JSONEq(t, declaration, sent.Get("tools").Raw)
+							require.Equal(t, "user", sent.Get("input.0.role").Str)
+							if lite {
+								require.Equal(t, gjson.False, sent.Get("parallel_tool_calls").Type)
+								require.Equal(t, "all_turns", sent.Get("reasoning.context").Str)
+							}
+							switch step {
+							case 0:
+								require.Equal(t, "call_fixture", output.Get("call_id").Str)
+								input += "," + output.Raw + "," + result
+							case 1:
+								require.JSONEq(t, result, sent.Get("input.2").Raw)
+								require.Equal(t, "mcp__wire", output.Get("namespace").Str)
+								require.Equal(t, "lookup_record", output.Get("name").Str)
+								input += "," + output.Raw + `,{"type":"function_call_output","call_id":"call_record","output":"record found"}`
+							case 2:
+								require.Equal(t, "call_record", sent.Get("input.4.call_id").Str)
+								require.Equal(t, "WIRE_OK", output.Get("content.0.text").Str)
+							}
+						}
+					}
 					// 模拟 Magpie 从目录补入比零售价表更大的上限。客户端收到可识别的 400，余额与出站次数保持原样。
 					badBody := strings.TrimSuffix(scenario.body, "}") + `,"max_output_tokens":128000}`
 					bad := httptest.NewRequest(http.MethodPost, scenario.path, strings.NewReader(badBody))
@@ -803,6 +860,32 @@ func TestRetailHTTPRelay(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// serveRetailCodexToolFixture 模拟原生 Responses 供应商。只根据客户端实际回传的工具定义和结果推进下一轮。
+func serveRetailCodexToolFixture(w http.ResponseWriter, raw []byte) {
+	input := gjson.GetBytes(raw, "input")
+	call := `{"type":"tool_search_call","id":"ts_wire","status":"completed","execution":"client","call_id":"call_fixture","arguments":{"query":"fixture record","limit":1}}`
+	if input.Get(`#(type=="function_call_output").call_id`).Str == "call_record" {
+		call = `{"type":"message","id":"msg_wire","role":"assistant","status":"completed","content":[{"type":"output_text","text":"WIRE_OK"}]}`
+	} else if discovery := input.Get(`#(type=="tool_search_output")`); discovery.Exists() {
+		tool := discovery.Get("tools.0")
+		if discovery.Get("call_id").Str != "call_fixture" || tool.Get("tools.0.name").Str == "" {
+			http.Error(w, "missing discovered tool or call ID", http.StatusBadRequest)
+			return
+		}
+		call = `{"type":"function_call","id":"fc_wire","status":"completed","call_id":"call_record","namespace":` + tool.Get("name").Raw + `,"name":` + tool.Get("tools.0.name").Raw + `,"arguments":"{}"}`
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	const response = `{"id":"resp_tool","model":"gpt-4o","object":"response",`
+	for _, event := range []string{
+		`{"type":"response.created","response":` + response + `"status":"in_progress","output":[]}}`,
+		`{"type":"response.output_item.added","output_index":0,"item":` + call + `}`,
+		`{"type":"response.output_item.done","output_index":0,"item":` + call + `}`,
+		`{"type":"response.completed","response":` + response + `"status":"completed","output":[` + call + `],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`,
+	} {
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", gjson.Get(event, "type").Str, event)
 	}
 }
 

@@ -3,27 +3,57 @@ package service
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
-	"errors"
-	"fmt"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
 
-// PrepareRetailResponsesInput 在报价前统一处理客户端和本地保存的 Responses 历史，使计量、重试与实际出站使用同一份内容。
-func PrepareRetailResponsesInput(c *gin.Context, input common.RawMessage) error {
+// PrepareRetailResponsesInput 在报价前统一处理客户端和本地保存的 Responses 历史。
+// input 和 declaredTools 来自同一次请求解码；只有显式 Lite 的首项目录可替代本轮顶层工具。
+func PrepareRetailResponsesInput(c *gin.Context, input, declaredTools common.RawMessage) error {
 	limit := retailBodyLimit("/v1/responses")
 	history := c.GetString("retail_previous_history")
 	if len(input) > limit {
 		return retailFieldError{"body_too_large", "input"}
 	}
+	lite := strings.EqualFold(c.GetHeader(retailCodexLiteHeader), "true")
+	tools := gjson.ParseBytes(declaredTools)
+	var catalog gjson.Result
 	var err error
+	if lite {
+		if len(declaredTools) != 0 {
+			return retailFieldError{"invalid_lite_catalog", "tools"}
+		}
+		// 只识别本次请求首项；先拼接 previous_response_id 会把缓存中的旧目录误认为本轮授权。
+		first := gjson.GetBytes(input, "0")
+		if first.Get("type").Str == "additional_tools" {
+			if first.Get("role").Str != "developer" || !first.Get("tools").IsArray() {
+				return retailFieldError{"invalid_lite_catalog", "input.0.tools"}
+			}
+			catalog = first.Get("tools")
+			tools = catalog
+			input, err = sjson.DeleteBytes(input, "0")
+			if err != nil {
+				return err
+			}
+		} else if c.GetString("retail_previous_response") != "" {
+			// WebSocket 可省略未变的前缀。只继承经 Key 和回复 ID 绑定的目录，
+			// 与顶层 tools 一同重新校验。缓存未命中时要求完整回放，不从消息正文恢复权限。
+			catalog = gjson.Parse(c.GetString("retail_previous_lite_catalog"))
+			if !catalog.IsArray() {
+				return errRetailPreviousUnavailable
+			}
+			tools = catalog
+		}
+	}
 	if history != "" {
 		// 先拼接，旧版本保存的记录也需要经过与本次输入相同的转换。
 		input, err = joinRetailInputs(history, input)
@@ -35,9 +65,29 @@ func PrepareRetailResponsesInput(c *gin.Context, input common.RawMessage) error 
 		}
 	}
 	root := gjson.ParseBytes(input)
+	discovery := tools.Get(`#(type=="tool_search").execution`).Str == "client"
+	if discovery {
+		c.Set("retail_client_discovery", true)
+	}
 	var items []common.RawMessage
 	for i, item := range root.Array() {
-		replacement, err := retailCodexHistoryMessage(item)
+		var replacement common.RawMessage
+		var err error
+		kind := item.Get("type").Str
+		if discovery && item.Get("execution").Str == "client" && (kind == "tool_search_call" || kind == "tool_search_output") {
+			// 只在本轮声明客户端工具发现时回放原生关联；旧会话继续使用原来的脱敏摘要。
+			replacement, err = retailClientSearchReplay(item)
+		} else {
+			replacement, err = retailCodexHistoryMessage(item)
+		}
+		if err == nil && lite && item.Get("internal_chat_message_metadata_passthrough.content_item_metadata").Exists() {
+			// 和 Codex 的标准 Responses 构造器一致，去除只被 Lite 接受的逐内容来源信息。
+			source := replacement
+			if source == nil {
+				source = []byte(item.Raw)
+			}
+			replacement, err = sjson.DeleteBytes(source, "internal_chat_message_metadata_passthrough.content_item_metadata")
+		}
 		if err != nil {
 			var field retailFieldError
 			if errors.As(err, &field) {
@@ -53,7 +103,7 @@ func PrepareRetailResponsesInput(c *gin.Context, input common.RawMessage) error 
 				}
 			}
 			items[i] = replacement
-			continue
+			item = gjson.ParseBytes(replacement)
 		}
 		if item.Get("role").Str != "user" || !item.Get("content").IsArray() || (item.Get("type").Exists() && item.Get("type").Str != "message") {
 			continue
@@ -99,7 +149,7 @@ func PrepareRetailResponsesInput(c *gin.Context, input common.RawMessage) error 
 			}
 		}
 	}
-	if history == "" && items == nil {
+	if history == "" && items == nil && !lite {
 		return nil
 	}
 	storage, err := common.GetBodyStorage(c)
@@ -113,8 +163,16 @@ func PrepareRetailResponsesInput(c *gin.Context, input common.RawMessage) error 
 	if err != nil {
 		return err
 	}
-	if !gjson.ValidBytes(raw) || !UniqueRetailKeys(gjson.ParseBytes(raw)) {
+	body := gjson.ParseBytes(raw)
+	if !gjson.ValidBytes(raw) || !UniqueRetailKeys(body) {
 		return retailFieldError{"json_object_unique", "body"}
+	}
+	if catalog.Exists() {
+		// 转为公共 Responses 工具声明，使同一份目录参加报价、入站和出站校验。
+		raw, err = sjson.SetRawBytes(raw, "tools", []byte(catalog.Raw))
+		if err != nil {
+			return err
+		}
 	}
 	if items != nil {
 		input, err = common.Marshal(items)
@@ -129,9 +187,11 @@ func PrepareRetailResponsesInput(c *gin.Context, input common.RawMessage) error 
 			return err
 		}
 	}
-	raw, err = sjson.SetRawBytes(raw, "input", input)
-	if err != nil {
-		return err
+	if history != "" || items != nil || catalog.Exists() {
+		raw, err = sjson.SetRawBytes(raw, "input", input)
+		if err != nil {
+			return err
+		}
 	}
 	if len(raw) > limit {
 		return retailFieldError{"body_too_large", "body"}
@@ -145,6 +205,11 @@ func PrepareRetailResponsesInput(c *gin.Context, input common.RawMessage) error 
 	c.Set(common.KeyBodyStorage, replacement)
 	c.Request.Body = io.NopCloser(replacement)
 	c.Request.ContentLength = int64(len(raw))
+	if lite {
+		// 正文已是标准 Responses。转发 Lite 头会让上游再次尝试从 input 寻找工具目录。
+		c.Request.Header.Del(retailCodexLiteHeader)
+		c.Set("retail_codex_lite", true)
+	}
 	return nil
 }
 

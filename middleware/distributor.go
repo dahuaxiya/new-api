@@ -64,6 +64,7 @@ func Distribute() func(c *gin.Context) {
 				Previous     common.RawMessage `json:"previous_response_id"`
 				Conversation common.RawMessage `json:"conversation"`
 				Input        common.RawMessage `json:"input"`
+				Tools        common.RawMessage `json:"tools"`
 			}
 			if err := common.UnmarshalBodyReusable(c, &body); err != nil {
 				abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgRetailInvalidRequest))
@@ -92,7 +93,7 @@ func Distribute() func(c *gin.Context) {
 			}
 			if c.Request.URL.Path == "/v1/responses" {
 				// 在 DTO、计费和透传共用的请求缓存中展开附件及需本地回放的历史。
-				if err := service.PrepareRetailResponsesInput(c, body.Input); err != nil {
+				if err := service.PrepareRetailResponsesInput(c, body.Input, body.Tools); err != nil {
 					apiErr := service.RetailResponsesInputError(c, err)
 					abortWithOpenAiError(c, apiErr.StatusCode, apiErr.ToOpenAIError())
 					return

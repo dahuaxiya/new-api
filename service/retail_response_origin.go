@@ -27,12 +27,13 @@ var errRetailPreviousUnavailable = errors.New("previous_response_not_found")
 
 var retailResponseOrigins = hot.NewHotCache[string, retailResponseOrigin](hot.LRU, 8192).Build()
 
-// 只有显式请求存储、而上游明确未存储的轮次才使用短期回放。限制总内存，且只在拥有该 Key 的请求中读取。
+// 仅在显式请求存储时短期保存本地回放或 Lite 工具目录，同一条目的内容共用下面的字节预算。
 const maxRetailHistory = 128 << 10
 
 type retailSavedReply struct {
-	origin retailResponseOrigin
-	input  string
+	origin      retailResponseOrigin
+	input       string
+	liteCatalog string
 }
 
 var retailSavedReplies = hot.NewHotCache[string, retailSavedReply](hot.LRU, 256).WithTTL(30 * time.Minute).Build()
@@ -53,6 +54,7 @@ func BindRetailPreviousResponse(c *gin.Context, id string) bool {
 		c.Set("retail_previous_response", id)
 		c.Set("retail_previous_origin", saved.origin)
 		c.Set("retail_previous_history", saved.input)
+		c.Set("retail_previous_lite_catalog", saved.liteCatalog)
 		return true
 	}
 	origin, found, err := retailResponseOrigins.Get(key)
@@ -70,6 +72,7 @@ func checkRetailResponseOrigin(c *gin.Context, req *http.Request, info *relaycom
 	// 每次尝试独立记录，不能沿用先前失败渠道留下的输入或归属。
 	c.Set("retail_response_origin", nil)
 	c.Set("retail_replay_candidate", "")
+	c.Set("retail_lite_catalog_candidate", "")
 	previous := c.GetString("retail_previous_response")
 	ref := gjson.GetBytes(raw, "previous_response_id")
 	if ref.Type != gjson.Null && (ref.Type != gjson.String || ref.Str != previous) {
@@ -96,6 +99,16 @@ func checkRetailResponseOrigin(c *gin.Context, req *http.Request, info *relaycom
 	}
 	if gjson.GetBytes(raw, "store").Type != gjson.False {
 		c.Set("retail_response_origin", origin)
+		if c.GetBool("retail_codex_lite") && c.GetBool("retail_client_store") && !info.ChannelOtherSettings.DisableStore && gjson.GetBytes(raw, "store").Type == gjson.True {
+			// Lite 增量帧只带新增条目。只按用户明确的存储选择保存已实际发送的当前目录，沿用同 Key、供应凭据和 TTL 限制。
+			catalog := gjson.GetBytes(raw, "tools").Raw
+			if catalog == "" {
+				catalog = "[]"
+			}
+			if len(catalog) <= maxRetailHistory {
+				c.Set("retail_lite_catalog_candidate", catalog)
+			}
+		}
 		input := gjson.GetBytes(raw, "input")
 		// 远端引用的完整历史不可见。不能把只有最后一轮的片段当作完整会话保存。
 		if c.GetBool("retail_client_store") && !info.ChannelOtherSettings.DisableStore && gjson.GetBytes(raw, "store").Type == gjson.True && !ref.Exists() && len(input.Raw) <= maxRetailHistory {
@@ -114,7 +127,14 @@ func RememberRetailResponse(c *gin.Context, id string, response gjson.Result) {
 	if !ok || key == "" {
 		return
 	}
+	catalog := c.GetString("retail_lite_catalog_candidate")
 	if response.Get("store").Type != gjson.False {
+		if catalog != "" {
+			retailSavedReplies.Set(key, retailSavedReply{origin: origin, liteCatalog: catalog})
+		} else {
+			// 某些供货方可能重用回复 ID；新的普通响应不能继承旧回复的工具授权。
+			retailSavedReplies.Delete(key)
+		}
 		retailResponseOrigins.Set(key, origin)
 		return
 	}
@@ -129,6 +149,10 @@ func RememberRetailResponse(c *gin.Context, id string, response gjson.Result) {
 	}
 	all, err := joinRetailInputs(string(prefix), common.RawMessage(output.Raw))
 	if err == nil && len(all) <= maxRetailHistory {
-		retailSavedReplies.Set(key, retailSavedReply{origin: origin, input: string(all)})
+		if len(all)+len(catalog) > maxRetailHistory {
+			// 优先保留历史，目录超出同一条目的预算时由下一轮客户端重新提供。
+			catalog = ""
+		}
+		retailSavedReplies.Set(key, retailSavedReply{origin: origin, input: string(all), liteCatalog: catalog})
 	}
 }

@@ -124,5 +124,10 @@ func retailRejection(c *gin.Context, stage, rule string, err error) *types.NewAP
 // RetailResponsesInputError classifies failures preparing the shared request body before channel selection.
 // Unexpected storage and serialization errors remain internal; never return their text to the client.
 func RetailResponsesInputError(c *gin.Context, err error) *types.NewAPIError {
+	if errors.Is(err, errRetailPreviousUnavailable) {
+		// 返回 Responses 的续接错误代码，让客户端可以携带完整目录与历史重试。
+		msg := i18n.T(c, i18n.MsgRetailStateUnsupported, map[string]any{"Field": "previous_response_id"})
+		return types.WithOpenAIError(types.OpenAIError{Type: "invalid_request_error", Code: "previous_response_not_found", Param: "previous_response_id", Message: msg}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
 	return retailRejection(c, "normalize", "responses_input", err)
 }

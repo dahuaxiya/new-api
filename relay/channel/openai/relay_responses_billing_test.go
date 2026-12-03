@@ -249,6 +249,48 @@ func TestOaiResponsesStreamHandlerDeduplicatesCompletedImageOutput(t *testing.T)
 	assert.Equal(t, 1, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolImageGeneration].CallCount)
 }
 
+// TestRetailSerialToolDelivery 验证受限线路在整个回合确认前不会把可执行的 done 帧交给 Codex。
+func TestRetailSerialToolDelivery(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 10
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const item = `{"type":"tool_search_call","id":"ts_1","call_id":"call_1","execution":"client","arguments":{"query":"one"}}`
+	const part = `{"type":"response.output_item.done","output_index":0,"item":` + item + `}`
+	const end = `{"type":"response.completed","response":{"status":"completed","output":[` + item + `],"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}}`
+	for _, tc := range []struct {
+		name  string
+		parts []string
+		ok    bool
+	}{
+		{"one", []string{part, end}, true},
+		{"two", []string{part, strings.NewReplacer(`"output_index":0`, `"output_index":1`, "call_1", "call_2").Replace(part), end}, false},
+		{"duplicate_done", []string{part, part, end}, false},
+		{"duplicate_terminal", []string{part, strings.Replace(end, item, item+","+item, 1)}, false},
+		{"interrupted", []string{part}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(rec)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			ctx.Set("retail_serial_client_tools", true)
+			info := &relaycommon.RelayInfo{OriginModelName: "gpt-4o", DisablePing: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"}}
+			stream := "data: " + strings.Join(tc.parts, "\n\ndata: ") + "\n\ndata: [DONE]\n\n"
+			res := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(stream))}
+			_, err := OaiResponsesStreamHandler(ctx, info, res)
+			require.Nil(t, err)
+			if tc.ok {
+				assert.Contains(t, rec.Body.String(), "event: response.output_item.done")
+				assert.Contains(t, rec.Body.String(), "event: response.completed")
+				assert.NotContains(t, rec.Body.String(), "retail_serial_tool_conflict")
+				return
+			}
+			assert.Contains(t, rec.Body.String(), "retail_serial_tool_conflict")
+			assert.NotContains(t, rec.Body.String(), "call_1")
+			assert.NotContains(t, rec.Body.String(), "event: response.completed")
+		})
+	}
+}
+
 func TestOaiResponsesStreamHandlerCountsImageOutputOnIncomplete(t *testing.T) {
 	info := runResponsesImageBillingStream(
 		t,
