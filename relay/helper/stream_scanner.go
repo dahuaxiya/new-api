@@ -88,6 +88,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 
 	// 无条件新建 StreamStatus
 	info.StreamStatus = relaycommon.NewStreamStatus()
+	diagnostic := common.DiagnosticForResponse(resp)
 
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -255,6 +256,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 
 			ticker.Reset(streamingTimeout)
 			data := scanner.Text()
+			diagnostic.Frame(data)
 			logger.LogDebug(c, "stream scanner data: %s", data)
 
 			if len(data) < 6 {

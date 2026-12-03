@@ -574,7 +574,9 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	}
 
 	common2.SetContextKey(c, appconstant.ContextKeyUpstreamRequestOrigin, req.URL.Scheme+"://"+req.URL.Host)
+	req, diagnostic := common2.StartResponsesDiagnostic(req, info.UserId, c.GetString(common2.UsageSessionKey), c.GetString(common2.RequestIdKey))
 	resp, err := relayClient.Do(req)
+	diagnostic.HTTPResult(resp, err)
 	if err != nil {
 		logger.LogError(c, common2.LogText("do request failed: %s", err.Error()))
 		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithHideErrMsg("upstream error: do request failed"))
