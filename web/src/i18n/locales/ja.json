@@ -8569,6 +8569,12 @@
     "The video is complete, but its file is unavailable. Open this record later to retry retrieval.": "動画は生成済みですが、ファイルを取得できません。後でこの履歴を開いて再試行してください。",
     "Video submission could not be confirmed. Check usage before trying again.": "動画リクエストの受付を確認できません。再試行する前に利用状況を確認してください。",
     "The video is still processing. Open this record later to continue checking.": "動画を生成中です。後でこの履歴を開いて進捗を確認してください。",
-    "The video could not be delivered. Funds remain reserved while the charge is checked.": "動画をお届けできませんでした。料金の確認が完了するまで金額は確保されたままです。"
+    "The video could not be delivered. Funds remain reserved while the charge is checked.": "動画をお届けできませんでした。料金の確認が完了するまで金額は確保されたままです。",
+    "Recharge ledger": "チャージ履歴",
+    "By user": "ユーザー別集計",
+    "Wallet orders across users, newest first.": "各ユーザーのチャージ注文を新しい順に表示します。",
+    "Order number": "注文番号",
+    "Order amount": "注文金額",
+    "No matching orders": "該当する注文はありません"
   }
 }

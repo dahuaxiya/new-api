@@ -24,7 +24,7 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 const usersSearchSchema = z.object({
-  tab: z.enum(['list', 'usage', 'recharges']).optional(),
+  tab: z.enum(['list', 'usage', 'recharges', 'recharge-stream']).optional(),
   resources: z.boolean().optional(),
   create: z.boolean().optional(),
   page: z.number().optional().catch(1),

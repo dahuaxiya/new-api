@@ -62,6 +62,36 @@ func GetAdminRechargeOverview(c *gin.Context) {
 	common.ApiSuccess(c, result)
 }
 
+// GetAdminRechargeStream serves read-only wallet orders across all accounts visible to the signed-in administrator.
+func GetAdminRechargeStream(c *gin.Context) {
+	actor := adminWalletOperator(c)
+	if actor == 0 {
+		return
+	}
+	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
+	user, trade, status := strings.TrimSpace(c.Query("user")), strings.TrimSpace(c.Query("trade")), c.Query("status")
+	if err != nil || page < 1 || page > 1000000 || len([]rune(user)) > 100 || len([]rune(trade)) > 100 {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	switch status {
+	case "", common.TopUpStatusPending, common.TopUpStatusSuccess, common.TopUpStatusExpired, common.TopUpStatusFailed, "paid_review":
+	default:
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	result, err := model.ReadAdminRechargeStream(c.Request.Context(), actor, user, trade, status, page)
+	if errors.Is(err, model.ErrAdminTokenForbidden) {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	if err != nil {
+		c.AbortWithStatus(http.StatusInternalServerError)
+		return
+	}
+	common.ApiSuccess(c, result)
+}
+
 // GetAdminRetailWalletDetails serves one account's ledger or top-up orders, never a global list.
 // The self-service endpoint deliberately does not accept this target parameter.
 func GetAdminRetailWalletDetails(c *gin.Context) {

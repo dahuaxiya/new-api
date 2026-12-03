@@ -42,6 +42,7 @@ export const STATUS_CONFIG: Record<TopupStatus, StatusConfig> = {
     variant: 'warning',
     label: 'Pending',
   },
+  failed: { variant: 'danger', label: 'Failed' },
   expired: {
     variant: 'danger',
     label: 'Expired',
@@ -54,10 +55,12 @@ export const STATUS_CONFIG: Record<TopupStatus, StatusConfig> = {
 }
 
 /**
- * Get status badge configuration
+ * Preserve unrecognized historical order states rather than showing them as pending.
  */
 export function getStatusConfig(status: TopupStatus): StatusConfig {
-  return STATUS_CONFIG[status] || STATUS_CONFIG.pending
+  return Object.hasOwn(STATUS_CONFIG, status)
+    ? STATUS_CONFIG[status]
+    : { variant: 'neutral', label: status || 'Unknown' }
 }
 
 /**

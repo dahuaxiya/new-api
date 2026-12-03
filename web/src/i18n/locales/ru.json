@@ -8569,6 +8569,12 @@
     "The video is complete, but its file is unavailable. Open this record later to retry retrieval.": "Видео готово, но файл недоступен. Откройте эту запись позже для повторной загрузки.",
     "Video submission could not be confirmed. Check usage before trying again.": "Не удалось подтвердить отправку. Проверьте расход перед повторной попыткой.",
     "The video is still processing. Open this record later to continue checking.": "Видео ещё создаётся. Откройте эту запись позже для проверки статуса.",
-    "The video could not be delivered. Funds remain reserved while the charge is checked.": "Не удалось получить видео. Средства зарезервированы до проверки списания."
+    "The video could not be delivered. Funds remain reserved while the charge is checked.": "Не удалось получить видео. Средства зарезервированы до проверки списания.",
+    "Recharge ledger": "Журнал пополнений",
+    "By user": "По пользователям",
+    "Wallet orders across users, newest first.": "Заказы на пополнение всех доступных пользователей, сначала новые.",
+    "Order number": "Номер заказа",
+    "Order amount": "Сумма заказа",
+    "No matching orders": "Заказы не найдены"
   }
 }

@@ -8619,6 +8619,12 @@
     "The video is complete, but its file is unavailable. Open this record later to retry retrieval.": "视频已生成，文件暂时无法获取，请稍后打开此记录重试",
     "Video submission could not be confirmed. Check usage before trying again.": "暂时无法确认视频请求是否已受理，请先查看用量再重试",
     "The video is still processing. Open this record later to continue checking.": "视频仍在生成，请稍后打开此记录查看进度",
-    "The video could not be delivered. Funds remain reserved while the charge is checked.": "视频暂时无法交付，费用待核对，预留金额尚未释放"
+    "The video could not be delivered. Funds remain reserved while the charge is checked.": "视频暂时无法交付，费用待核对，预留金额尚未释放",
+    "Recharge ledger": "充值流水",
+    "By user": "按用户汇总",
+    "Wallet orders across users, newest first.": "按下单时间倒序展示各用户的钱包充值订单。",
+    "Order number": "订单号",
+    "Order amount": "订单金额",
+    "No matching orders": "没有符合条件的充值订单"
   }
 }

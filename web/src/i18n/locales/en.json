@@ -8582,6 +8582,12 @@
     "The video is complete, but its file is unavailable. Open this record later to retry retrieval.": "The video is complete, but its file is unavailable. Open this record later to retry retrieval.",
     "Video submission could not be confirmed. Check usage before trying again.": "Video submission could not be confirmed. Check usage before trying again.",
     "The video is still processing. Open this record later to continue checking.": "The video is still processing. Open this record later to continue checking.",
-    "The video could not be delivered. Funds remain reserved while the charge is checked.": "The video could not be delivered. Funds remain reserved while the charge is checked."
+    "The video could not be delivered. Funds remain reserved while the charge is checked.": "The video could not be delivered. Funds remain reserved while the charge is checked.",
+    "Recharge ledger": "Recharge ledger",
+    "By user": "By user",
+    "Wallet orders across users, newest first.": "Wallet orders across users, newest first.",
+    "Order number": "Order number",
+    "Order amount": "Order amount",
+    "No matching orders": "No matching orders"
   }
 }

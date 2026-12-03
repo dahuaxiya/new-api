@@ -181,6 +181,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	// router/api-router.go: /api/user (admin)
 	"GET /api/user/token_counts":                       accessTokenSessionRule,
 	"GET /api/user/recharge-overview":                  accessTokenSessionRule,
+	"GET /api/user/recharge-stream":                    accessTokenSessionRule,
 	"GET /api/user/:id/wallet-history":                 accessTokenSessionRule,
 	"GET /api/user/:id/tokens":                         accessTokenSessionRule,
 	"POST /api/user/:id/tokens/:token_id/key":          accessTokenSessionRule,

@@ -100,3 +100,42 @@ func TestAdminRechargeOverview(t *testing.T) {
 	require.NoError(t, model.DB.Model(actor).Update("status", common.UserStatusDisabled).Error)
 	require.Equal(t, 403, adminUserRequest("GET", "/", "", "", identity, 100, nil, GetAdminRechargeOverview).Code)
 }
+
+// TestAdminRechargeStream checks stable cross-account pagination and literal, intersecting filters without exposing peer or subscription orders.
+func TestAdminRechargeStream(t *testing.T) {
+	t.Setenv("SITE_MODE", "retail")
+	actor, identity, target := setupAdminUserTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.TopUp{}, &model.SubscriptionOrder{}))
+	require.NoError(t, model.DB.Model(actor).Update("role", common.RoleAdminUser).Error)
+	peer := model.User{Username: "peer", Role: common.RoleAdminUser, AffCode: "stream-peer"}
+	require.NoError(t, model.DB.Create(&peer).Error)
+	for n := range 21 {
+		require.NoError(t, model.DB.Create(&model.TopUp{UserId: target.Id, TradeNo: "legacy" + strconv.Itoa(n), Status: "pending", CreateTime: 100}).Error)
+	}
+	for _, v := range []model.TopUp{{UserId: actor.Id, TradeNo: "cash%_", Status: "success", CreateTime: 99}, {UserId: peer.Id, TradeNo: "hidden", Status: "success", CreateTime: 200}, {UserId: target.Id, TradeNo: "plan", Status: "success", CreateTime: 200}} {
+		require.NoError(t, model.DB.Create(&v).Error)
+	}
+	require.NoError(t, model.DB.Create(&model.SubscriptionOrder{TradeNo: "plan", UserId: target.Id}).Error)
+	for _, c := range []struct {
+		url         string
+		total, size int
+		first       string
+	}{{"/", 22, 20, "legacy20"}, {"/?page=2", 22, 2, "legacy0"}, {"/?user=" + strconv.Itoa(actor.Id) + "&trade=%25_&status=success", 1, 1, "cash%_"}, {"/?user=" + strconv.Itoa(target.Id) + "&status=success", 0, 0, ""}, {"/?trade=%25&status=pending", 0, 0, ""}} {
+		resp := adminUserRequest("GET", c.url, "", "", identity, 100, nil, GetAdminRechargeStream)
+		require.Equal(t, 200, resp.Code, resp.Body.String())
+		var v struct{ Data model.RechargeStream }
+		require.NoError(t, common.Unmarshal(resp.Body.Bytes(), &v))
+		require.EqualValues(t, c.total, v.Data.Total)
+		require.Len(t, v.Data.Items, c.size)
+		if c.size > 0 {
+			require.Equal(t, c.first, v.Data.Items[0].TradeNo)
+			require.NotEmpty(t, v.Data.Items[0].Username)
+		}
+	}
+	require.Equal(t, 400, adminUserRequest("GET", "/?status=bogus", "", "", identity, 100, nil, GetAdminRechargeStream).Code)
+	pat := identity
+	pat.SessionID = "pat:12"
+	require.Equal(t, 403, adminUserRequest("GET", "/", "", "", pat, 100, nil, GetAdminRechargeStream).Code)
+	require.NoError(t, model.DB.Model(actor).Update("status", common.UserStatusDisabled).Error)
+	require.Equal(t, 403, adminUserRequest("GET", "/", "", "", identity, 100, nil, GetAdminRechargeStream).Code)
+}

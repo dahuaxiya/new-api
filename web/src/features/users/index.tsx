@@ -32,7 +32,7 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { HostingResources } from './components/hosting-resources'
-import { RechargeOverview } from './components/recharge-overview'
+import { RechargeWorkspace } from './components/recharge-stream'
 import { UsersDeleteDialog } from './components/users-delete-dialog'
 import { UsersMutateDrawer } from './components/users-mutate-drawer'
 import { UsersPrimaryButtons } from './components/users-primary-buttons'
@@ -55,7 +55,9 @@ function UsersContent() {
     search.resources === true && isRoot
   )
   const tab =
-    search.tab === 'recharges' && !retail ? 'list' : search.tab || 'list'
+    (search.tab === 'recharges' || search.tab === 'recharge-stream') && !retail
+      ? 'list'
+      : search.tab || 'list'
   useEffect(() => {
     if (search.create) {
       setOpen('create')
@@ -108,7 +110,7 @@ function UsersContent() {
         <SectionPageLayout.Content>
           <div className='flex min-h-0 flex-1 flex-col gap-4'>
             <Tabs
-              value={tab}
+              value={tab === 'recharge-stream' ? 'recharges' : tab}
               onValueChange={(value) =>
                 navigate({
                   search: (prev) => ({
@@ -117,7 +119,7 @@ function UsersContent() {
                       value === 'usage'
                         ? 'usage'
                         : value === 'recharges' && retail
-                          ? 'recharges'
+                          ? 'recharge-stream'
                           : 'list',
                   }),
                 })
@@ -128,15 +130,20 @@ function UsersContent() {
                 <TabsTrigger value='usage'>{t('Usage statistics')}</TabsTrigger>
                 {retail && (
                   <TabsTrigger value='recharges'>
-                    {t('Recharge overview')}
+                    {t('Top-up history')}
                   </TabsTrigger>
                 )}
               </TabsList>
             </Tabs>
             {tab === 'usage' ? (
               <UserUsageOverview embedded />
-            ) : tab === 'recharges' ? (
-              <RechargeOverview />
+            ) : tab === 'recharges' || tab === 'recharge-stream' ? (
+              <RechargeWorkspace
+                view={tab}
+                onChange={(v) =>
+                  void navigate({ search: (prev) => ({ ...prev, tab: v }) })
+                }
+              />
             ) : (
               <UsersTable />
             )}

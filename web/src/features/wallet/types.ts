@@ -248,7 +248,12 @@ export interface UserWalletData {
 /**
  * Topup record status
  */
-export type TopupStatus = 'success' | 'pending' | 'expired' | 'paid_review'
+export type TopupStatus =
+  | 'success'
+  | 'pending'
+  | 'expired'
+  | 'paid_review'
+  | 'failed'
 
 /**
  * Topup billing record

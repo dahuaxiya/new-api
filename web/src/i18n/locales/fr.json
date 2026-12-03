@@ -8569,6 +8569,12 @@
     "The video is complete, but its file is unavailable. Open this record later to retry retrieval.": "La vidéo est prête, mais le fichier est indisponible. Rouvrez cette entrée plus tard pour réessayer.",
     "Video submission could not be confirmed. Check usage before trying again.": "Impossible de confirmer l’envoi. Consultez votre consommation avant de réessayer.",
     "The video is still processing. Open this record later to continue checking.": "La vidéo est en cours de génération. Rouvrez cette entrée plus tard pour consulter son état.",
-    "The video could not be delivered. Funds remain reserved while the charge is checked.": "La vidéo n’a pas pu être livrée. Les fonds restent réservés pendant la vérification des frais."
+    "The video could not be delivered. Funds remain reserved while the charge is checked.": "La vidéo n’a pas pu être livrée. Les fonds restent réservés pendant la vérification des frais.",
+    "Recharge ledger": "Journal des recharges",
+    "By user": "Par utilisateur",
+    "Wallet orders across users, newest first.": "Commandes de recharge des utilisateurs, de la plus récente à la plus ancienne.",
+    "Order number": "Numéro de commande",
+    "Order amount": "Montant de la commande",
+    "No matching orders": "Aucune commande correspondante"
   }
 }
