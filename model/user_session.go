@@ -147,6 +147,68 @@ func CreateUserSession(session *UserSession) error {
 	return publishCreatedUserSession(session, cacheDeadline)
 }
 
+// IssueLoginSession serializes the final capacity check with browser-session creation.
+// Recovery may run concurrently outside this transaction, but it cannot issue two sessions into one slot.
+func IssueLoginSession(session *UserSession) error {
+	if session == nil || session.UserID <= 0 {
+		return ErrUserSessionInvalid
+	}
+	deadline := userSessionCacheDeadline()
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		// SQLite has no FOR UPDATE. Its first operation must claim a writer before reading the counters.
+		if tx.Dialector.Name() == "sqlite" {
+			if err := tx.Model(&User{}).Where("id = ?", session.UserID).UpdateColumn("auth_version", gorm.Expr("auth_version")).Error; err != nil {
+				return err
+			}
+		}
+		var owner User
+		if err := lockForUpdate(tx).Select("id", "status", "auth_version").First(&owner, session.UserID).Error; err != nil {
+			return err
+		}
+		if owner.Status != common.UserStatusEnabled || owner.AuthVersion != session.UserAuthVersion {
+			return ErrUserSessionInactive
+		}
+		return createLimitedLoginSessionWithTx(tx, session)
+	})
+	if err != nil {
+		return err
+	}
+	return publishCreatedUserSession(session, deadline)
+}
+
+// createLimitedLoginSessionWithTx enforces both original limits while the caller holds the user's issuance lock.
+func createLimitedLoginSessionWithTx(tx *gorm.DB, session *UserSession) error {
+	now := time.Now().Unix()
+	var active, recent int64
+	if err := tx.Model(&UserSession{}).Where("user_id = ? AND status = ? AND expires_at > ?", session.UserID, UserSessionStatusActive, now).Count(&active).Error; err != nil {
+		return err
+	}
+	if active >= int64(common.UserSessionActiveLimit) {
+		return ErrUserSessionLimit
+	}
+	// Revoked sessions still count towards the rolling issuance limit.
+	if err := tx.Model(&UserSession{}).Where("user_id = ? AND created_at > ?", session.UserID, now-common.UserSessionIssuanceWindowSeconds).Count(&recent).Error; err != nil {
+		return err
+	}
+	if recent >= int64(common.UserSessionIssuanceLimit) {
+		return ErrUserSessionIssuanceLimit
+	}
+	return createUserSessionWithTx(tx, session)
+}
+
+// ListFederatedCapacityCandidates returns only this user's locally counted SSO sessions, oldest first.
+// Only metadata required to verify and revoke a specific session may leave the model layer.
+func ListFederatedCapacityCandidates(userID int) ([]UserSession, error) {
+	if userID <= 0 {
+		return nil, ErrUserSessionInvalid
+	}
+	var candidates []UserSession
+	err := DB.Select("sid", "federated_identity").Where("user_id = ? AND login_method = ? AND status = ? AND expires_at > ?",
+		userID, SiteSSOProvider, UserSessionStatusActive, time.Now().Unix()).
+		Order("created_at, sid").Limit(SiteSSOGrantBatchLimit).Find(&candidates).Error
+	return candidates, err
+}
+
 func createUserSessionWithTx(tx *gorm.DB, session *UserSession) error {
 	now := time.Now().Unix()
 	if session == nil || session.SID == "" || session.UserID <= 0 || session.UserAuthVersion <= 0 || session.RefreshHash == "" || session.ExpiresAt <= now {

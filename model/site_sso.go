@@ -15,6 +15,24 @@ import (
 
 const SiteSSOProvider = "site-sso"
 const SiteSSOCodePurpose = "site_sso_code"
+const siteSSOGrantPurpose = "site_sso_grant"
+const SiteSSOGrantBatchLimit = 64
+
+// SiteSSOGrantCheck binds a bounded inspection to the identity of the newly authenticated user.
+type SiteSSOGrantCheck struct {
+	Subject  int     `json:"subject"`
+	GrantIDs []int64 `json:"grant_ids"`
+	Nonce    string  `json:"nonce"`
+}
+
+// SiteSSOGrantReport reports only definitive negatives; an absent ID is not permission to revoke it.
+type SiteSSOGrantReport struct {
+	Issuer   string  `json:"issuer"`
+	Audience string  `json:"audience"`
+	Subject  int     `json:"subject"`
+	Nonce    string  `json:"nonce"`
+	Gone     []int64 `json:"gone"`
+}
 
 // LogoutSiteSSOGrant ends only the issuer session recorded at code exchange. Retrying after
 // a lost response must succeed even though that session is no longer valid for login.
@@ -23,7 +41,7 @@ func LogoutSiteSSOGrant(clientID string, grantID int64) error {
 		return ErrAuthFlowInvalid
 	}
 	var flow AuthFlow
-	err := DB.Where("id = ? AND purpose = ? AND provider = ? AND intent IN ? AND consumed_at IS NOT NULL", grantID, SiteSSOCodePurpose, clientID, []string{AuthFlowIntentLogin, "revoked"}).First(&flow).Error
+	err := DB.Where("id = ? AND purpose IN ? AND provider = ? AND intent IN ? AND consumed_at IS NOT NULL", grantID, []string{SiteSSOCodePurpose, siteSSOGrantPurpose}, clientID, []string{AuthFlowIntentLogin, "revoked"}).First(&flow).Error
 	if err != nil {
 		return err
 	}
@@ -113,11 +131,13 @@ func ExchangeSiteSSOCode(code, clientID, verifier string) (*AuthFlow, *SiteSSOGr
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		// 先执行写语句，SQLite 的并发读事务不能可靠升级为写事务。
-		result := tx.Model(&AuthFlow{}).Where("token_hash = ? AND purpose = ? AND provider = ?", authFlowTokenHash(code), SiteSSOCodePurpose, clientID).UpdateColumn("purpose", SiteSSOCodePurpose)
+		// 已换码的授权只接受合法重放的撤销操作，不能被改回未消费的一次性码。
+		query := tx.Model(&AuthFlow{}).Where("token_hash = ? AND purpose IN ? AND provider = ?", authFlowTokenHash(code), []string{SiteSSOCodePurpose, siteSSOGrantPurpose}, clientID)
+		result := query.UpdateColumn("purpose", gorm.Expr("purpose"))
 		if result.Error != nil {
 			return result.Error
 		}
-		if err := tx.Where("token_hash = ? AND purpose = ? AND provider = ?", authFlowTokenHash(code), SiteSSOCodePurpose, clientID).First(&flow).Error; err != nil {
+		if err := tx.Where("token_hash = ? AND purpose IN ? AND provider = ?", authFlowTokenHash(code), []string{SiteSSOCodePurpose, siteSSOGrantPurpose}, clientID).First(&flow).Error; err != nil {
 			return ErrAuthFlowInvalid
 		}
 		if common.UnmarshalJsonStr(flow.Payload, &grant) != nil || len(verifier) != 43 || subtle.ConstantTimeCompare([]byte(challenge), []byte(grant.Challenge)) != 1 {
@@ -127,6 +147,9 @@ func ExchangeSiteSSOCode(code, clientID, verifier string) (*AuthFlow, *SiteSSOGr
 			replay = true
 			return tx.Model(&flow).Update("intent", "revoked").Error
 		}
+		if flow.Purpose != SiteSSOCodePurpose {
+			return ErrAuthFlowInvalid
+		}
 		if grant.CodeExpiresAt <= time.Now().Unix() || !flow.ExpiresAt.After(time.Now()) {
 			return ErrAuthFlowExpired
 		}
@@ -134,7 +157,12 @@ func ExchangeSiteSSOCode(code, clientID, verifier string) (*AuthFlow, *SiteSSOGr
 			return err
 		}
 		now := time.Now()
-		return tx.Model(&flow).Update("consumed_at", now).Error
+		updates := map[string]any{"consumed_at": now}
+		if flow.Intent == AuthFlowIntentLogin && !grant.Verified {
+			// 同一不可复用的 ID 原子转为长期授权。哈希只为识别重放而留存，验证操作不生成长期登录。
+			updates["purpose"] = siteSSOGrantPurpose
+		}
+		return tx.Model(&flow).Updates(updates).Error
 	})
 	if replay && err == nil {
 		err = ErrAuthFlowConsumed
@@ -150,7 +178,7 @@ func ValidateSiteSSOGrant(clientID string, grantID int64) (*SiteSSOGrant, error)
 	var grant SiteSSOGrant
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		var flow AuthFlow
-		if err := tx.Where("id = ? AND purpose = ? AND provider = ? AND intent = ? AND consumed_at IS NOT NULL AND expires_at > ?", grantID, SiteSSOCodePurpose, clientID, AuthFlowIntentLogin, time.Now()).First(&flow).Error; err != nil {
+		if err := tx.Where("id = ? AND purpose IN ? AND provider = ? AND intent = ? AND consumed_at IS NOT NULL AND expires_at > ?", grantID, []string{siteSSOGrantPurpose, SiteSSOCodePurpose}, clientID, AuthFlowIntentLogin, time.Now()).First(&flow).Error; err != nil {
 			return ErrAuthFlowInvalid
 		}
 		if common.UnmarshalJsonStr(flow.Payload, &grant) != nil {
@@ -159,4 +187,72 @@ func ValidateSiteSSOGrant(clientID string, grantID int64) (*SiteSSOGrant, error)
 		return ValidateAuthSessionWithTx(tx, grant.Identity)
 	})
 	return &grant, err
+}
+
+// GoneSiteSSOGrants checks issuer-owned records for one authenticated consumer and subject.
+// Any DB failure invalidates the entire report; inconsistent or foreign records are never reported gone.
+func GoneSiteSSOGrants(clientID string, subject int, ids []int64) ([]int64, error) {
+	if clientID == "" || subject <= 0 || len(ids) == 0 || len(ids) > SiteSSOGrantBatchLimit {
+		return nil, ErrAuthFlowInvalid
+	}
+	seen := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		if id <= 0 || seen[id] {
+			return nil, ErrAuthFlowInvalid
+		}
+		seen[id] = true
+	}
+	gone := make([]int64, 0, len(ids))
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var rows []AuthFlow
+		// Query by ID before checking ownership: a live record for a different client must not look like a deleted record.
+		if err := tx.Where("id IN ?", ids).Find(&rows).Error; err != nil {
+			return err
+		}
+		byID := make(map[int64]AuthFlow, len(rows))
+		for _, row := range rows {
+			byID[row.Id] = row
+		}
+		now := time.Now()
+		checked := make(map[AuthSessionIdentity]bool)
+		for _, id := range ids {
+			row, exists := byID[id]
+			if !exists {
+				gone = append(gone, id)
+				continue
+			}
+			if (row.Purpose != SiteSSOCodePurpose && row.Purpose != siteSSOGrantPurpose) || row.Provider != clientID || row.UserId != subject || row.ConsumedAt == nil {
+				continue
+			}
+			var grant SiteSSOGrant
+			if common.UnmarshalJsonStr(row.Payload, &grant) != nil || grant.Verified || grant.Identity.UserID != subject || grant.Identity.SessionID == "" || grant.Identity.SessionID != row.SessionId || grant.Identity.UserAuthVersion <= 0 || grant.Identity.SessionVersion <= 0 {
+				continue
+			}
+			if row.Intent == "revoked" || !row.ExpiresAt.After(now) {
+				gone = append(gone, id)
+				continue
+			}
+			if row.Intent != AuthFlowIntentLogin {
+				continue
+			}
+			// Several grants can point to the same source browser. A failed query is not a revoked browser.
+			inactive, known := checked[grant.Identity]
+			if !known {
+				err := ValidateAuthSessionWithTx(tx, grant.Identity)
+				inactive = errors.Is(err, ErrUserSessionInactive) || errors.Is(err, gorm.ErrRecordNotFound)
+				if err != nil && !inactive {
+					return err
+				}
+				checked[grant.Identity] = inactive
+			}
+			if inactive {
+				gone = append(gone, id)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return gone, nil
 }

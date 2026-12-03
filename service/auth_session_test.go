@@ -48,7 +48,7 @@ func TestFederatedLogoutAcknowledgement(t *testing.T) {
 	t.Setenv("SITE_SSO_ISSUER_ID", "test")
 	t.Setenv("SITE_SSO_CLIENT_ID", "retail")
 	t.Setenv("SITE_SSO_CLIENT_SECRET", "fixture")
-	b, err := CreateFederatedLoginSession(u.Id, &SiteSSOAssertion{Issuer: "test", Audience: "retail", Subject: 1, GrantID: 42, ExpiresAt: time.Now().Add(time.Hour).Unix()}, "127.0.0.1", "test")
+	b, err := CreateFederatedLoginSession(t.Context(), u.Id, &SiteSSOAssertion{Issuer: "test", Audience: "retail", Subject: 1, GrantID: 42, ExpiresAt: time.Now().Add(time.Hour).Unix()}, "127.0.0.1", "test")
 	require.NoError(t, err)
 	ctx := context.Background()
 	require.Error(t, LogoutOrigin(ctx, nil, b.Session.SID+".wrong"))
@@ -252,6 +252,85 @@ func TestCreateLoginSessionFailsClosedWhenLimitCountFails(t *testing.T) {
 	var count int64
 	require.NoError(t, model.DB.Model(&model.UserSession{}).Count(&count).Error)
 	assert.Zero(t, count)
+}
+
+// TestFederatedCapacityRecovery keeps real devices signed in and releases only issuer-confirmed stale slots.
+func TestFederatedCapacityRecovery(t *testing.T) {
+	useTestSessionSecret(t)
+	user := setupAuthSessionTestDB(t)
+	now := time.Now()
+	assertion := SiteSSOAssertion{Issuer: "source", Audience: "retail", Subject: 19, GrantID: 1000, ExpiresAt: now.Add(time.Hour).Unix()}
+	stale := make([]int64, 0, 30)
+	for index := range 50 {
+		row := model.UserSession{SID: fmt.Sprintf("browser-%02d", index), UserID: user.Id, LoginMethod: "password", RefreshHash: "fixture", ExpiresAt: assertion.ExpiresAt, UserAuthVersion: user.AuthVersion}
+		if index >= 19 {
+			old := assertion
+			old.GrantID = int64(index)
+			data, err := common.Marshal(old)
+			require.NoError(t, err)
+			row.LoginMethod, row.FederatedIdentity = model.SiteSSOProvider, string(data)
+			if index >= 20 {
+				stale = append(stale, old.GrantID)
+			}
+		}
+		require.NoError(t, model.CreateUserSession(&row))
+	}
+	var mode atomic.Int32
+	issuer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		client, secret, ok := request.BasicAuth()
+		if !ok || client != "retail" || secret != "fixture" || request.URL.Path != "/api/site-sso/grant-status" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var check model.SiteSSOGrantCheck
+		if err := common.DecodeJson(request.Body, &check); err != nil || len(check.GrantIDs) != 31 || check.Subject != assertion.Subject {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		report := model.SiteSSOGrantReport{Issuer: assertion.Issuer, Audience: client, Subject: check.Subject, Nonce: check.Nonce, Gone: stale}
+		switch mode.Load() {
+		case 0, 1:
+			writer.WriteHeader([]int{http.StatusUnauthorized, http.StatusServiceUnavailable}[mode.Load()])
+			return
+		case 2:
+			report.Nonce = "old-response"
+		case 3:
+			report.Gone = append(append([]int64{}, stale...), 99999)
+		case 4:
+			report.Subject++
+		case 5:
+			report.Gone = []int64{}
+		}
+		data, err := common.Marshal(report)
+		if err == nil {
+			_, _ = writer.Write(data)
+		}
+	}))
+	defer issuer.Close()
+	t.Setenv("SITE_MODE", "retail")
+	t.Setenv("SITE_SSO_ISSUER_URL", issuer.URL)
+	t.Setenv("SITE_SSO_ISSUER_ID", assertion.Issuer)
+	t.Setenv("SITE_SSO_CLIENT_ID", assertion.Audience)
+	t.Setenv("SITE_SSO_CLIENT_SECRET", "fixture")
+	// A legacy 401, a 503, or even a partly malformed success must not revoke one valid device.
+	for index := range 6 {
+		mode.Store(int32(index))
+		_, err := CreateFederatedLoginSession(t.Context(), user.Id, &assertion, "", "")
+		require.ErrorIs(t, err, model.ErrUserSessionLimit)
+		count, err := model.CountActiveUserSessions(user.Id, now.Unix())
+		require.NoError(t, err)
+		assert.Equal(t, int64(50), count)
+	}
+	mode.Store(6)
+	bundle, err := CreateFederatedLoginSession(t.Context(), user.Id, &assertion, "", "")
+	require.NoError(t, err)
+	require.NotEmpty(t, bundle.AccessToken)
+	count, err := model.CountActiveUserSessions(user.Id, now.Unix())
+	require.NoError(t, err)
+	assert.Equal(t, int64(21), count)
+	other, err := model.GetUserSessionCached("browser-19")
+	require.NoError(t, err)
+	assert.Equal(t, model.UserSessionStatusActive, other.Status)
 }
 
 func TestCleanupAuthArtifactsAlertsBeforeDeletingHourlyIssuance(t *testing.T) {
@@ -521,7 +600,7 @@ func TestFederatedSessionRevocation(t *testing.T) {
 	siteSSOHTTPClient = server.Client()
 	t.Cleanup(func() { siteSSOHTTPClient = oldClient })
 	assertion := &SiteSSOAssertion{Issuer: "urn:test:accounts", Audience: "retail", GrantID: 12, Subject: 42, ExpiresAt: time.Now().Add(time.Hour).Unix()}
-	bundle, err := CreateFederatedLoginSession(user.Id, assertion, "127.0.0.1", "test")
+	bundle, err := CreateFederatedLoginSession(t.Context(), user.Id, assertion, "127.0.0.1", "test")
 	require.NoError(t, err)
 	identity, err := ParseAccessToken(bundle.AccessToken)
 	require.NoError(t, err)

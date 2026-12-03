@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestSiteSSODatabases 验证真实三方言的升级幂等、零余额建号、身份隔离、授权重放及源会话撤销。
+// TestSiteSSODatabases 验证真实三方言上的换码、旧授权保留、会话上限和单设备撤销。
 func TestSiteSSODatabases(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
@@ -126,6 +126,31 @@ func TestSiteSSODatabases(t *testing.T) {
 			valid, validID := makeCode(time.Now().Add(time.Minute).Unix())
 			_, _, err = ExchangeSiteSSOCode(valid, "retail", verifier)
 			require.NoError(t, err)
+			oldCode, oldID := makeCode(time.Now().Add(time.Minute).Unix())
+			_, _, err = ExchangeSiteSSOCode(oldCode, "retail", verifier)
+			require.NoError(t, err)
+			// 混合版本：有效旧授权还挂在码行上；已用普通流程仍按原来的 24 小时清理。
+			aged := time.Now().Add(-25 * time.Hour)
+			require.NoError(t, db.Model(&AuthFlow{}).Where("id = ?", oldID).Updates(map[string]any{"purpose": SiteSSOCodePurpose, "consumed_at": aged}).Error)
+			require.NoError(t, db.Model(&AuthFlow{}).Where("id = ?", validID).Update("consumed_at", aged).Error)
+			_, ordinary, err := CreateAuthFlow(AuthFlowCreate{Purpose: AuthFlowPurposeOAuth, ExpiresAt: time.Now().Add(time.Hour)})
+			require.NoError(t, err)
+			require.NoError(t, db.Model(ordinary).Update("consumed_at", aged).Error)
+			require.NoError(t, DeleteExpiredAuthFlows(time.Now()))
+			_, err = ValidateSiteSSOGrant("retail", oldID)
+			require.NoError(t, err)
+			_, err = ValidateSiteSSOGrant("retail", validID)
+			require.NoError(t, err)
+			checkedIDs := []int64{oldID, validID, ordinary.Id, concurrentID}
+			gone, err := GoneSiteSSOGrants("retail", user.Id, checkedIDs)
+			require.NoError(t, err)
+			require.ElementsMatch(t, []int64{ordinary.Id, concurrentID}, gone)
+			gone, err = GoneSiteSSOGrants("wrong-client", user.Id, []int64{validID})
+			require.NoError(t, err)
+			require.Empty(t, gone)
+			gone, err = GoneSiteSSOGrants("retail", user.Id+1, []int64{validID})
+			require.NoError(t, err)
+			require.Empty(t, gone)
 			require.NoError(t, db.Model(&User{}).Where("id = ?", user.Id).Update("auth_version", 2).Error)
 			_, err = ValidateSiteSSOGrant("retail", validID)
 			require.Error(t, err, "密码变化应使消费站会话失效")
@@ -133,6 +158,36 @@ func TestSiteSSODatabases(t *testing.T) {
 			require.NoError(t, db.Model(&User{}).Where("id = ?", user.Id).Update("status", common.UserStatusDisabled).Error)
 			_, err = ValidateSiteSSOGrant("retail", validID)
 			require.Error(t, err)
+			gone, err = GoneSiteSSOGrants("retail", user.Id, []int64{validID, oldID})
+			require.NoError(t, err)
+			require.ElementsMatch(t, []int64{validID, oldID}, gone)
+			require.NoError(t, db.Model(&User{}).Where("id = ?", user.Id).Update("status", common.UserStatusEnabled).Error)
+
+			// 同一个剩余空位并发登录只能有一次成功；另一个请求仍然受原有上限约束。
+			oldLimit := common.UserSessionActiveLimit
+			active, err := CountActiveUserSessions(user.Id, time.Now().Unix())
+			require.NoError(t, err)
+			common.UserSessionActiveLimit = int(active) + 1
+			t.Cleanup(func() { common.UserSessionActiveLimit = oldLimit })
+			results := make(chan error, 2)
+			for _, sid := range []string{"capacity-one", "capacity-two"} {
+				wg.Go(func() {
+					row := session
+					row.SID = sid
+					results <- IssueLoginSession(&row)
+				})
+			}
+			wg.Wait()
+			close(results)
+			issued := 0
+			for result := range results {
+				if result == nil {
+					issued++
+				} else {
+					require.ErrorIs(t, result, ErrUserSessionLimit)
+				}
+			}
+			require.Equal(t, 1, issued)
 			require.NoError(t, db.Model(&User{}).Where("id = ?", user.Id).Update("status", common.UserStatusEnabled).Error)
 			// Only an exchanged grant from this client can end the issuer session.
 			_, pending := makeCode(time.Now().Add(time.Minute).Unix())

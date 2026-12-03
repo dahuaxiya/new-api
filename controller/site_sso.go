@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -151,6 +152,26 @@ func SiteSSOBackchannel(c *gin.Context) {
 		c.AbortWithStatus(http.StatusUnauthorized)
 		return
 	}
+	if c.Param("action") == "grant-status" {
+		var check model.SiteSSOGrantCheck
+		if common.DecodeJson(c.Request.Body, &check) != nil || !siteSSORandomPattern.MatchString(check.Nonce) {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+		gone, err := model.GoneSiteSSOGrants(cfg.ClientID, check.Subject, check.GrantIDs)
+		if err != nil {
+			if errors.Is(err, model.ErrAuthFlowInvalid) {
+				c.AbortWithStatus(http.StatusBadRequest)
+			} else {
+				// A storage failure must not be interpreted as a negative status on the consumer.
+				c.AbortWithStatus(http.StatusServiceUnavailable)
+			}
+			return
+		}
+		setAuthNoStore(c)
+		c.JSON(http.StatusOK, model.SiteSSOGrantReport{Issuer: cfg.IssuerID, Audience: cfg.ClientID, Subject: check.Subject, Nonce: check.Nonce, Gone: gone})
+		return
+	}
 	var request struct {
 		Code     string `json:"code"`
 		Verifier string `json:"verifier"`
@@ -277,7 +298,7 @@ func completeSiteSSO(c *gin.Context) {
 		writeAuthSessionError(c, err)
 		return
 	}
-	bundle, err := service.CreateFederatedLoginSession(user.Id, assertion, c.ClientIP(), c.Request.UserAgent())
+	bundle, err := service.CreateFederatedLoginSession(c.Request.Context(), user.Id, assertion, c.ClientIP(), c.Request.UserAgent())
 	if err != nil {
 		writeAuthSessionError(c, err)
 		return

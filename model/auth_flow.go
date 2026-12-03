@@ -285,8 +285,11 @@ func ConsumeAuthFlowWithAction(token string, match AuthFlowMatch, action func(tx
 	return &consumed, nil
 }
 
+// DeleteExpiredAuthFlows 清理短期交互记录；已换取的本站 SSO 登录授权按源会话有效期保留。
 func DeleteExpiredAuthFlows(now time.Time) error {
 	cutoff := now.Add(-AuthFlowDefaultCleanupRetention)
-	return DB.Where("expires_at < ? OR (consumed_at IS NOT NULL AND consumed_at < ?)", cutoff, cutoff).
+	// 旧版本把登录授权也存在一次性码行中。不能在升级时先删掉它，也不能因此保留普通 OAuth、验证或撤销记录。
+	return DB.Where("expires_at < ? OR (consumed_at < ? AND NOT (purpose IN ? AND COALESCE(intent, '') = ?))",
+		cutoff, cutoff, []string{SiteSSOCodePurpose, siteSSOGrantPurpose}, AuthFlowIntentLogin).
 		Delete(&AuthFlow{}).Error
 }

@@ -120,14 +120,79 @@ func ValidateFederatedSession(session *model.UserSession) error {
 }
 
 // CreateFederatedLoginSession 建立本站独立会话，并记录不可省略的源授权引用。
+// @param ctx 当前回调生命周期，核对旧授权不应比浏览器请求活得更久。
 // @param userID 本站用户 ID，已通过唯一声明表解析。
 // @param assertion 已校验的源站声明。
 // @param ip 当前请求来源。
 // @param userAgent 浏览器标识，仅用于审计。
 // @return 本站签名的会话；最长不超过源授权有效期。
-func CreateFederatedLoginSession(userID int, assertion *SiteSSOAssertion, ip, userAgent string) (*AuthBundle, error) {
+func CreateFederatedLoginSession(ctx context.Context, userID int, assertion *SiteSSOAssertion, ip, userAgent string) (*AuthBundle, error) {
 	if assertion == nil {
 		return nil, ErrAuthTokenInvalid
+	}
+	bundle, err := createLoginSession(userID, 0, model.SiteSSOProvider, ip, userAgent, assertion)
+	if !errors.Is(err, model.ErrUserSessionLimit) {
+		return bundle, err
+	}
+	// A full account is not grounds to evict its oldest device. Probe only sessions belonging
+	// to this account and to the same fresh, successfully exchanged issuer identity.
+	cfg := common.SiteSSO()
+	if cfg == nil || !cfg.Consumer || assertion.Verified || assertion.Issuer != cfg.IssuerID || assertion.Audience != cfg.ClientID || assertion.Subject <= 0 || assertion.GrantID <= 0 {
+		return nil, err
+	}
+	candidates, queryErr := model.ListFederatedCapacityCandidates(userID)
+	if queryErr != nil {
+		return nil, queryErr
+	}
+	byGrant := make(map[int64][]string, len(candidates))
+	var ids []int64
+	for _, candidate := range candidates {
+		var old SiteSSOAssertion
+		if common.UnmarshalJsonStr(candidate.FederatedIdentity, &old) != nil || old.Verified || old.Issuer != assertion.Issuer || old.Audience != assertion.Audience || old.Subject != assertion.Subject || old.GrantID <= 0 || old.GrantID == assertion.GrantID {
+			continue
+		}
+		if _, found := byGrant[old.GrantID]; !found {
+			ids = append(ids, old.GrantID)
+		}
+		byGrant[old.GrantID] = append(byGrant[old.GrantID], candidate.SID)
+	}
+	if len(ids) == 0 {
+		return nil, err
+	}
+	nonce, nonceErr := common.GenerateRandomCharsKey(43)
+	if nonceErr != nil {
+		return nil, nonceErr
+	}
+	response, probeErr := postSiteSSO(ctx, cfg, "grant-status", model.SiteSSOGrantCheck{Subject: assertion.Subject, GrantIDs: ids, Nonce: nonce})
+	if probeErr != nil {
+		return nil, probeErr
+	}
+	defer response.Body.Close()
+	var report model.SiteSSOGrantReport
+	// Older issuers, bad client credentials, database failures, and proxy error bodies are not
+	// proof of revocation. Verify the whole authenticated reply before touching the first SID.
+	if response.StatusCode != http.StatusOK {
+		return nil, err
+	}
+	const maxReportBytes = 8192
+	body, readErr := io.ReadAll(io.LimitReader(response.Body, maxReportBytes+1))
+	if readErr != nil || len(body) > maxReportBytes || common.Unmarshal(body, &report) != nil || report.Nonce != nonce || report.Subject != assertion.Subject || report.Issuer != cfg.IssuerID || report.Audience != cfg.ClientID || len(report.Gone) == 0 {
+		return nil, err
+	}
+	seen := make(map[int64]bool, len(report.Gone))
+	for _, id := range report.Gone {
+		if len(byGrant[id]) == 0 || seen[id] {
+			return nil, err
+		}
+		seen[id] = true
+	}
+	for _, id := range report.Gone {
+		for _, sid := range byGrant[id] {
+			// Revoke locally only. Federated logout would also terminate the source device.
+			if _, revokeErr := model.RevokeUserSession(userID, sid, "sso_grant_gone"); revokeErr != nil {
+				return nil, revokeErr
+			}
+		}
 	}
 	return createLoginSession(userID, 0, model.SiteSSOProvider, ip, userAgent, assertion)
 }
