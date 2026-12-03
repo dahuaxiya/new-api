@@ -97,6 +97,11 @@ func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, 
 		// Every delta kind here is generated output that upstream bills as
 		// output tokens, so all of them feed the missing-usage estimate.
 		a.outputText.WriteString(event.Delta)
+	case "response.web_search_call.completed":
+		// 有的原生搜索流只用 completed 确认工具执行；与 output_item.done、终帧用同一 ID 去重。
+		if event.ItemID != "" {
+			a.observeRetailSearch(&dto.ResponsesOutput{Type: dto.BuildInCallWebSearchCall, ID: event.ItemID})
+		}
 	case dto.ResponsesOutputTypeItemDone:
 		if event.Item == nil {
 			return

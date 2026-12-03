@@ -725,6 +725,7 @@
   "skipped %d options rows with empty keys while rebuilding the primary key": "重建主键时跳过了 %d 行键为空的 options 记录",
   "stacktrace from panic: %s": "panic 堆栈: %s",
   "start pyroscope error : %v": "启动 pyroscope 出错: %v",
+  "retail search stopped: reason=%s event=%s has_call_id=%t accepted_calls=%d limit=%d": "零售搜索已中止：原因=%s 事件=%s 有调用ID=%t 已确认调用标识数=%d 上限=%d",
   "stream ended: %s": "流式响应结束: %s",
   "stream ended: %s, received=%d": "流式响应结束: %s, received=%d",
   "stream event error: %v %v": "流事件报错: %v %v",

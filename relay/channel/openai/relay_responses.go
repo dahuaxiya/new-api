@@ -3,6 +3,7 @@ package openai
 import (
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 
@@ -63,17 +64,16 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		}
 	}
 	if limit := c.GetInt("retail_search_stream_limit"); limit > 0 {
-		// A buffered result must pass the same identity/count check before exposing output or storing its ID.
+		// 完整响应每个输出只有一个槽位；没有增量绑定可以补 ID。同一 ID 占用两个槽位也不能按一次结算。
 		seen := make(map[string]struct{})
-		event := dto.ResponsesStreamResponse{Response: &responsesResponse}
-		searchItems := 0
 		for _, item := range responsesResponse.Output {
-			if item.Type == dto.BuildInCallWebSearchCall {
-				searchItems++
+			if item.Type != dto.BuildInCallWebSearchCall {
+				continue
 			}
-		}
-		if !retailSearchEventWithinLimit(&event, seen, limit) || searchItems != len(seen) {
-			return nil, types.NewOpenAIError(fmt.Errorf("search usage exceeded the quoted limit or lacks a call ID"), "retail_search_usage_unverified", http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+			if _, duplicate := seen[item.ID]; duplicate || strings.TrimSpace(item.ID) == "" || len(seen) >= limit {
+				return nil, types.NewOpenAIError(fmt.Errorf("search usage exceeded the quoted limit or lacks a call ID"), "retail_search_usage_unverified", http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+			}
+			seen[item.ID] = struct{}{}
 		}
 	}
 	info.ObserveResponseModel(responsesResponse.Model)
@@ -194,7 +194,7 @@ func (p *retailProgressUsage) observe(event *dto.ResponsesStreamResponse, raw st
 	}
 }
 
-// OaiResponsesStreamHandler 透传 SSE，以终帧用量优先；纯文本断流最多收取本站已经收到的上游实报用量。
+// OaiResponsesStreamHandler 转发已核实的 SSE。原生搜索按冻结上限逐帧检查，纯文本断流沿用上游实报用量。
 func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	if resp == nil || resp.Body == nil {
 		logger.LogError(c, common.LogText("invalid response or response body"))
@@ -205,12 +205,20 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	accumulator := service.NewResponsesUsageAccumulator(info)
 	limit := c.GetInt("retail_search_stream_limit")
-	seenSearch := make(map[string]struct{})
+	q := info.RetailQuote
+	if q != nil && q.SearchLimit > 0 {
+		// 显式上限仍发给上游；即使供货方未执行该上限，也不能把超出本次预留的调用交给客户。
+		limit = q.SearchLimit
+	}
+	var search *retailSearchStream
+	if limit > 0 {
+		search = &retailSearchStream{limit: limit, calls: make(map[string]retailSearchCall), slots: make(map[int]string)}
+	}
+	nextSequence := 0
 	var rejected bool
 	serial := c.GetBool("retail_serial_client_tools")
 	var serialTurn retailSerialToolTurn
 	// 旧版文本报价的 Kind 为空；图片和工具另有交付、计数要求，不能用文本进度结算。
-	q := info.RetailQuote
 	trackProgress := c.GetBool("retail_request") && q != nil && (q.Model.Kind == "text" || q.Model.Kind == "") && q.SearchLimit == 0 && q.ImageToolLimit == 0 && !service.HasStudioVision(c.Request)
 	var progress retailProgressUsage
 
@@ -218,32 +226,40 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 		// 检查当前数据是否包含 completed 状态和 usage 信息
 		var streamResponse dto.ResponsesStreamResponse
+		var issue *retailSearchIssue
 		if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
 			progress.unusable = true
-			logger.LogError(c, common.LogText("failed to unmarshal stream response: %s", err.Error()))
-			if serial {
-				rejected = true
-				sendResponsesStreamData(c, dto.ResponsesStreamResponse{Type: "error"}, retailSerialToolErrorFrame)
-				sr.Stop(errRetailSerialTools)
+			if search == nil {
+				logger.LogError(c, common.LogText("failed to unmarshal stream response: %s", err.Error()))
+				if serial {
+					// 无法检查串行约束，不能释放已缓存的客户端工具；保持原线路的错误语义。
+					rejected = true
+					sendResponsesStreamData(c, dto.ResponsesStreamResponse{Type: "error"}, retailSerialToolErrorFrame)
+					sr.Stop(errRetailSerialTools)
+					return
+				}
+				sr.Error(err)
 				return
 			}
-			if limit > 0 {
-				// 本地计量依赖逐帧识别；无法解析时不能跳过本帧后继续按较低次数收费。
-				rejected = true
-				_ = resp.Body.Close()
-				sr.Stop(err)
-				return
+			issue = &retailSearchIssue{reason: "malformed_event"}
+		} else if search != nil {
+			issue = search.inspect(&streamResponse, &data)
+			if streamResponse.SequenceNumber != nil {
+				nextSequence = max(nextSequence, *streamResponse.SequenceNumber)
 			}
-			sr.Error(err)
-			return
 		}
-		if limit > 0 && !retailSearchEventWithinLimit(&streamResponse, seenSearch, limit) {
-			// 不把超限事件或成功终帧交给客户端。中止上游读取；已执行的超额采购不能按一次自动结算。
+		if issue != nil {
+			// Codex 会重试顶层 error。发送一个明确的未完成终帧，只给客户端，不作为上游用量或可续接回复。
 			rejected = true
 			_ = resp.Body.Close()
-			sendResponsesStreamData(c, dto.ResponsesStreamResponse{Type: "error"}, `{"type":"error","code":"retail_search_usage_unverified","message":"Search call limit exceeded or usage could not be verified."}`)
-			sr.Stop(fmt.Errorf("retail search usage exceeds reservation or lacks call identity"))
+			sr.Error(search.sendIncomplete(c, info, issue, nextSequence))
+			reason := issue.diagnostic(streamResponse.Type, len(search.calls), limit)
+			logger.LogWarn(c, reason.Error())
+			sr.Stop(reason)
 			return
+		}
+		if search != nil && nextSequence < math.MaxInt {
+			nextSequence++
 		}
 		deliver := true
 		if serial {
@@ -280,6 +296,10 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			sendResponsesStreamData(c, streamResponse, data)
 		}
 		accumulator.Observe(&streamResponse, common.StringToByteSlice(data))
+		if search != nil && isRetailSearchTerminal(streamResponse.Type) {
+			// 已发送唯一的协议终帧，后续供应商数据不能再触发第二个终帧或更改本次搜索数。
+			sr.Done()
+		}
 	})
 
 	if serial && !rejected && len(serialTurn.pending) > 0 {
@@ -298,9 +318,27 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		c.Set("retail_progress_usage", true)
 	}
 	// 若上游只报告开始、未报告搜索结果，无法区分已计费和取消；保留预授权等待核对。
-	if limit > 0 && info.ResponsesUsageInfo != nil {
-		tool := info.BuiltInTools[dto.BuildInToolWebSearch]
-		rejected = rejected || tool == nil || tool.CallCount != len(seenSearch)
+	if search != nil && !rejected {
+		pending := search.hasPendingCalls()
+		rejected = pending || info.ResponsesUsageInfo == nil
+		if !rejected {
+			tool := info.BuiltInTools[dto.BuildInToolWebSearch]
+			rejected = tool == nil || tool.CallCount != len(search.calls)
+		}
+		if rejected {
+			issue := retailSearchIssue{reason: "meter_count_mismatch", hasID: len(search.calls) > 0}
+			if pending {
+				issue.reason = "search_completion_missing"
+				// EOF 或 [DONE] 也可能只留下搜索开始帧。只在客户端仍连接且没有协议终帧时告知它用量待核。
+				outcome := info.StreamStatus.OutcomeSnapshot()
+				if outcome.Response == relaycommon.ResponseOutcomeUnknown && (outcome.EndReason == relaycommon.StreamEndReasonEOF || outcome.EndReason == relaycommon.StreamEndReasonDone) && c.Request.Context().Err() == nil {
+					if err := search.sendIncomplete(c, info, &issue, nextSequence); err != nil {
+						info.StreamStatus.RecordError(err.Error())
+					}
+				}
+			}
+			logger.LogWarn(c, issue.diagnostic("stream_end", len(search.calls), limit).Error())
+		}
 	}
 	// An unparseable meter or ambiguous tool count is not evidence of zero usage.
 	if rejected || progress.unusable && (usage.BillingUsage == nil || usage.BillingUsage.Estimated) {
@@ -325,37 +363,4 @@ func rewriteSGLangResponsesCreatedAt(info *relaycommon.RelayInfo, payload []byte
 		return payload
 	}
 	return patched
-}
-
-// retailSearchEventWithinLimit counts distinct native search executions from their earliest observable event.
-// The caller closes the upstream stream and keeps the reservation for reconciliation on an unverifiable ID or excess call.
-func retailSearchEventWithinLimit(event *dto.ResponsesStreamResponse, seen map[string]struct{}, limit int) bool {
-	accept := func(id string) bool {
-		if id == "" {
-			return false
-		}
-		if _, ok := seen[id]; ok {
-			return true
-		}
-		if len(seen) >= limit {
-			return false
-		}
-		seen[id] = struct{}{}
-		return true
-	}
-	if event.Item != nil && event.Item.Type == dto.BuildInCallWebSearchCall && !accept(event.Item.ID) {
-		return false
-	}
-	if strings.HasPrefix(event.Type, "response.web_search_call.") && !accept(event.ItemID) {
-		return false
-	}
-	// 部分渠道不发送增量工具事件，终帧的所有工具也须在转发和登记回复 ID 之前核对。
-	if event.Response != nil {
-		for _, item := range event.Response.Output {
-			if item.Type == dto.BuildInCallWebSearchCall && !accept(item.ID) {
-				return false
-			}
-		}
-	}
-	return true
 }

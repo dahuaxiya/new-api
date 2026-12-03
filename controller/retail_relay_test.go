@@ -128,7 +128,13 @@ func TestRetailHTTPRelay(t *testing.T) {
 	}, "\n\ndata: ") + "\n\n"
 	const progressRequest = `{"model":"gpt-4o","input":"hello","stream":true,"prompt_cache_key":"retail-thread"}`
 	const meteredProgress = "data: " + `{"type":"response.in_progress","response":{"id":"resp-metered","status":"in_progress","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12,"input_tokens_details":{"cached_tokens":0}}}}` + "\n\n"
-	const startedSearch = "data: " + `{"type":"response.output_item.added","item":{"type":"web_search_call","id":"ws_1"}}` + "\n\n"
+	const startedSearch = "data: " + `{"type":"response.output_item.added","output_index":0,"item":{"type":"web_search_call","id":"ws_1"}}` + "\n\n"
+	const searching = "data: " + `{"type":"response.web_search_call.searching","output_index":0,"extension":"keep"}` + "\n\n"
+	const searchCompleted = "data: " + `{"type":"response.web_search_call.completed","output_index":0}` + "\n\n"
+	const finishedSearch = "data: " + `{"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","status":"completed"}}` + "\n\n"
+	const secondSearch = "data: " + `{"type":"response.output_item.added","output_index":1,"item":{"type":"web_search_call","id":"ws_2"}}` + "\n\n"
+	const searchCreated = "data: " + `{"type":"response.created","sequence_number":4,"response":{"id":"resp-search","status":"in_progress"}}` + "\n\n"
+	const twoResults = `"output":[{"type":"web_search_call","id":"ws_1","status":"completed"},{"type":"web_search_call","id":"ws_2","status":"completed"}]`
 	compatDone := "data: " + `{"type":"response.completed","response":` + strings.Replace(imageResponse, item, "", 1) + "}\n\n"
 	for _, priced := range []bool{false, true} {
 		for _, scenario := range []struct {
@@ -151,9 +157,18 @@ func TestRetailHTTPRelay(t *testing.T) {
 			{"tool_search_claude_over_limit", "/v1/responses", claudeSearch, strings.Replace(claudeResult, `"web_search_requests":1`, `"web_search_requests":2`, 1), types.RelayFormatOpenAIResponses, 14, false},
 			{"magpie_claude_history", "/v1/responses", `{"model":"gpt-4o","input":` + magpieHistory + `,"max_output_tokens":20}`, strings.Replace(claudeResult, `"web_search_requests":1`, `"web_search_requests":0`, 1), types.RelayFormatOpenAIResponses, 14, true},
 			{"tool_search_claude_idle", "/v1/responses", strings.Replace(claudeSearch, `"max_output_tokens"`, `"max_tool_calls":2,"max_output_tokens"`, 1), strings.Replace(claudeResult, `"web_search_requests":1`, `"web_search_requests":0`, 1), types.RelayFormatOpenAIResponses, 14, true},
-			{"tool_search_compat_used", "/v1/responses", compatBody, startedSearch + strings.Replace(compatDone, `"output":[]`, `"output":[{"type":"web_search_call","id":"ws_1","status":"completed"}]`, 1), types.RelayFormatOpenAIResponses, 1, true},
+			{"tool_search_compat_used", "/v1/responses", compatBody, startedSearch + searching + searchCompleted + finishedSearch + strings.Replace(compatDone, `"output":[]`, `"output":[{"type":"web_search_call","status":"completed"}]`, 1), types.RelayFormatOpenAIResponses, 1, true},
+			{"tool_search_compat_status_only", "/v1/responses", compatBody, startedSearch + searchCompleted + compatDone, types.RelayFormatOpenAIResponses, 1, true},
 			{"tool_search_compat_explicit", "/v1/responses", strings.Replace(compatBody, `"stream":true`, `"stream":true,"max_tool_calls":1`, 1), compatDone, types.RelayFormatOpenAIResponses, 1, true},
-			{"tool_search_compat_interrupted", "/v1/responses", compatBody, startedSearch + strings.Replace(startedSearch, "ws_1", "ws_2", 1) + compatDone, types.RelayFormatOpenAIResponses, 1, false},
+			{"tool_search_compat_multi", "/v1/responses", strings.Replace(compatBody, `"stream":true`, `"stream":true,"max_tool_calls":2`, 1), startedSearch + secondSearch + strings.Replace(compatDone, `"output":[]`, twoResults, 1), types.RelayFormatOpenAIResponses, 1, true},
+			{"tool_search_compat_interrupted", "/v1/responses", compatBody, startedSearch + secondSearch + compatDone, types.RelayFormatOpenAIResponses, 1, false},
+			{"tool_search_compat_explicit_interrupted", "/v1/responses", strings.Replace(compatBody, `"stream":true`, `"stream":true,"max_tool_calls":1`, 1), startedSearch + secondSearch + compatDone, types.RelayFormatOpenAIResponses, 1, false},
+			{"tool_search_compat_unknown_interrupted", "/v1/responses", compatBody, searching + compatDone, types.RelayFormatOpenAIResponses, 1, false},
+			{"tool_search_compat_unfinished_interrupted", "/v1/responses", compatBody, startedSearch + compatDone, types.RelayFormatOpenAIResponses, 1, false},
+			{"tool_search_compat_eof_interrupted", "/v1/responses", compatBody, searchCreated + startedSearch, types.RelayFormatOpenAIResponses, 1, false},
+			{"tool_search_compat_scope_interrupted", "/v1/responses", compatBody, searchCreated + startedSearch + strings.Replace(searching, `"extension"`, `"response_id":"resp-other","extension"`, 1) + compatDone, types.RelayFormatOpenAIResponses, 1, false},
+			{"tool_search_compat_collision_interrupted", "/v1/responses", compatBody, startedSearch + strings.Replace(secondSearch, `"output_index":1`, `"output_index":0`, 1) + compatDone, types.RelayFormatOpenAIResponses, 1, false},
+			{"tool_search_compat_invalid_interrupted", "/v1/responses", compatBody, searchCreated + "data: {invalid\n\n" + compatDone, types.RelayFormatOpenAIResponses, 1, false},
 			{"tool_search_idle", "/v1/responses", `{"model":"gpt-4o","input":"hello","tools":[{"type":"web_search","external_web_access":false}],"max_output_tokens":20}`, strings.Replace(imageResponse, item, "", 1), types.RelayFormatOpenAIResponses, 1, true},
 			{"tool_search_stream", "/v1/responses", `{"model":"gpt-4o","input":"hello","stream":true,"tools":[{"type":"web_search"}],"max_output_tokens":20}`, "data: " + `{"type":"response.output_item.done","item":{"type":"web_search_call","id":"ws_1","status":"completed"}}` + "\n\ndata: " + `{"type":"response.completed","response":` + strings.Replace(imageResponse, item, `{"type":"web_search_call","id":"ws_1","status":"completed"}`, 1) + "}\n\n", types.RelayFormatOpenAIResponses, 1, true},
 			{"tool_search_used", "/v1/responses", `{"model":"gpt-4o","input":"hello","tools":[{"type":"web_search"}],"max_output_tokens":20}`, strings.Replace(imageResponse, item, `{"type":"web_search_call","id":"ws_1","status":"completed"}`, 1), types.RelayFormatOpenAIResponses, 1, true},
@@ -286,7 +301,8 @@ func TestRetailHTTPRelay(t *testing.T) {
 					if strings.HasPrefix(scenario.name, "tool_search_compat_") {
 						raw, err := io.ReadAll(r.Body)
 						cap := gjson.GetBytes(raw, "max_tool_calls")
-						if err != nil || gjson.GetBytes(raw, "tools.0.type").Str != "web_search" || cap.Exists() != (scenario.name == "tool_search_compat_explicit") || cap.Exists() && cap.Int() != 1 {
+						requestedCap := gjson.Get(scenario.body, "max_tool_calls")
+						if err != nil || gjson.GetBytes(raw, "tools.0.type").Str != "web_search" || cap.Raw != requestedCap.Raw {
 							http.Error(w, "unexpected tool contract", 400)
 							return
 						}
@@ -461,9 +477,41 @@ func TestRetailHTTPRelay(t *testing.T) {
 					require.Contains(t, recorder.Body.String(), `"type":"web_search_call"`)
 					require.Contains(t, recorder.Body.String(), `response.completed`)
 				}
-				if scenario.name == "tool_search_compat_interrupted" {
-					require.Contains(t, recorder.Body.String(), "retail_search_usage_unverified")
-					require.NotContains(t, recorder.Body.String(), "response.completed")
+				if strings.HasPrefix(scenario.name, "tool_search_compat_") {
+					var frames []gjson.Result
+					for line := range strings.SplitSeq(recorder.Body.String(), "\n") {
+						if data, ok := strings.CutPrefix(line, "data: "); ok && data != "[DONE]" {
+							frames = append(frames, gjson.Parse(data))
+						}
+					}
+					require.NotEmpty(t, frames)
+					last := frames[len(frames)-1]
+					if !scenario.charged {
+						reason := "retail_search_usage_unverified"
+						if scenario.name == "tool_search_compat_interrupted" || scenario.name == "tool_search_compat_explicit_interrupted" {
+							reason = "max_tool_calls"
+						}
+						require.Equal(t, "response.incomplete", last.Get("type").Str)
+						require.Equal(t, "incomplete", last.Get("response.status").Str)
+						require.Equal(t, reason, last.Get("response.incomplete_details.reason").Str)
+						require.Equal(t, 1, strings.Count(recorder.Body.String(), "event: response.incomplete\n"))
+						require.NotContains(t, recorder.Body.String(), "response.completed")
+						require.NotContains(t, recorder.Body.String(), "ws_2")
+						if strings.HasPrefix(scenario.response, searchCreated) {
+							require.Equal(t, "resp-search", last.Get("response.id").Str)
+							require.Greater(t, last.Get("sequence_number").Int(), int64(4))
+						}
+					} else {
+						require.Equal(t, "response.completed", last.Get("type").Str)
+					}
+					if scenario.name == "tool_search_compat_used" {
+						require.Len(t, frames, 5)
+						require.Equal(t, "ws_1", frames[1].Get("item_id").Str)
+						require.Equal(t, "keep", frames[1].Get("extension").Str)
+						require.Equal(t, "ws_1", frames[2].Get("item_id").Str)
+						require.Equal(t, "ws_1", frames[3].Get("item.id").Str)
+						require.Equal(t, "ws_1", last.Get("response.output.0.id").Str)
+					}
 				}
 				var charge model.RetailCharge
 				require.NoError(t, model.DB.First(&charge, "id = ?", "retail-http-"+scenario.name).Error)
@@ -473,8 +521,11 @@ func TestRetailHTTPRelay(t *testing.T) {
 					if priced {
 						expected = 21
 					}
-					if scenario.name == "tool_search_compat_used" || scenario.name == "tool_search_used" || scenario.name == "tool_search_stream" || scenario.name == "tool_search_claude_used" || scenario.name == "tool_search_claude_stream" {
+					switch scenario.name {
+					case "tool_search_compat_used", "tool_search_compat_status_only", "tool_search_used", "tool_search_stream", "tool_search_claude_used", "tool_search_claude_stream":
 						expected += 1500 // 每次 0.01 乘下单时本站销售倍率 0.30。
+					case "tool_search_compat_multi":
+						expected += 2 * 1500
 					}
 					if scenario.name == "budget_output_default" {
 						// 旧预算 Key 的长回复应按 2248 个实际输出结算，不能按 4096 预留全扣。
