@@ -1,11 +1,14 @@
 package controller
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 )
@@ -14,12 +17,66 @@ import (
 // select a time window but cannot nominate the owner or request raw charge snapshots.
 func GetRetailWalletHistory(c *gin.Context) {
 	if !common.IsRetailSite() {
-		c.Status(http.StatusNotFound)
+		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
+	readRetailWalletHistory(c, c.GetInt("id"))
+}
+
+// GetAdminRetailWalletDetails serves one account's ledger or top-up orders, never a global list.
+// The self-service endpoint deliberately does not accept this target parameter.
+func GetAdminRetailWalletDetails(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	if !common.IsRetailSite() {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	identity, ok := middleware.GetSessionAuthIdentity(c)
+	if !ok || c.GetBool("use_access_token") || strings.HasPrefix(identity.SessionID, "pat:") || c.GetInt("role") < common.RoleAdminUser {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	target, err := strconv.Atoi(c.Param("id"))
+	if err != nil || target < 1 {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	// Re-read the operator and the target: a stale browser role must not grant financial access.
+	if err := model.AuthorizeAdminWalletRead(identity.UserID, target); err != nil {
+		if errors.Is(err, model.ErrAdminTokenForbidden) {
+			c.AbortWithStatus(http.StatusForbidden)
+		} else {
+			c.AbortWithStatus(http.StatusInternalServerError)
+		}
+		return
+	}
+	if c.Query("view") != "orders" {
+		readRetailWalletHistory(c, target)
+		return
+	}
+	page, e1 := strconv.Atoi(c.DefaultQuery("p", "1"))
+	size, e2 := strconv.Atoi(c.DefaultQuery("page_size", "10"))
+	kw := strings.TrimSpace(c.Query("keyword"))
+	if e1 != nil || e2 != nil || page < 1 || page > 100000 || size < 1 || size > 100 || len(kw) > 100 {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	info := &common.PageInfo{Page: page, PageSize: size}
+	items, total, err := model.SearchAccountTopUps(target, kw, info)
+	if err != nil {
+		c.AbortWithStatus(http.StatusInternalServerError)
+		return
+	}
+	info.SetItems(items)
+	info.SetTotal(int(total))
+	common.ApiSuccess(c, info)
+}
+
+// readRetailWalletHistory shares cursor validation and ledger arithmetic. The caller supplies an authorized owner.
+func readRetailWalletHistory(c *gin.Context, owner int) {
 	days, err := strconv.Atoi(c.DefaultQuery("days", "1"))
 	if err != nil || (days != 1 && days != 7 && days != 30) {
-		c.Status(http.StatusBadRequest)
+		c.AbortWithStatus(http.StatusBadRequest)
 		return
 	}
 	c.Header("Cache-Control", "private, no-store")
@@ -27,18 +84,18 @@ func GetRetailWalletHistory(c *gin.Context) {
 	source, e2 := strconv.Atoi(c.DefaultQuery("source", "0"))
 	key := c.Query("key")
 	if e1 != nil || e2 != nil || before < 0 || len(key) > 255 || (before > 0 && (source < 1 || source > 5 || key == "")) {
-		c.Status(http.StatusBadRequest)
+		c.AbortWithStatus(http.StatusBadRequest)
 		return
 	}
 	// 老客户端默认仍读原始流水；视图只改变呈现，不改变账本或所有者。
 	view := c.DefaultQuery("view", "events")
 	if view != "activity" && view != "pending" && view != "events" {
-		c.Status(http.StatusBadRequest)
+		c.AbortWithStatus(http.StatusBadRequest)
 		return
 	}
-	history, err := model.ReadRetailWalletView(c.Request.Context(), c.GetInt("id"), days, time.Now(), before, source, key, view)
+	history, err := model.ReadRetailWalletView(c.Request.Context(), owner, days, time.Now(), before, source, key, view)
 	if err != nil {
-		c.Status(http.StatusInternalServerError)
+		c.AbortWithStatus(http.StatusInternalServerError)
 		return
 	}
 	common.ApiSuccess(c, history)

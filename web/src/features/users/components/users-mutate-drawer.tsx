@@ -323,6 +323,18 @@ export function UsersMutateDrawer({
                 <HostingUserActivity user={currentRow} />
               </>
             )}
+            {retail &&
+              currentRow &&
+              currentUser &&
+              (currentUser.role === ROLE.SUPER_ADMIN ||
+                currentUser.role > currentRow.role ||
+                currentRow.id === currentUser.id) && (
+                <div className='px-6 pt-4'>
+                  <Button variant='outline' onClick={() => setOpen('wallet')}>
+                    {t('Wallet details')}
+                  </Button>
+                </div>
+              )}
             <Form {...form}>
               <form
                 id='user-form'

@@ -408,6 +408,19 @@ func SearchUserTopUps(userId int, keyword string, pageInfo *common.PageInfo) (to
 
 // SearchAllTopUps 按订单号搜索全平台充值记录（管理员使用，不限制时间窗口）
 func SearchAllTopUps(keyword string, pageInfo *common.PageInfo) (topups []*TopUp, total int64, err error) {
+	return searchAdminTopUps(0, keyword, pageInfo)
+}
+
+// SearchAccountTopUps includes historical and unpaid orders, but requires a concrete authorized owner.
+func SearchAccountTopUps(owner int, keyword string, pageInfo *common.PageInfo) ([]*TopUp, int64, error) {
+	if owner <= 0 {
+		return nil, 0, errors.New("invalid wallet owner")
+	}
+	return searchAdminTopUps(owner, keyword, pageInfo)
+}
+
+// searchAdminTopUps applies the owner constraint before both counting and paging. Only the global admin caller passes zero.
+func searchAdminTopUps(owner int, keyword string, pageInfo *common.PageInfo) (topups []*TopUp, total int64, err error) {
 	tx := DB.Begin()
 	if tx.Error != nil {
 		return nil, 0, tx.Error
@@ -419,6 +432,9 @@ func SearchAllTopUps(keyword string, pageInfo *common.PageInfo) (topups []*TopUp
 	}()
 
 	query := tx.Model(&TopUp{})
+	if owner > 0 {
+		query = query.Where("user_id = ?", owner)
+	}
 	if keyword != "" {
 		pattern, perr := sanitizeLikePattern(keyword)
 		if perr != nil {

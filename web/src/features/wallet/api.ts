@@ -205,7 +205,8 @@ export async function transferAffiliateQuota(
 export async function getUserBillingHistory(
   page: number,
   pageSize: number,
-  keyword?: string
+  keyword?: string,
+  ownerId?: number
 ): Promise<ApiResponse<BillingHistoryResponse>> {
   const params = new URLSearchParams({
     p: page.toString(),
@@ -214,7 +215,12 @@ export async function getUserBillingHistory(
   if (keyword) {
     params.append('keyword', keyword)
   }
-  const res = await api.get(`/api/user/topup/self?${params.toString()}`)
+  const path =
+    ownerId === undefined
+      ? '/api/user/topup/self'
+      : `/api/user/${ownerId}/wallet-history`
+  if (ownerId !== undefined) params.set('view', 'orders')
+  const res = await api.get(`${path}?${params.toString()}`)
   return res.data
 }
 

@@ -37,6 +37,8 @@ import type { TopupRecord } from '../types'
 // ============================================================================
 
 interface UseBillingHistoryOptions {
+  /** Set only for read-only orders of one managed account. */
+  ownerId?: number
   /** Initial page number */
   initialPage?: number
   /** Initial page size */
@@ -45,7 +47,10 @@ interface UseBillingHistoryOptions {
 
 export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
   const { initialPage = 1, initialPageSize = 10 } = options
-  const isAdmin = useIsAdmin()
+  const { ownerId } = options
+  const admin = useIsAdmin()
+  // A scoped order list is read-only, even for root. Never fall back to the global order list.
+  const isAdmin = admin && ownerId === undefined
 
   const [records, setRecords] = useState<TopupRecord[]>([])
   const [total, setTotal] = useState(0)
@@ -66,7 +71,7 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
     try {
       const response = isAdmin
         ? await getAllBillingHistory(page, pageSize, debouncedKeyword)
-        : await getUserBillingHistory(page, pageSize, debouncedKeyword)
+        : await getUserBillingHistory(page, pageSize, debouncedKeyword, ownerId)
 
       if (requestId !== requestIdRef.current) return
 
@@ -88,7 +93,7 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
         setLoading(false)
       }
     }
-  }, [debouncedKeyword, isAdmin, page, pageSize])
+  }, [debouncedKeyword, isAdmin, page, pageSize, ownerId])
 
   /**
    * Complete a pending order (admin only)

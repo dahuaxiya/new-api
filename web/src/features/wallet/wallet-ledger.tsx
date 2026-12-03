@@ -22,7 +22,9 @@ import { usageCostPrecision } from '@/lib/format'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { BalanceTrend } from './components/balance-trend'
+import { BillingHistoryDialog } from './components/dialogs/billing-history-dialog'
 
+import './retail-wallet.css'
 import './wallet-ledger.css'
 
 const names = {
@@ -69,22 +71,26 @@ const filters = {
  * @param days 账单展示天数。
  * @param view 按请求汇总或查询全部未结算单。
  * @param enabled 仅在用户查看时加载待结算明细。
+ * @param ownerId 管理员选中的用户；个人钱包不传。
  * @return 当前视图的分页状态及账单数据。
  */
 function useWalletActivity(
   days: number,
   view: 'activity' | 'pending',
-  enabled: boolean
+  enabled: boolean,
+  ownerId?: number
 ) {
   const id = useAuthStore((s) => s.auth.user?.id)
   return useInfiniteQuery({
-    queryKey: ['retail-wallet-history', id, days, view],
+    queryKey: ['retail-wallet-history', id, ownerId ?? 'self', days, view],
     enabled: !!id && enabled,
     initialPageParam: null as Entry | null,
     gcTime: 0,
     queryFn: async ({ pageParam, signal }) => {
       const res = await api.get<{ success: boolean; data: History }>(
-        '/api/user/self/wallet-history',
+        ownerId === undefined
+          ? '/api/user/self/wallet-history'
+          : `/api/user/${ownerId}/wallet-history`,
         {
           params: {
             days,
@@ -124,9 +130,13 @@ function AlignedAmount({ value }: { value: string }) {
 }
 
 /** 每次请求仅占一行，保留真实余额快照和可核对的预留差额。
- * @return 当前登录账户的钱包页面。
+ * @param owner 管理员选中的账户；省略时显示个人钱包。
+ * @return 该账户的资金摘要和逐笔流水。
  */
-export function WalletLedger() {
+export function WalletLedger({
+  owner,
+}: { owner?: { id: number; username: string } } = {}) {
+  const [orders, setOrders] = useState(false)
   const { t, i18n } = useTranslation()
   const mobile = useIsMobile()
   const [days, setDays] = useState(1)
@@ -135,8 +145,8 @@ export function WalletLedger() {
   const pendingTab = useRef<HTMLButtonElement>(null)
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
   const showingPending = filter === 'Awaiting settlement'
-  const activity = useWalletActivity(days, 'activity', true)
-  const pending = useWalletActivity(1, 'pending', showingPending)
+  const activity = useWalletActivity(days, 'activity', true, owner?.id)
+  const pending = useWalletActivity(1, 'pending', showingPending, owner?.id)
   const query = showingPending ? pending : activity
   const summary = activity.data?.pages[0] ?? pending.data?.pages[0]
   const all = activity.data?.pages.flatMap((p) => p.events) ?? []
@@ -245,11 +255,26 @@ export function WalletLedger() {
         <header className='wl-head'>
           <div>
             <h1 className='text-base font-bold tracking-tight sm:text-lg'>
-              {t('Wallet')}
+              {owner
+                ? `${t('Wallet details')} · ${owner.username} #${owner.id}`
+                : t('Wallet')}
             </h1>
             <p>{t('Balance and recent activity')}</p>
           </div>
+          {owner && (
+            <Button variant='outline' onClick={() => setOrders(true)}>
+              {t('Top-up history')}
+            </Button>
+          )}
         </header>
+        {owner && orders && (
+          <BillingHistoryDialog
+            key={owner.id}
+            owner={owner}
+            open
+            onOpenChange={setOrders}
+          />
+        )}
         <section className='wl-overview'>
           <article className='wl-card wl-balance'>
             <h2>{t('Available balance')}</h2>
@@ -401,14 +426,16 @@ export function WalletLedger() {
               'Historical balances are shown only when recorded. Older credits may only appear in top-up history.'
             )}
           </p>
-          <div className='wl-links'>
-            <Link to='/wallet/recharge' search={{ show_history: true }}>
-              {t('Top-up history')}
-            </Link>
-            <Link to='/wallet/recharge' search={{ tab: 'referral' }}>
-              {t('Referral rewards')}
-            </Link>
-          </div>
+          {!owner && (
+            <div className='wl-links'>
+              <Link to='/wallet/recharge' search={{ show_history: true }}>
+                {t('Top-up history')}
+              </Link>
+              <Link to='/wallet/recharge' search={{ tab: 'referral' }}>
+                {t('Referral rewards')}
+              </Link>
+            </div>
+          )}
         </section>
         <Sheet
           open={!!detail}
@@ -465,7 +492,9 @@ export function WalletLedger() {
                 ) : (
                   <div className='wl-charge'>
                     <span>
-                      {t(detail.held != null ? 'Request hold' : 'Balance change')}
+                      {t(
+                        detail.held != null ? 'Request hold' : 'Balance change'
+                      )}
                     </span>
                     <strong>
                       {detail.held != null

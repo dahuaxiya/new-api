@@ -22,9 +22,11 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
+import { Button } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { HostingStoreAdmin } from '@/features/gpt-hosting/store-admin'
 import { UserUsageOverview } from '@/features/user-usage'
+import { WalletLedger } from '@/features/wallet/wallet-ledger'
 import { useStatus } from '@/hooks/use-status'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -71,6 +73,18 @@ function UsersContent() {
     }
   }, [search.resources, isRoot, navigate])
 
+  // Mount a fresh ledger per owner so an open transaction or pagination cursor cannot survive a user switch.
+  if (retail && open === 'wallet' && currentRow)
+    return (
+      <>
+        <div className='px-4 pt-3'>
+          <Button variant='ghost' onClick={() => setOpen(null)}>
+            ← {t('Users')}
+          </Button>
+        </div>
+        <WalletLedger key={currentRow.id} owner={currentRow} />
+      </>
+    )
   return (
     <>
       <SectionPageLayout

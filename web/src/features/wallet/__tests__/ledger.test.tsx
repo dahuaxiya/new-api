@@ -100,3 +100,81 @@ it('shows the final charge once and opens all outstanding holds from the balance
     useAuthStore.setState({ auth })
   }
 })
+
+/** 管理员即使具有全站订单权限，从用户页打开也只能看到该用户的订单和跨日预留。 */
+it('keeps admin orders and outstanding holds scoped to the selected user', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  const auth = useAuthStore.getState().auth
+  useAuthStore.setState({
+    auth: { ...auth, user: { id: 1, username: 'operator', role: 100 } },
+  })
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+    const data = url.includes('view=orders')
+      ? {
+          total: 1,
+          items: [
+            {
+              id: 3,
+              user_id: 42,
+              trade_no: 'WP-alice-only',
+              create_time: 1795575907,
+              status: 'pending',
+              payment_method: 'alipay_official',
+              amount: 1,
+              money: 9.83,
+            },
+          ],
+        }
+      : {
+          available: 100000,
+          today: 0,
+          pending: 500000,
+          quota_per_unit: 500000,
+          more: false,
+          events: [],
+        }
+    return { data: { success: true, data }, config }
+  })
+  const router = createRouter({
+    routeTree: createRootRoute({
+      component: () => <WalletLedger owner={{ id: 42, username: 'alice' }} />,
+    }),
+    history: createMemoryHistory(),
+  })
+  const page = render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  )
+  const user = userEvent.setup()
+  try {
+    await user.click(
+      await screen.findByRole('button', { name: /Awaiting settlement ¥1\.00/ })
+    )
+    expect(
+      await screen.findByText('Outstanding holds across all dates')
+    ).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Top-up history' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(await within(dialog).findByText('WP-alice-only')).toBeVisible()
+    expect(within(dialog).getByText('¥9.83')).toBeVisible()
+    expect(
+      within(dialog).queryByRole('button', { name: 'Complete Order' })
+    ).toBeNull()
+    expect(
+      get.mock.calls.some(([, cfg]) => cfg?.params?.view === 'pending')
+    ).toBe(true)
+    expect(
+      get.mock.calls.every(
+        ([url]) => url.split('?')[0] === '/api/user/42/wallet-history'
+      )
+    ).toBe(true)
+  } finally {
+    page.unmount()
+    client.clear()
+    get.mockRestore()
+    useAuthStore.setState({ auth })
+  }
+})

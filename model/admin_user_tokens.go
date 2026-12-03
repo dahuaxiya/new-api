@@ -52,6 +52,11 @@ func authorizeAdminTokens(tx *gorm.DB, actorID, targetID int, lock bool) error {
 	return nil
 }
 
+// AuthorizeAdminWalletRead applies the same live role hierarchy to private financial records as to user keys.
+func AuthorizeAdminWalletRead(actorID, targetID int) error {
+	return authorizeAdminTokens(DB, actorID, targetID, false)
+}
+
 // AdminUserTokenCounts 批量返回可管理用户的密钥数；无权访问的用户不出现在结果中。
 func AdminUserTokenCounts(actorID int, ids []int) (map[int]int64, error) {
 	var actor User

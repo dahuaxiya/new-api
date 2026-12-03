@@ -56,11 +56,14 @@ import {
 } from '../../lib/billing'
 
 interface BillingHistoryDialogProps {
+  owner?: { id: number; username: string }
   open: boolean
   onOpenChange: (open: boolean) => void
 }
 
+/** Lists payment orders; an explicit owner opens the read-only administrator view. */
 export function BillingHistoryDialog({
+  owner,
   open,
   onOpenChange,
 }: BillingHistoryDialogProps) {
@@ -78,7 +81,7 @@ export function BillingHistoryDialog({
     handlePageSizeChange,
     handleSearch,
     handleCompleteOrder,
-  } = useBillingHistory()
+  } = useBillingHistory({ ownerId: owner?.id })
 
   const [confirmTradeNo, setConfirmTradeNo] = useState<string | null>(null)
   const { copyToClipboard, copiedText } = useCopyToClipboard({ notify: false })
@@ -99,10 +102,16 @@ export function BillingHistoryDialog({
       <Dialog
         open={open}
         onOpenChange={onOpenChange}
-        title={t('Billing History')}
-        description={t(
-          'View your topup transaction records and payment history'
-        )}
+        title={
+          owner
+            ? `${t('Top-up history')} · ${owner.username} #${owner.id}`
+            : t('Billing History')
+        }
+        description={
+          owner
+            ? t('View only')
+            : t('View your topup transaction records and payment history')
+        }
         contentClassName='flex max-h-(--dialog-available-height) flex-col max-sm:w-screen max-sm:max-w-none max-sm:rounded-none max-sm:p-4 sm:max-w-4xl'
         contentHeight='auto'
         bodyClassName='space-y-3'
@@ -243,24 +252,32 @@ export function BillingHistoryDialog({
                             {getPaymentMethodName(record.payment_method, t)}
                           </div>
                         </div>
-                        <div className='space-y-1'>
-                          <Label className='text-muted-foreground text-xs'>
-                            {t('Amount')}
-                          </Label>
-                          <div className='text-sm font-semibold'>
-                            {formatCurrencyFromUSD(record.amount, {
-                              digitsLarge: 2,
-                              digitsSmall: 2,
-                              abbreviate: false,
-                            })}
+                        {/* The legacy display amount is not the official Alipay order price; show the frozen CNY price once. */}
+                        {!(
+                          owner && record.payment_method === 'alipay_official'
+                        ) && (
+                          <div className='space-y-1'>
+                            <Label className='text-muted-foreground text-xs'>
+                              {t('Amount')}
+                            </Label>
+                            <div className='text-sm font-semibold'>
+                              {formatCurrencyFromUSD(record.amount, {
+                                digitsLarge: 2,
+                                digitsSmall: 2,
+                                abbreviate: false,
+                              })}
+                            </div>
                           </div>
-                        </div>
+                        )}
                         <div className='space-y-1'>
                           <Label className='text-muted-foreground text-xs'>
                             {t('Payment')}
                           </Label>
                           <div className='text-sm font-semibold text-red-600'>
-                            {formatNumber(record.money)}
+                            {owner &&
+                            record.payment_method === 'alipay_official'
+                              ? `¥${record.money.toFixed(2)}`
+                              : formatNumber(record.money)}
                           </div>
                         </div>
                       </div>
