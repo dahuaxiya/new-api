@@ -93,10 +93,28 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		// 空 usage 不能证明采购或消费量，工具调用计数也不能替代上游用量凭据。
 		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
 	}
-	// Count actual tool invocations from Output (not tool declarations).
+	// JSON 没有增量绑定：未设上限的搜索只能用终包中有身份、已执行的项目结算。
+	var searchIDs map[string]struct{}
 	for _, output := range responsesResponse.Output {
 		switch output.Type {
 		case dto.BuildInCallWebSearchCall:
+			if info.RetailSearchByUsage {
+				if info.RetailSearchUnverified || strings.TrimSpace(output.ID) == "" || output.Status != "" && output.Status != "completed" {
+					info.RetailSearchUnverified = true
+					continue
+				}
+				if searchIDs == nil {
+					searchIDs = make(map[string]struct{})
+				}
+				if _, seen := searchIDs[output.ID]; seen {
+					continue
+				}
+				if len(searchIDs) >= relaycommon.MaxBillableToolCallCount {
+					info.RetailSearchUnverified = true
+					continue
+				}
+				searchIDs[output.ID] = struct{}{}
+			}
 			info.CountBillableToolCall(dto.BuildInCallWebSearchCall, "")
 		case dto.BuildInCallFileSearchCall:
 			info.CountBillableToolCall(dto.BuildInCallFileSearchCall, "")
@@ -105,6 +123,12 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		}
 	}
 	info.ApplyVendorToolUsage(responseBody)
+	if info.RetailSearchByUsage && info.ResponsesUsageInfo != nil {
+		// 供应商汇总与可去重的调用清单不符时，不能任意挑一个扣款。
+		if tool := info.BuiltInTools[dto.BuildInToolWebSearch]; tool == nil || tool.CallCount != len(searchIDs) {
+			info.RetailSearchUnverified = true
+		}
+	}
 
 	imageCounter := &relaycommon.ImageGenerationCallCounter{}
 	for i := range responsesResponse.Output {
@@ -194,7 +218,7 @@ func (p *retailProgressUsage) observe(event *dto.ResponsesStreamResponse, raw st
 	}
 }
 
-// OaiResponsesStreamHandler 转发已核实的 SSE。原生搜索按冻结上限逐帧检查，纯文本断流沿用上游实报用量。
+// OaiResponsesStreamHandler 转发原生 SSE。显式搜索上限约束交付；未设上限的搜索只核对用量，不截断回答。
 func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	if resp == nil || resp.Body == nil {
 		logger.LogError(c, common.LogText("invalid response or response body"))
@@ -206,12 +230,14 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	accumulator := service.NewResponsesUsageAccumulator(info)
 	limit := c.GetInt("retail_search_stream_limit")
 	q := info.RetailQuote
-	if q != nil && q.SearchLimit > 0 {
+	if info.RetailSearchByUsage {
+		limit = 0
+	} else if q != nil && q.SearchLimit > 0 {
 		// 显式上限仍发给上游；即使供货方未执行该上限，也不能把超出本次预留的调用交给客户。
 		limit = q.SearchLimit
 	}
 	var search *retailSearchStream
-	if limit > 0 {
+	if limit > 0 || info.RetailSearchByUsage {
 		search = &retailSearchStream{limit: limit, calls: make(map[string]retailSearchCall), slots: make(map[int]string)}
 	}
 	nextSequence := 0
@@ -229,7 +255,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		var issue *retailSearchIssue
 		if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
 			progress.unusable = true
-			if search == nil {
+			if search == nil || info.RetailSearchByUsage && serial {
 				logger.LogError(c, common.LogText("failed to unmarshal stream response: %s", err.Error()))
 				if serial {
 					// 无法检查串行约束，不能释放已缓存的客户端工具；保持原线路的错误语义。
@@ -242,13 +268,23 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				return
 			}
 			issue = &retailSearchIssue{reason: "malformed_event"}
-		} else if search != nil {
+		} else if search != nil && !info.RetailSearchUnverified {
 			issue = search.inspect(&streamResponse, &data)
 			if streamResponse.SequenceNumber != nil {
 				nextSequence = max(nextSequence, *streamResponse.SequenceNumber)
 			}
 		}
-		if issue != nil {
+		if issue != nil && info.RetailSearchByUsage {
+			// 身份无法确认时，不能借用旧槽位继续补 ID，也不能让账单问题截断一条有效回答。
+			if !info.RetailSearchUnverified {
+				logger.LogWarn(c, common.LogText("retail search metering unverified: reason=%s", issue.reason))
+			}
+			info.RetailSearchUnverified = true
+			if issue.reason == "malformed_event" {
+				// 无法解码的帧不能发送给客户端；仍等待上游自己的正文和协议终帧。
+				return
+			}
+		} else if issue != nil {
 			// Codex 会重试顶层 error。发送一个明确的未完成终帧，只给客户端，不作为上游用量或可续接回复。
 			rejected = true
 			_ = resp.Body.Close()
@@ -277,7 +313,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 		if streamResponse.Response != nil {
 			// 只绑定已完成的回复；断流或创建事件不能授权后续引用。
-			if streamResponse.Type == "response.completed" {
+			if streamResponse.Type == "response.completed" && !info.RetailSearchUnverified {
 				service.RememberRetailResponse(c, streamResponse.Response.ID, gjson.Get(data, "response"))
 			}
 			data = string(rewriteSGLangResponsesCreatedAt(info, []byte(data), "response.created_at", streamResponse.Response.CreatedAt))
@@ -318,7 +354,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		c.Set("retail_progress_usage", true)
 	}
 	// 若上游只报告开始、未报告搜索结果，无法区分已计费和取消；保留预授权等待核对。
-	if search != nil && !rejected {
+	if search != nil && !rejected && !info.RetailSearchUnverified {
 		pending := search.hasPendingCalls()
 		rejected = pending || info.ResponsesUsageInfo == nil
 		if !rejected {
@@ -331,13 +367,18 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				issue.reason = "search_completion_missing"
 				// EOF 或 [DONE] 也可能只留下搜索开始帧。只在客户端仍连接且没有协议终帧时告知它用量待核。
 				outcome := info.StreamStatus.OutcomeSnapshot()
-				if outcome.Response == relaycommon.ResponseOutcomeUnknown && (outcome.EndReason == relaycommon.StreamEndReasonEOF || outcome.EndReason == relaycommon.StreamEndReasonDone) && c.Request.Context().Err() == nil {
+				if !info.RetailSearchByUsage && outcome.Response == relaycommon.ResponseOutcomeUnknown && (outcome.EndReason == relaycommon.StreamEndReasonEOF || outcome.EndReason == relaycommon.StreamEndReasonDone) && c.Request.Context().Err() == nil {
 					if err := search.sendIncomplete(c, info, &issue, nextSequence); err != nil {
 						info.StreamStatus.RecordError(err.Error())
 					}
 				}
 			}
-			logger.LogWarn(c, issue.diagnostic("stream_end", len(search.calls), limit).Error())
+			if info.RetailSearchByUsage {
+				info.RetailSearchUnverified = true
+				logger.LogWarn(c, common.LogText("retail search metering unverified: reason=%s", issue.reason))
+			} else {
+				logger.LogWarn(c, issue.diagnostic("stream_end", len(search.calls), limit).Error())
+			}
 		}
 	}
 	// An unparseable meter or ambiguous tool count is not evidence of zero usage.

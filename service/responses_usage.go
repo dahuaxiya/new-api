@@ -125,16 +125,19 @@ func (a *ResponsesUsageAccumulator) observeRetailSearch(item *dto.ResponsesOutpu
 	if item.Type != dto.BuildInCallWebSearchCall || a.info.RetailQuote == nil || a.info.RetailQuote.SearchLimit == 0 {
 		return false
 	}
-	if item.ID == "" {
-		a.info.SetBillableToolCount(dto.BuildInToolWebSearch, a.info.RetailQuote.SearchLimit+1)
+	if a.info.RetailSearchUnverified || strings.TrimSpace(item.ID) == "" {
+		// 已失去唯一身份时不能再累加，后续完整的 token 终帧也不能清除这项复核标记。
+		a.info.RetailSearchUnverified = true
 		return true
 	}
 	if _, seen := a.retailSearchIDs[item.ID]; !seen {
 		if a.retailSearchIDs == nil {
 			a.retailSearchIDs = make(map[string]struct{})
 		}
-		// 超过报价上限后计数已足以拒绝自动结算，不再为后续事件扩充集合。
-		if len(a.retailSearchIDs) <= a.info.RetailQuote.SearchLimit {
+		if len(a.retailSearchIDs) >= relaycommon.MaxBillableToolCallCount {
+			// 达到系统可核算边界后只停止计量，客户端仍然可以收到后续回答。
+			a.info.RetailSearchUnverified = true
+		} else if a.info.RetailSearchByUsage || len(a.retailSearchIDs) <= a.info.RetailQuote.SearchLimit {
 			a.retailSearchIDs[item.ID] = struct{}{}
 			a.info.CountBillableToolCall(item.Type, "")
 		}

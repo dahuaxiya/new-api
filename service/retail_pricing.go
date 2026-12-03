@@ -488,11 +488,18 @@ func GuardRetailUpstream(c *gin.Context, req *http.Request, info *relaycommon.Re
 			setOutput = false
 		}
 		setTool := !claudeSearch && outgoingLimit > 0 && !gjson.GetBytes(raw, "max_tool_calls").Exists()
-		// 只允许已配置的原生 HTTP 流走本地次数检查。非流式和生图仍要求上游硬上限。
+		// 渠道覆盖不能删改客户明确指定的次数；即使数值恰好等于默认预留也属于硬上限。
 		if explicit := c.GetString("retail_explicit_tool_cap"); !claudeSearch && explicit != "" && outgoingLimit > 0 && gjson.GetBytes(raw, "max_tool_calls").Raw != explicit {
 			return retailRejection(c, "dispatch", "tool_cap_changed", retailprice.ErrConfig)
 		}
-		if setTool && quote.ImageToolLimit == 0 && searchLimit > 0 && c.GetBool("retail_limited_responses") && info.RelayFormat == types.RelayFormatOpenAIResponses && strings.HasSuffix(req.URL.Path, "/responses") {
+		// 最终线路决定搜索计数语义。Messages、生图和历史固定预算都不能继承按实计费。
+		info.RetailSearchByUsage = setTool && quote.ActualTextUsage && quote.ImageToolLimit == 0 && searchLimit > 0 && info.RelayFormat == types.RelayFormatOpenAIResponses && strings.HasSuffix(req.URL.Path, "/responses")
+		info.RetailSearchUnverified = false
+		c.Set("retail_search_stream_limit", 0)
+		if info.RetailSearchByUsage {
+			// 一次搜索是钱包预留量，不是客户端参数。JSON 和 SSE 都保持上游默认行为。
+			setTool = false
+		} else if setTool && quote.ImageToolLimit == 0 && searchLimit > 0 && c.GetBool("retail_limited_responses") && info.RelayFormat == types.RelayFormatOpenAIResponses && strings.HasSuffix(req.URL.Path, "/responses") {
 			// The supplier rejects or ignores the injected cap. Inspect only a complete JSON result
 			// or each native SSE event; the client has not requested a provider-side hard limit.
 			c.Set("retail_search_stream_limit", searchLimit)
@@ -939,7 +946,7 @@ func SettleRetailTextPrice(c *gin.Context, info *relaycommon.RelayInfo, usage *d
 		}
 		searchCount = info.BuiltInTools[dto.BuildInToolWebSearch].CallCount
 		price, err := retailprice.Amount(q.SearchUnitCNY)
-		if err != nil || !price.IsPositive() || searchCount < 0 || searchCount > q.SearchLimit {
+		if err != nil || !price.IsPositive() || info.RetailSearchUnverified || searchCount < 0 || searchCount > relaycommon.MaxBillableToolCallCount || !info.RetailSearchByUsage && searchCount > q.SearchLimit {
 			return 0, retailprice.ErrUsage
 		}
 		searchFee = price.Mul(decimal.NewFromInt(int64(searchCount)))
@@ -1076,7 +1083,7 @@ func SettleRetailTextPrice(c *gin.Context, info *relaycommon.RelayInfo, usage *d
 }
 
 // retailToolLimit 确定指定内置工具可采购的最大次数，仅原生 Responses 使用上游内置工具。
-// 未指定次数按一次报价，出站按渠道能力选择原生上限或流式检查。显式多次调用按请求上限预留。
+// 未指定次数按一次预留；原生 Responses 搜索按实结算，显式上限和生图仍按上限约束。
 func retailToolLimit(raw []byte, path, kind string) (int, error) {
 	tools := gjson.GetBytes(raw, "tools")
 	found := false

@@ -170,6 +170,10 @@ type RelayInfo struct {
 
 	PriceData   hosttypes.PriceData
 	RetailQuote *retailprice.Quote // CNY quote is independent of legacy USD expressions and survives retries.
+	// 原生 Responses 未指定搜索上限时，报价中的一次只用于预留，不限制交付。
+	RetailSearchByUsage bool
+	// 身份、完成状态或计数有歧义时保留预授权，不拿部分计数结算。
+	RetailSearchUnverified bool
 
 	// QuotaClamp is set (non-nil) when a quota conversion saturated at the
 	// supported single-request bound (or NaN fallback) while computing this request's charge.

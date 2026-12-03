@@ -21,10 +21,11 @@ type retailSearchCall struct {
 
 // retailSearchStream 只属于一次上游 Responses 请求。输出位置可以补全已知 ID，不能单独证明一次搜索。
 type retailSearchStream struct {
-	limit      int
-	responseID string
-	calls      map[string]retailSearchCall
-	slots      map[int]string // 空字符串标识此位置属于非搜索输出。
+	limit        int // 0 表示只核实计量；显式上限仍在转发前执行。
+	responseID   string
+	highestIndex int // 已观察到的最大位置；稀疏增量不能用槽位个数推断最终清单的完整性。
+	calls        map[string]retailSearchCall
+	slots        map[int]string // 空字符串标识此位置属于非搜索输出。
 }
 
 type retailSearchIssue struct {
@@ -70,9 +71,16 @@ func (stream *retailSearchStream) inspect(event *dto.ResponsesStreamResponse, da
 	}
 	terminal := isRetailSearchTerminal(event.Type)
 	if event.Response != nil {
+		// 有的终帧只重报最后几个输出。短清单的下标不是原 output_index，只能凭显式 ID 对账。
+		// 显式上限沿用严格的位置核对；完整清单仍可依原槽位修复缺失 ID。
+		partial := stream.limit == 0 && terminal && (len(event.Response.Output) <= stream.highestIndex || len(event.Response.Output) < len(stream.calls))
 		for index := range event.Response.Output {
 			item := &event.Response.Output[index]
-			if issue := stream.observeItem(item, &index, "response.output."+strconv.Itoa(index)+".id", data, terminal); issue != nil {
+			position := &index
+			if partial {
+				position = nil
+			}
+			if issue := stream.observeItem(item, position, "response.output."+strconv.Itoa(index)+".id", data, terminal); issue != nil {
 				return issue
 			}
 		}
@@ -111,10 +119,15 @@ func (stream *retailSearchStream) observeItem(item *dto.ResponsesOutput, index *
 		}
 		return stream.resolve(&item.ID, index, path, data, done)
 	}
+	if _, known := stream.calls[item.ID]; known || index != nil && stream.slots[*index] != "" {
+		return &retailSearchIssue{reason: "conflicting_output", hasID: item.ID != ""}
+	}
 	if index != nil {
-		if _, known := stream.calls[item.ID]; known || stream.slots[*index] != "" {
-			return &retailSearchIssue{reason: "conflicting_output", hasID: item.ID != ""}
+		if _, known := stream.slots[*index]; !known && stream.limit == 0 && len(stream.slots) >= relaycommon.MaxBillableToolCallCount {
+			// 上游非搜索项目同样会占槽；只停止自动核算，不限制回答的长度。
+			return &retailSearchIssue{reason: "meter_capacity"}
 		}
+		stream.highestIndex = max(stream.highestIndex, *index)
 		stream.slots[*index] = ""
 	}
 	return nil
@@ -145,12 +158,16 @@ func (stream *retailSearchStream) resolve(id *string, index *int, path string, d
 		return &retailSearchIssue{reason: "conflicting_call_id", hasID: true}
 	}
 	if !known {
-		if len(stream.calls) >= stream.limit {
+		if stream.limit > 0 && len(stream.calls) >= stream.limit {
 			return &retailSearchIssue{reason: "max_tool_calls", hasID: true}
+		}
+		if len(stream.calls) >= relaycommon.MaxBillableToolCallCount {
+			return &retailSearchIssue{reason: "meter_capacity", hasID: true}
 		}
 		call.index = -1
 	}
 	if position >= 0 {
+		stream.highestIndex = max(stream.highestIndex, position)
 		call.index, stream.slots[position] = position, *id
 	}
 	call.completed = call.completed || done
