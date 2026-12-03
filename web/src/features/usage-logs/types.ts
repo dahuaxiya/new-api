@@ -134,6 +134,7 @@ export interface LogOtherData {
     node_name?: string
     // Operator identity for audit logs (type=3, admin only)
     admin_username?: string
+    admin_display_name?: string
     admin_id?: number | string
     admin_role?: number
     auth_method?: 'session' | 'access_token' | string
@@ -328,6 +329,7 @@ export interface MidjourneyLog {
 // ============================================================================
 
 export interface TaskLog {
+  display_name?: string
   id: number
   user_id: number
   username?: string
@@ -529,6 +531,7 @@ export interface UserInfo {
   id: number
   username: string
   display_name?: string
+  admin_display_name?: string
   quota: number
   used_quota: number
   request_count: number

@@ -177,7 +177,7 @@ export function TaskDetailsDialog(props: TaskDetailsDialogProps) {
           >
             <DetailRow
               label={t('User')}
-              value={props.log.username || String(props.log.user_id)}
+              value={props.log.display_name?.trim() || t('No nickname')}
             />
             <DetailRow
               label={t('Channel')}

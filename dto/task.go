@@ -55,6 +55,7 @@ type TaskDto struct {
 	Progress        string          `json:"progress"`
 	Properties      any             `json:"properties"`
 	Username        string          `json:"username,omitempty"`
+	DisplayName     string          `json:"display_name,omitempty" gorm:"-"`
 	Data            json.RawMessage `json:"data"`
 	AdminInfo       *TaskAdminInfo  `json:"admin_info,omitempty"`
 	RootInfo        *TaskRootInfo   `json:"root_info,omitempty"`

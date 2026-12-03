@@ -107,7 +107,7 @@ async function renderUsers(initialEntry = '/users/') {
       <RouterProvider router={router} />
     </QueryClientProvider>
   )
-  await screen.findByText('premium-user')
+  await screen.findByText('No nickname')
   return { get, router }
 }
 

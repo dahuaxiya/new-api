@@ -55,24 +55,13 @@ export function buildQuotaAuditOperation(
     : QUOTA_OPERATIONS[action]
   if (!operation) return null
   const name =
-    typeof params.target_username === 'string'
-      ? params.target_username.trim()
+    typeof params.target_display_name === 'string'
+      ? params.target_display_name.trim()
       : ''
-  let id = ''
-  if (
-    typeof params.target_user_id === 'number' &&
-    Number.isFinite(params.target_user_id)
-  ) {
-    id = String(params.target_user_id)
-  } else if (typeof params.target_user_id === 'string') {
-    id = params.target_user_id.trim()
-  }
   let headline = name ? t(operation.named, { name }) : t(operation.label)
-  if (!name && !id) headline = `${headline} · ${t('Target not recorded')}`
-  const identifier = id ? t('(ID: {{id}})', { id }) : ''
-  const summary = id
-    ? t('{{operation}} (ID: {{id}})', { operation: headline, id })
-    : headline
+  if (!name) headline = `${headline} · ${t('Target not recorded')}`
+  const identifier = ''
+  const summary = headline
   let requested = params.requested_quota ?? params.quota
   if (requested === undefined && success && action === 'user.quota_override') {
     requested = params.to
@@ -80,8 +69,7 @@ export function buildQuotaAuditOperation(
   const amount = quotaText(requested, t)
   let description = t('Requested quota: {{quota}}', { quota: amount })
   const fields: { label: string; value: string; copyable?: boolean }[] = [
-    { label: t('Target username'), value: name || t('Not recorded') },
-    { label: t('User ID'), value: id || t('Not recorded'), copyable: !!id },
+    { label: t('Nickname'), value: name || t('No nickname') },
     {
       label: t('Adjustment mode'),
       value: unknownMode

@@ -76,6 +76,7 @@ export function CommonLogMobileCard<TData>(props: {
   const context = useUsageLogsContext()
   const [selectedField, setSelectedField] = useState<FieldName | null>(null)
   const log = props.log
+  const nick = log.display_name?.trim() || t('No nickname')
   const other = parseLogOther(log.other)
   const displayable = isDisplayableLogType(log.type)
   const timing = isTimingLogType(log.type)
@@ -106,8 +107,8 @@ export function CommonLogMobileCard<TData>(props: {
     },
     user: {
       label: t('User'),
-      value: log.username,
-      visible: props.cells.has('user') && !!log.username,
+      value: nick,
+      visible: props.cells.has('user') && !!log.user_id,
       sensitive: true,
     },
     channel: {
@@ -274,12 +275,12 @@ export function CommonLogMobileCard<TData>(props: {
                         className='text-[11px] font-semibold'
                         style={
                           context.sensitiveVisible
-                            ? getUserAvatarStyle(log.username)
+                            ? getUserAvatarStyle(nick)
                             : undefined
                         }
                       >
                         {context.sensitiveVisible
-                          ? getUserAvatarFallback(log.username)
+                          ? getUserAvatarFallback(nick)
                           : '•'}
                       </AvatarFallback>
                     </Avatar>

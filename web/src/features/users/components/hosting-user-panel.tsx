@@ -685,7 +685,8 @@ export function HostingUserPanel(props: { user: User }) {
         desc={
           <div className='space-y-2'>
             <p>
-              {props.user.username} · {migrationReview?.source_instance_id} /{' '}
+              {props.user.display_name?.trim() || t('No nickname')} ·{' '}
+              {migrationReview?.source_instance_id} /{' '}
               {migrationReview?.source_slot_id} →{' '}
               {migrationReview?.target_instance_id} /{' '}
               {migrationReview?.target_slot_id}
@@ -965,7 +966,8 @@ export function HostingUserPanel(props: { user: User }) {
           <div className='space-y-2'>
             <p>{preflight}</p>
             <p>
-              {props.user.username} · {review?.start.replace('T', ' ')} →{' '}
+              {props.user.display_name?.trim() || t('No nickname')} ·{' '}
+              {review?.start.replace('T', ' ')} →{' '}
               {review?.permanent
                 ? t('Permanent hosting')
                 : review?.end.replace('T', ' ')}

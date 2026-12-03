@@ -361,7 +361,7 @@ export function UserBindingDialog(props: Props) {
             <div className='flex items-center justify-between'>
               {user && (
                 <p className='text-muted-foreground text-sm'>
-                  {user.username} (ID: {user.id})
+                  {user.display_name?.trim() || t('No nickname')}
                 </p>
               )}
               <TooltipProvider>

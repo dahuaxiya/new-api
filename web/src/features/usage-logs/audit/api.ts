@@ -23,6 +23,7 @@ import { api } from '@/lib/api'
 import { createServerError } from '@/lib/server-error-message'
 
 export interface AuditLog {
+  display_name?: string
   event_id: string
   user_id: number
   username: string

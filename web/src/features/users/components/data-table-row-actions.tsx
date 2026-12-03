@@ -66,9 +66,19 @@ const MANAGE_ACTION_TITLES: Record<AdminUserManageAction, string> = {
 
 interface DataTableRowActionsProps {
   row: Row<User>
+  walletVisible?: boolean
 }
 
-export function DataTableRowActions({ row }: DataTableRowActionsProps) {
+/**
+ * Render account actions with the selected account's nickname in prompts.
+ * @param row Table row whose account owns the requested action.
+ * @param walletVisible Whether the caller's existing role check permits wallet details.
+ * @return The action controls for this account.
+ */
+export function DataTableRowActions({
+  row,
+  walletVisible,
+}: DataTableRowActionsProps) {
   const { t } = useTranslation()
   const user = row.original
   const {
@@ -101,7 +111,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         title: t(MANAGE_ACTION_TITLES[action]),
         description: t(
           'Confirm your identity before changing the account {{username}}.',
-          { username: user.username }
+          { username: user.display_name?.trim() || t('No nickname') }
         ),
       })
       if (!proof) return
@@ -128,7 +138,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         title: t('Verify to reset Passkey'),
         description: t(
           'Confirm your identity before changing the account {{username}}.',
-          { username: user.username }
+          { username: user.display_name?.trim() || t('No nickname') }
         ),
       })
       if (!proof) return
@@ -157,7 +167,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         title: t('Verify to reset 2FA'),
         description: t(
           'Confirm your identity before changing the account {{username}}.',
-          { username: user.username }
+          { username: user.display_name?.trim() || t('No nickname') }
         ),
       })
       if (!proof) return
@@ -188,6 +198,18 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
 
   return (
     <div className='-ml-1.5 flex items-center gap-1'>
+      {walletVisible && (
+        <Button
+          variant='link'
+          size='sm'
+          onClick={() => {
+            setCurrentRow(user)
+            setOpen('wallet')
+          }}
+        >
+          {t('Wallet details')}
+        </Button>
+      )}
       <Button variant='ghost' size='sm' onClick={handleEdit}>
         {t('Manage')}
       </Button>
@@ -305,7 +327,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         title={t('Reset Passkey')}
         desc={t(
           'Reset Passkey for {{username}}? The user will need to register a new Passkey before using passwordless login.',
-          { username: user.username }
+          { username: user.display_name?.trim() || t('No nickname') }
         )}
         confirmText={t('Reset Passkey')}
         handleConfirm={handleResetPasskey}
@@ -317,7 +339,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         title={t('Reset Two-Factor Authentication')}
         desc={t(
           'Reset 2FA for {{username}}? The user must set up 2FA again to continue using it.',
-          { username: user.username }
+          { username: user.display_name?.trim() || t('No nickname') }
         )}
         confirmText={t('Reset 2FA')}
         handleConfirm={handleResetTwoFA}
@@ -333,7 +355,10 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
       <UserSubscriptionsDialog
         open={subscriptionsDialogOpen}
         onOpenChange={setSubscriptionsDialogOpen}
-        user={{ id: user.id, username: user.username }}
+        user={{
+          id: user.id,
+          display_name: user.display_name?.trim() || t('No nickname'),
+        }}
         onSuccess={triggerRefresh}
       />
     </div>

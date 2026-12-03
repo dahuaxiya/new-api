@@ -36,7 +36,7 @@ export function UsersMobileCard(props: { row: Row<User> }) {
   return (
     <article
       className='users-mobile-card'
-      aria-label={props.row.original.username}
+      aria-label={props.row.original.display_name?.trim() || t('No nickname')}
     >
       <div className='flex items-start justify-between gap-2'>
         <div className='min-w-0 flex-1'>

@@ -22,6 +22,7 @@ const UserNameMaxLength = 20
 var userSortColumns = map[string]string{
 	"id":            "id",
 	"username":      "username",
+	"nickname":      "display_name",
 	"quota":         "quota",
 	"group":         "group",
 	"created_at":    "created_at",

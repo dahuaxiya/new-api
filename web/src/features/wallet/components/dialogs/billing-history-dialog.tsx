@@ -56,7 +56,7 @@ import {
 } from '../../lib/billing'
 
 interface BillingHistoryDialogProps {
-  owner?: { id: number; username: string }
+  owner?: { id: number; display_name: string }
   open: boolean
   onOpenChange: (open: boolean) => void
 }
@@ -104,7 +104,7 @@ export function BillingHistoryDialog({
         onOpenChange={onOpenChange}
         title={
           owner
-            ? `${t('Top-up history')} · ${owner.username} #${owner.id}`
+            ? `${t('Top-up history')} · ${owner.display_name?.trim() || t('No nickname')}`
             : t('Billing History')
         }
         description={
@@ -221,14 +221,6 @@ export function BillingHistoryDialog({
                                 <Copy className='h-3 w-3' />
                               )}
                             </Button>
-                            {isAdmin && record.user_id != null && (
-                              <StatusBadge
-                                label={`${t('User ID')}: ${record.user_id}`}
-                                variant='neutral'
-                                size='sm'
-                                copyText={String(record.user_id)}
-                              />
-                            )}
                           </div>
                           <div className='text-muted-foreground text-xs'>
                             {formatTimestamp(record.create_time)}

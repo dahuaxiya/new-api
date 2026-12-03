@@ -22,6 +22,7 @@ type RechargeFigures struct {
 type RechargeAccount struct {
 	ID              int    `json:"id"`
 	Username        string `json:"username"`
+	DisplayName     string `json:"display_name"`
 	RechargeFigures `gorm:"embedded"`
 }
 type RechargeOverview struct {
@@ -48,7 +49,9 @@ func adminRechargeOwners(tx *gorm.DB, actor int, keyword string) (*gorm.DB, erro
 	}
 	if keyword != "" {
 		id, _ := strconv.Atoi(keyword)
-		owners = owners.Where("(LOWER(users.username) LIKE ? ESCAPE '!' OR users.id=?)", rechargeSearchPattern(keyword), id)
+		// 昵称可重名，搜索返回全部匹配账户；旧链接仍可按登录名或 ID 查询。
+		pattern := rechargeSearchPattern(keyword)
+		owners = owners.Where("(LOWER(users.display_name) LIKE ? ESCAPE '!' OR LOWER(users.username) LIKE ? ESCAPE '!' OR users.id=?)", pattern, pattern, id)
 	}
 	return owners, nil
 }
@@ -77,7 +80,7 @@ func ReadAdminRechargeOverview(ctx context.Context, actor int, keyword string, p
 		}
 		// Aggregate wallet receipts per order first. A subscription can mirror a successful top-up, but never credits the wallet.
 		receipts := tx.Model(&RetailWalletMovement{}).Select("user_id,reference,SUM(delta) AS credit").Where("kind = ?", "other_topup").Group("user_id,reference")
-		accounts = accounts.Select(`users.id,users.username,
+		accounts = accounts.Select(`users.id,users.username,users.display_name,
  SUM(CASE WHEN t.status='success' THEN 1 ELSE 0 END) AS paid,
  SUM(CASE WHEN t.status='pending' THEN 1 ELSE 0 END) AS pending,
  SUM(CASE WHEN t.status='success' THEN COALESCE(w.quota,m.credit,0) ELSE 0 END) AS credit,
@@ -85,7 +88,7 @@ func ReadAdminRechargeOverview(ctx context.Context, actor int, keyword string, p
  SUM(CASE WHEN t.status='success' AND w.quota IS NULL AND m.credit IS NULL THEN 1 ELSE 0 END) AS missing`).
 			Joins(`LEFT JOIN top_ups t ON t.user_id=users.id AND t.status IN ('success','pending') AND NOT EXISTS (SELECT 1 FROM subscription_orders s WHERE s.trade_no=t.trade_no)`).
 			Joins(`LEFT JOIN wallet_payments w ON w.order_id=t.trade_no AND w.user_id=t.user_id AND t.payment_provider=? AND w.status='paid'`, PaymentProviderAlipayOfficial).
-			Joins(`LEFT JOIN (?) m ON m.user_id=t.user_id AND m.reference=t.trade_no`, receipts).Group("users.id,users.username")
+			Joins(`LEFT JOIN (?) m ON m.user_id=t.user_id AND m.reference=t.trade_no`, receipts).Group("users.id,users.username,users.display_name")
 		// The cards cover every matching account, independently of the current page. Missing receipts contribute to counts only.
 		if err := tx.Table("(?) a", accounts).Select(`COUNT(*) AS users,COALESCE(SUM(CASE WHEN paid>0 THEN 1 ELSE 0 END),0) AS payers,COALESCE(SUM(paid),0) AS paid,COALESCE(SUM(pending),0) AS pending,COALESCE(SUM(credit),0) AS credit,COALESCE(SUM(cents),0) AS cents,COALESCE(SUM(missing),0) AS missing`).Scan(&result).Error; err != nil {
 			return err
@@ -97,8 +100,9 @@ func ReadAdminRechargeOverview(ctx context.Context, actor int, keyword string, p
 
 // RechargeStreamOrder adds the account name to the same order fields returned by the per-user history.
 type RechargeStreamOrder struct {
-	TopUp    `gorm:"embedded"`
-	Username string `json:"username"`
+	TopUp       `gorm:"embedded"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
 }
 type RechargeStream struct {
 	Items []RechargeStreamOrder `json:"items"`
@@ -124,7 +128,7 @@ func ReadAdminRechargeStream(ctx context.Context, actor int, user, trade, status
 		if err := q.Count(&result.Total).Error; err != nil {
 			return err
 		}
-		return q.Select("t.id,t.user_id,t.trade_no,t.create_time,t.complete_time,t.amount,t.money,t.payment_method,t.payment_provider,t.status,users.username").Order("t.create_time DESC,t.id DESC").Offset((page - 1) * 20).Limit(20).Scan(&result.Items).Error
+		return q.Select("t.id,t.user_id,t.trade_no,t.create_time,t.complete_time,t.amount,t.money,t.payment_method,t.payment_provider,t.status,users.username,users.display_name").Order("t.create_time DESC,t.id DESC").Offset((page - 1) * 20).Limit(20).Scan(&result.Items).Error
 	})
 	return result, err
 }

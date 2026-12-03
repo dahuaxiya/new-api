@@ -85,6 +85,7 @@ export interface ApiResponse<T = unknown> {
 export type UserSortBy =
   | 'id'
   | 'username'
+  | 'nickname'
   | 'quota'
   | 'group'
   | 'created_at'

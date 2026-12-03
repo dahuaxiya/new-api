@@ -435,28 +435,33 @@ func GetUserTask(c *gin.Context) {
 	common.ApiSuccess(c, pageInfo)
 }
 
+// tasksToDto projects stored tasks for the requested viewer without exposing an internal account key as a display label.
+// @param tasks Stored task rows returned by a user-scoped or administrator-scoped query.
+// @param fillUser Whether an authorized administrator list should include owner labels.
+// @param viewerRole Role used by the existing task projection to redact restricted fields.
+// @return Task DTOs with nickname labels when owner enrichment was requested.
 func tasksToDto(tasks []*model.Task, fillUser bool, viewerRole int) []*dto.TaskDto {
-	var userIDMap map[int]*model.UserBase
+	var names map[int]struct{ Username, DisplayName string }
 	if fillUser {
-		userIDMap = make(map[int]*model.UserBase)
-		userIDs := types.NewSet[int]()
+		// 昵称缺失不影响查看任务制品；不把内部编号用作显示名称。
+		ids := types.NewSet[int]()
 		for _, task := range tasks {
-			userIDs.Add(task.UserId)
+			ids.Add(task.UserId)
 		}
-		for _, userID := range userIDs.Items() {
-			if cacheUser, err := model.GetUserCache(userID); err == nil {
-				userIDMap[userID] = cacheUser
-			}
+		var err error
+		names, err = model.PageAccountNames(ids.Items())
+		if err != nil {
+			common.SysError("failed to load task owner names: " + err.Error())
+			names = map[int]struct{ Username, DisplayName string }{}
 		}
 	}
 	result := make([]*dto.TaskDto, len(tasks))
 	for i, task := range tasks {
-		if fillUser {
-			if user, ok := userIDMap[task.UserId]; ok {
-				task.Username = user.Username
-			}
-		}
 		item := relay.TaskModel2Dto(task)
+		if fillUser {
+			item.Username = names[task.UserId].Username
+			item.DisplayName = names[task.UserId].DisplayName
+		}
 		item.LegacyVideoAvailable = legacyVideoAvailable(task)
 		item.ResultDiscarded = task.PrivateData.ResultDiscarded
 		if task.Status == model.TaskStatusSuccess {

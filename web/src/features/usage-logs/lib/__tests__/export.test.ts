@@ -29,6 +29,7 @@ const consumeLog: UsageLog = {
   type: 2,
   content: '',
   username: 'alice',
+  display_name: '爱丽丝',
   token_name: 'prod',
   model_name: 'gpt-4o-mini',
   quota: 250000,
@@ -90,7 +91,7 @@ describe('usage log CSV export', () => {
     const row = getLogCsvRow(consumeLog, true, t)
 
     expect(row).toHaveLength(header.length)
-    expect(row[header.indexOf('用户')]).toBe('alice')
+    expect(row[header.indexOf('用户')]).toBe('爱丽丝')
     expect(row[header.indexOf('渠道')]).toBe('#162 azure')
   })
 

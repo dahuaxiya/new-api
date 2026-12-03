@@ -342,6 +342,8 @@ func RevokeLegacyAccessToken(c *gin.Context) {
 	common.ApiSuccess(c, nil)
 }
 
+// GetAuditLogs returns only audit rows allowed by the caller's current role and filters.
+// @param c Authenticated request context; the route determines whether this is a self or administrator view.
 func GetAuditLogs(c *gin.Context) {
 	page := common.GetPageQuery(c)
 	if page.Page < 1 || page.PageSize < 1 || page.Page > 100000000 {
@@ -385,6 +387,49 @@ func GetAuditLogs(c *gin.Context) {
 	if err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	// 身份和权限仍使用原始 ID；显示昵称只从当前页涉及的账户读取，不修改持久化日志。
+	ids := make([]int, 0, len(logs)*3)
+	targetIDs := make([]int, len(logs))
+	for i, entry := range logs {
+		ids = append(ids, entry.UserId)
+		if entry.Other.AdminInfo != nil {
+			ids = append(ids, entry.Other.AdminInfo.AdminID)
+		}
+		// Target nicknames are only needed for administrator audit views; self logs must not expand their identity scope.
+		if viewerRole >= common.RoleAdminUser {
+			targetIDs[i] = model.AuditTargetUserID(entry)
+			if targetIDs[i] > 0 {
+				ids = append(ids, targetIDs[i])
+			}
+		}
+	}
+	names, nameErr := model.PageAccountNames(ids)
+	if nameErr != nil {
+		common.ApiError(c, nameErr)
+		return
+	}
+	for i, entry := range logs {
+		entry.DisplayName = names[entry.UserId].DisplayName
+		if entry.Other.AdminInfo != nil {
+			entry.Other.AdminInfo.AdminDisplayName = names[entry.Other.AdminInfo.AdminID].DisplayName
+		}
+		if entry.Other.Op != nil {
+			targetID := targetIDs[i]
+			selfServiceUserAction := filter.SelfView && strings.HasPrefix(entry.Action, "user.")
+			if targetID > 0 || selfServiceUserAction {
+				// Older events may omit params; allocating only when adding a label keeps those rows readable.
+				if entry.Other.Op.Params == nil {
+					entry.Other.Op.Params = make(model.AuditFields)
+				}
+				if targetID > 0 {
+					entry.Other.Op.Params["target_display_name"] = names[targetID].DisplayName
+				} else {
+					// Self-service account changes target the log owner; admin views resolve a separate target above.
+					entry.Other.Op.Params["target_display_name"] = entry.DisplayName
+				}
+			}
+		}
 	}
 	page.SetItems(logs)
 	page.SetTotal(int(total))

@@ -57,7 +57,9 @@ function aggregateUsage(rows: QuotaDataItem[]): Map<string, UsageTotal> {
 }
 
 /** Drop the entire admin view on account/role changes, including in-flight query state. */
-export function UserUsageOverview(props: { embedded?: boolean } = {}) {
+export function UserUsageOverview(
+  props: { embedded?: boolean; onWallet?: (user: User) => void } = {}
+) {
   const user = useAuthStore((state) => state.auth.user)
   const sid = useAuthStore((state) => state.auth.session?.sid)
   const { t } = useTranslation()
@@ -68,6 +70,7 @@ export function UserUsageOverview(props: { embedded?: boolean } = {}) {
     <AdminUsagePage
       key={`${user.id}:${sid ?? ''}`}
       embedded={props.embedded}
+      onWallet={props.onWallet}
       viewerId={user.id}
       sid={sid}
     />
@@ -77,6 +80,7 @@ export function UserUsageOverview(props: { embedded?: boolean } = {}) {
 /** Keep administrator reads session-scoped; refreshing this page only reads saved data. */
 function AdminUsagePage(props: {
   embedded?: boolean
+  onWallet?: (user: User) => void
   viewerId: number
   sid: string | undefined
 }) {
@@ -214,6 +218,7 @@ function AdminUsagePage(props: {
             {users.data.items.map((user) => (
               <UserUsageCard
                 key={user.id}
+                onWallet={props.onWallet}
                 user={user}
                 total={
                   usage.isError ? undefined : usage.data?.get(user.username)
@@ -289,6 +294,7 @@ function AdminUsagePage(props: {
 /** 展示本站用量；仅托管模式读取和显示订阅额度，避免中转站轮询不提供的接口。 */
 function UserUsageCard(props: {
   user: User
+  onWallet?: (user: User) => void
   total?: UsageTotal
   usageState: 'loading' | 'error' | 'ready'
   showHostedQuota: boolean
@@ -300,6 +306,7 @@ function UserUsageCard(props: {
   useSystemConfigStore((state) => state.config.currency)
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const { user, total } = props
+  const actor = useAuthStore((s) => s.auth.user)
   const deleted = Boolean(user.DeletedAt)
   const quota = useQuery({
     queryKey: [...props.prefix, 'quota', user.id, user.username, user.group],
@@ -345,12 +352,26 @@ function UserUsageCard(props: {
   return (
     <Card
       aria-label={t('Usage for {{name}}', {
-        name: user.display_name || user.username,
+        name: user.display_name?.trim() || t('No nickname'),
       })}
     >
       <CardHeader>
         <div className='flex flex-wrap items-center justify-between gap-2'>
-          <CardTitle>{user.display_name || user.username}</CardTitle>
+          <CardTitle>{user.display_name?.trim() || t('No nickname')}</CardTitle>
+          {props.onWallet &&
+            actor &&
+            !deleted &&
+            (actor.role === ROLE.SUPER_ADMIN ||
+              actor.id === user.id ||
+              actor.role > user.role) && (
+              <Button
+                variant='outline'
+                size='sm'
+                onClick={() => props.onWallet?.(user)}
+              >
+                {t('Wallet details')}
+              </Button>
+            )}
           {/* The log route stores milliseconds; summary APIs use Unix seconds. */}
           <Button
             variant='outline'
@@ -373,7 +394,7 @@ function UserUsageCard(props: {
           </Button>
         </div>
         <p className='text-muted-foreground text-xs'>
-          {user.username} · {t('Group')}: {user.group} · {status}
+          {t('Group')}: {user.group} · {status}
         </p>
       </CardHeader>
       <CardContent className='space-y-4'>

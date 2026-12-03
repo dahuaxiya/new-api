@@ -25,7 +25,7 @@ type Figures = {
   cents: number
   missing: number
 }
-type Account = Figures & { id: number; username: string }
+type Account = Figures & { id: number; display_name: string }
 type Overview = Figures & {
   payers: number
   users: number
@@ -50,18 +50,17 @@ export function RechargeOverview() {
         '/api/user/recharge-overview',
         { params: { keyword, page }, signal }
       )
-      if (!data.success) throw Error('Recharge overview')
+      if (!data.success) throw new Error('Recharge overview')
       return data.data
     },
   })
   const data = query.data
   // Wallet credit and cash use different units. Never apply the current payment exchange rate to a historical receipt.
   const money = (amount: number) =>
-    '¥' +
-    amount.toLocaleString('zh-CN', {
+    `¥${amount.toLocaleString('zh-CN', {
       minimumFractionDigits: 2,
       maximumFractionDigits: 6,
-    })
+    })}`
   return (
     <section
       className='recharge-overview space-y-4'
@@ -77,8 +76,8 @@ export function RechargeOverview() {
           }}
         >
           <Input
-            aria-label={t('Username or user ID')}
-            placeholder={t('Username or user ID')}
+            aria-label={t('Nickname')}
+            placeholder={t('Nickname')}
             maxLength={80}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
@@ -151,8 +150,9 @@ export function RechargeOverview() {
                 {data.items.map((r) => (
                   <TableRow key={r.id}>
                     <TableCell>
-                      <strong>{r.username}</strong>{' '}
-                      <span className='text-muted-foreground'>#{r.id}</span>
+                      <strong>
+                        {r.display_name?.trim() || t('No nickname')}
+                      </strong>
                     </TableCell>
                     <TableCell className='font-semibold tabular-nums'>
                       {money(r.credit / data.unit)}
@@ -181,8 +181,9 @@ export function RechargeOverview() {
               <li key={r.id} className='bg-card rounded-xl border p-4'>
                 <div className='flex items-center justify-between gap-2'>
                   <div className='min-w-0'>
-                    <strong className='break-all'>{r.username}</strong>{' '}
-                    <small className='text-muted-foreground'>#{r.id}</small>
+                    <strong className='break-all'>
+                      {r.display_name?.trim() || t('No nickname')}
+                    </strong>
                   </div>
                   <Button
                     variant='outline'

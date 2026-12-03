@@ -40,6 +40,7 @@ const log = usageLogSchema.parse({
   content: '',
   model_name: longName,
   username: 'production-admin',
+  display_name: '正式用户',
   channel: 372,
   channel_name: longName,
   token_name: 'backend-production-token',
@@ -264,7 +265,7 @@ it.each([false, true])(
 
 it('retains the user avatar and model badge in the mobile summary', () => {
   renderLogs()
-  expect(screen.getByText('P')).toBeVisible()
+  expect(screen.getByText('正')).toBeVisible()
   const modelButton = screen.getByRole('button', { name: `Model: ${longName}` })
   expect(modelButton.querySelector('[data-slot="status-badge"]')).not.toBeNull()
 })

@@ -39,7 +39,7 @@ import { RechargeOverview } from './recharge-overview'
 type Order = {
   id: number
   user_id: number
-  username: string
+  display_name: string
   trade_no: string
   create_time: number
   status: keyof typeof statuses
@@ -109,7 +109,9 @@ function RechargeStream() {
   const [draft, setDraft] = useState(initial),
     [filters, setFilters] = useState(initial),
     [page, setPage] = useState(1),
-    [owner, setOwner] = useState<{ id: number; username: string } | null>(null)
+    [owner, setOwner] = useState<{ id: number; display_name: string } | null>(
+      null
+    )
   const query = useQuery({
     queryKey: ['admin-recharge-stream', actor, filters, page],
     enabled: !!actor,
@@ -119,7 +121,7 @@ function RechargeStream() {
         success: boolean
         data: { items: Order[]; total: number }
       }>('/api/user/recharge-stream', { params: { ...filters, page }, signal })
-      if (!data.success) throw Error('Recharge ledger')
+      if (!data.success) throw new Error('Recharge ledger')
       return data.data
     },
   })
@@ -158,13 +160,11 @@ function RechargeStream() {
             key={k}
             className='grid min-w-0 flex-[1_1_10rem] gap-1 text-xs'
           >
-            {t(i ? 'Order number' : 'Username or user ID')}
+            {t(i ? 'Order number' : 'Nickname')}
             <Input
               value={draft[k]}
               maxLength={100}
-              placeholder={t(
-                i ? 'Search by order number...' : 'Username or user ID'
-              )}
+              placeholder={t(i ? 'Search by order number...' : 'Nickname')}
               onChange={(e) => setDraft({ ...draft, [k]: e.target.value })}
             />
           </label>
@@ -175,8 +175,9 @@ function RechargeStream() {
             items={statusItems}
             value={draft.status || 'all'}
             onValueChange={(value) => {
-              if (value)
+              if (value) {
                 setDraft({ ...draft, status: value === 'all' ? '' : value })
+              }
             }}
           >
             <SelectTrigger aria-label={t('Status')} className='min-w-28'>
@@ -250,16 +251,13 @@ function RechargeStream() {
                           type='button'
                           className='text-primary underline-offset-4 hover:underline'
                           onClick={() =>
-                            setOwner({ id: r.user_id, username: r.username })
+                            setOwner({
+                              id: r.user_id,
+                              display_name: r.display_name,
+                            })
                           }
                         >
-                          {r.username}{' '}
-                          <span
-                            data-table-text='secondary'
-                            className='text-muted-foreground'
-                          >
-                            #{r.user_id}
-                          </span>
+                          {r.display_name?.trim() || t('No nickname')}
                         </button>
                       </TableCell>
                       <TableCell className='max-w-72 whitespace-normal'>

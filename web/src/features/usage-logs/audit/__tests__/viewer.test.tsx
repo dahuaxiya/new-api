@@ -53,46 +53,50 @@ it.each([
       mode: 'unsupported',
       requested_quota: 500000,
       failure_reason: 'invalid_parameters',
+      target_display_name: '目标昵称',
     },
-    'Adjust user quota',
+    'Adjust quota for user “目标昵称”',
     'Requested quota: $1 · Invalid adjustment parameters',
   ],
   [
     'user.quota_add',
     {
       target_user_id: 11,
-      target_username: 'quota-owner',
+      target_display_name: '额度用户',
+      target_username: 'must-not-display',
       requested_quota: 500000,
       quota: 500000,
       from: 500000,
       to: 1000000,
     },
-    'Increase quota for user “quota-owner”',
+    'Increase quota for user “额度用户”',
     'Requested quota: $1 · $1 → $2',
   ],
   [
     'user.quota_subtract',
     {
       target_user_id: 11,
-      target_username: 'quota-owner',
+      target_display_name: '额度用户',
+      target_username: 'must-not-display',
       requested_quota: 500000,
       quota: 500000,
       from: 1000000,
       to: 500000,
     },
-    'Decrease quota for user “quota-owner”',
+    'Decrease quota for user “额度用户”',
     'Requested quota: $1 · $2 → $1',
   ],
   [
     'user.quota_override',
     {
       target_user_id: 11,
-      target_username: 'quota-owner',
+      target_display_name: '额度用户',
+      target_username: 'must-not-display',
       requested_quota: 0,
       from: 500000,
       to: 0,
     },
-    'Override quota for user “quota-owner”',
+    'Override quota for user “额度用户”',
     'Requested quota: $0 · $1 → $0',
   ],
   ['token.create', { id: 11, name: '1' }, 'Create API token “1”', ''],
@@ -149,6 +153,9 @@ it.each([
               event_id: 'token-event',
               created_at: 1788600600,
               username: 'root',
+              display_name: action.startsWith('user.')
+                ? '目标昵称'
+                : '管理员昵称',
               actor_role: 100,
               category: 'security',
               action,
@@ -170,8 +177,9 @@ it.each([
     )
     const cell = await screen.findByRole('cell', { name: new RegExp(headline) })
     expect(cell).toHaveTextContent(headline)
-    if ('id' in params || 'target_user_id' in params) {
-      expect(cell).toHaveTextContent('(ID: 11)')
+    if (action.startsWith('user.')) {
+      expect(cell).not.toHaveTextContent('ID: 11')
+      expect(cell).not.toHaveTextContent('must-not-display')
     }
     if (outcome) expect(cell).toHaveTextContent(outcome)
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -700,6 +708,7 @@ it('clears global records and open details on revocation, falls back to self, an
                     event_id: 'private-event',
                     user_id: 2,
                     username: 'other-account',
+                    display_name: '账户昵称',
                     actor_role: 10,
                     created_at: 1788600600,
                     category: 'operation',
@@ -727,7 +736,7 @@ it('clears global records and open details on revocation, falls back to self, an
       <AuditLogs />
     </QueryClientProvider>
   )
-  await screen.findByText('other-account')
+  await screen.findByText('账户昵称')
   await userEvent.click(screen.getByRole('button', { name: 'Details' }))
   expect(
     await screen.findByRole('dialog', { name: 'Log Details' })
@@ -741,7 +750,7 @@ it('clears global records and open details on revocation, falls back to self, an
     expect(get).toHaveBeenCalledWith('/api/audit/self', expect.anything())
   )
   await waitFor(() => expect(get).toHaveBeenCalledWith('/api/user/self'))
-  expect(screen.queryByText('other-account')).not.toBeInTheDocument()
+  expect(screen.queryByText('账户昵称')).not.toBeInTheDocument()
   expect(screen.queryByRole('tab', { name: 'All' })).not.toBeInTheDocument()
   expect(client.getQueriesData({ queryKey: ['audit', 1, 'all'] })).toHaveLength(
     0

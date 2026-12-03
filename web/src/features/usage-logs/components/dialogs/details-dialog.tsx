@@ -586,14 +586,8 @@ export function DetailsDialog(props: DetailsDialogProps) {
     (topupAuditFields.length > 0 || showLegacyTopupWarning)
   const manageOperator = (() => {
     if (!isManage || !props.isAdmin || !adminInfo) return null
-    const username = adminInfo.admin_username
-    const id = adminInfo.admin_id
-    const hasUsername = username != null && String(username).trim() !== ''
-    const hasId = id != null && String(id).trim() !== ''
-    if (!hasUsername && !hasId) return null
-    if (hasUsername && hasId) return `${username} (ID: ${id})`
-    if (hasUsername) return String(username)
-    return `ID: ${id}`
+    if (!adminInfo.admin_id && !adminInfo.admin_username) return null
+    return props.log.admin_display_name?.trim() || t('No nickname')
   })()
   const authMethodLabel = (() => {
     if (!isManage || !props.isAdmin || !adminInfo?.auth_method) return ''
@@ -611,7 +605,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
         t
       )
     : null
-  const operationText = renderAuditContent(other, t)
+  const operationText = renderAuditContent(other, t, props.log.display_name)
   const details =
     (isTopup ? operationText : null) ??
     renderLogContent(other, t) ??

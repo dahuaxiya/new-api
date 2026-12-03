@@ -49,10 +49,11 @@ export function useAuditLogColumns(
     if (!accessOnly) {
       columns.push(
         {
-          accessorKey: 'username',
-          header: t('Username'),
+          id: 'username',
+          accessorFn: (row) => row.display_name?.trim() || t('No nickname'),
+          header: t('Nickname'),
           size: 100,
-          meta: { label: t('Username') },
+          meta: { label: t('Nickname') },
         },
         {
           id: 'event',

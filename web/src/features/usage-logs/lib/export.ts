@@ -77,7 +77,7 @@ export function getLogCsvRow(
   return [
     formatTimestampToDate(log.created_at),
     t(getLogTypeConfig(log.type).label),
-    ...(isAdmin ? [log.username ?? ''] : []),
+    ...(isAdmin ? [log.display_name?.trim() || t('No nickname')] : []),
     logTokenName(log, t),
     log.group ?? '',
     log.model_name ?? '',

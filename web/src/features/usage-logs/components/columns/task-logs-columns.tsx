@@ -122,7 +122,7 @@ export function useTaskLogsColumns(
         {
           id: 'user',
           header: t('User'),
-          accessorFn: (row) => row.username || row.user_id,
+          accessorFn: (row) => row.display_name || t('No nickname'),
           cell: function UserCell({ row }) {
             const {
               sensitiveVisible,
@@ -130,7 +130,7 @@ export function useTaskLogsColumns(
               setUserInfoDialogOpen,
             } = useUsageLogsContext()
             const log = row.original
-            const displayName = log.username || String(log.user_id || '?')
+            const displayName = log.display_name?.trim() || t('No nickname')
 
             return (
               <button

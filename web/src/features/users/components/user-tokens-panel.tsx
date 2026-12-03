@@ -65,14 +65,18 @@ export function UserTokensPanel({
   return (
     <section
       id={`user-keys-${user.id}`}
-      aria-label={t('API keys for {{user}}', { user: user.username })}
+      aria-label={t('API keys for {{user}}', {
+        user: user.display_name?.trim() || t('No nickname'),
+      })}
       className='user-keys-panel'
     >
       <div className='flex flex-wrap items-center justify-between gap-3'>
         <div className='flex items-center gap-2'>
           <KeyRound className='size-4' aria-hidden='true' />
           <h3 className='text-sm font-semibold'>
-            {t('API keys for {{user}}', { user: user.username })}
+            {t('API keys for {{user}}', {
+              user: user.display_name?.trim() || t('No nickname'),
+            })}
           </h3>
         </div>
         <Button
@@ -197,7 +201,7 @@ function UserTokenResults({
         title: t('Verify administrator identity'),
         description: t('Confirm {{action}} for {{user}} / {{key}}.', {
           action: t(actionLabels[action]),
-          user: user.username,
+          user: user.display_name?.trim() || t('No nickname'),
           key: token.name,
         }),
       })
@@ -426,7 +430,7 @@ function UserTokenResults({
         )}
         desc={t('Change the API key {{key}} belonging to {{user}}?', {
           key: confirm?.name,
-          user: user.username,
+          user: user.display_name?.trim() || t('No nickname'),
         })}
         confirmText={t(confirm?.status === 1 ? 'Disable' : 'Enable')}
         destructive={confirm?.status === 1}

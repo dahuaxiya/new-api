@@ -89,7 +89,12 @@ it.each([
     ...entry,
     actor_role: role,
     other: {
-      admin_info: { admin_username: 'literal-name', admin_role: role },
+      admin_info: {
+        admin_id: 1,
+        admin_username: 'literal-name',
+        admin_display_name: '管理员昵称',
+        admin_role: role,
+      },
       op: { action: 'channel.update', params: { id: 42, name: 'batch' } },
     },
   }
@@ -101,7 +106,7 @@ it.each([
   await userEvent.click(screen.getByRole('button', { name: '详情' }))
   const dialog = await screen.findByRole('dialog', { name: '日志详情' })
   expect(within(dialog).getByText(label)).toBeVisible()
-  expect(within(dialog).getByText('literal-name (ID: 1)')).toBeVisible()
+  expect(within(dialog).getAllByText('管理员昵称').length).toBeGreaterThan(0)
 })
 
 it('uses the returned authentication method for personal access records', async () => {
@@ -422,14 +427,18 @@ it.each([
     { count: 0, total: 3, status: 1 },
     ['Enabled', '0 / 3'],
   ],
-  ['user.create', { username: 'alice', role: 10 }, ['admin', 'alice']],
+  ['user.create', { username: 'alice', role: 10 }, ['管理员昵称', '目标昵称']],
 ])(
   'formats known parameters for %s without losing zero or false',
   async (action, params, values) => {
     const { dialog } = await openDetails({
       ...entry,
+      display_name: action === 'user.create' ? '目标昵称' : '',
       action,
-      other: { op: { action, params } },
+      other: {
+        admin_info: { admin_id: 1, admin_display_name: '管理员昵称' },
+        op: { action, params },
+      },
     })
     for (const value of values) {
       expect(
@@ -512,9 +521,7 @@ it.each([
   }
 )
 
-it('shows the quota target and committed balances before operator information', async () => {
-  const user = userEvent.setup()
-  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+it('shows the quota target nickname and committed balances without the user ID', async () => {
   const { dialog } = await openDetails({
     ...entry,
     action: 'user.quota_override',
@@ -524,6 +531,7 @@ it('shows the quota target and committed balances before operator information', 
         params: {
           target_user_id: 42,
           target_username: '1',
+          target_display_name: 'Target nickname',
           mode: 'override',
           requested_quota: -500000,
           from: 500000,
@@ -533,9 +541,9 @@ it('shows the quota target and committed balances before operator information', 
     },
   })
   expect(
-    within(dialog).getByText('Override quota for user “1” (ID: 42)')
+    within(dialog).getByText('Override quota for user “Target nickname”')
   ).toBeVisible()
-  const target = within(dialog).getByText('Target username')
+  const target = within(dialog).getByText('Nickname')
   const operator = within(dialog).getByText('Operator')
   expect(
     target.compareDocumentPosition(operator) & Node.DOCUMENT_POSITION_FOLLOWING
@@ -544,8 +552,8 @@ it('shows the quota target and committed balances before operator information', 
   expect(within(dialog).getByText('Quota after adjustment')).toBeVisible()
   expect(within(dialog).getByText('$1')).toBeVisible()
   expect(within(dialog).getAllByText('-$1')).toHaveLength(2)
-  await user.click(within(dialog).getByRole('button', { name: 'Copy User ID' }))
-  expect(copy).toHaveBeenCalledWith('42')
+  expect(within(dialog).queryByText('User ID')).not.toBeInTheDocument()
+  expect(dialog).not.toHaveTextContent('Target username')
 })
 
 it('shows failed quota attempts without claiming a balance change', async () => {
@@ -568,7 +576,9 @@ it('shows failed quota attempts without claiming a balance change', async () => 
     },
   })
   expect(within(dialog).getByText('Failed')).toBeVisible()
-  expect(within(dialog).getByText('Decrease user quota (ID: 42)')).toBeVisible()
+  expect(
+    within(dialog).getByText('Decrease user quota · Target not recorded')
+  ).toBeVisible()
   expect(
     within(dialog).getByText('Insufficient permission to adjust this user')
   ).toBeVisible()
@@ -594,7 +604,7 @@ it('distinguishes unchanged zero quota from missing or legacy balance metadata',
     },
     i18n.t
   )
-  expect(unchanged.summary).toBe('Override user quota (ID: 42)')
+  expect(unchanged.summary).toBe('Override user quota · Target not recorded')
   expect(unchanged.operation?.description).toBe(
     'Requested quota: $0 · Quota unchanged · $0 → $0'
   )
@@ -871,6 +881,8 @@ it('labels account operation parameters', async () => {
     },
     i18n.t
   )
+  expect(detail.summary).not.toContain('ID:')
+  expect(detail.summary).toContain('No nickname')
   expect(detail.fields).toEqual([
     { label: 'Legacy token', value: true },
     { label: 'Revoked access tokens', value: 2 },

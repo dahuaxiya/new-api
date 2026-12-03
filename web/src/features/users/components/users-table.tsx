@@ -143,6 +143,7 @@ export function UsersTable() {
   const keyControls = useMemo(
     () => ({
       expandedId,
+      retail,
       toggle: (id: number) =>
         setExpanded((prev) =>
           prev?.id === id && prev.context === contextKey
@@ -150,7 +151,7 @@ export function UsersTable() {
             : { id, context: contextKey }
         ),
     }),
-    [expandedId, contextKey]
+    [expandedId, contextKey, retail]
   )
   const allColumns = useUsersColumns(keyControls)
   const columns = useMemo(
@@ -182,7 +183,10 @@ export function UsersTable() {
     }
 
     return {
-      sort_by: activeSort.id as UserSortBy,
+      sort_by:
+        activeSort.id === 'username'
+          ? 'nickname'
+          : (activeSort.id as UserSortBy),
       sort_order: activeSort.desc ? 'desc' : 'asc',
     } as const
   }, [sorting])
@@ -405,7 +409,11 @@ export function UsersTable() {
               {t('Refresh data')}
             </Button>
           ),
-          searchPlaceholder: t('Filter by username, name or email...'),
+          searchPlaceholder: t(
+            retail
+              ? 'Filter by nickname, name or email...'
+              : 'Filter by username, name or email...'
+          ),
           searchDebounceMs: 500,
           filters: [
             {

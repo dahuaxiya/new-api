@@ -158,7 +158,9 @@ function buildTypeDetailSegments(
 ): DetailSegment[] {
   // Top-up, audit, and login logs can carry a localized operation descriptor.
   if (log.type === 1 || log.type === 3 || log.type === 7) {
-    const text = renderAuditContent(other, t) ?? renderLogContent(other, t)
+    const text =
+      renderAuditContent(other, t, log.display_name) ??
+      renderLogContent(other, t)
     return text ? [{ text }] : []
   }
 
@@ -590,7 +592,7 @@ export function useCommonLogsColumns(
         {
           id: 'user',
           header: t('User'),
-          accessorFn: (row) => row.username,
+          accessorFn: (row) => row.display_name,
           cell: function UserCell({ row }) {
             const {
               sensitiveVisible,
@@ -599,7 +601,8 @@ export function useCommonLogsColumns(
             } = useUsageLogsContext()
             const log = row.original
 
-            if (!log.username) return null
+            if (!log.user_id) return null
+            const nick = log.display_name?.trim() || t('No nickname')
 
             return (
               <button
@@ -618,14 +621,10 @@ export function useCommonLogsColumns(
                       !sensitiveVisible && 'bg-muted text-muted-foreground'
                     )}
                     style={
-                      sensitiveVisible
-                        ? getUserAvatarStyle(log.username)
-                        : undefined
+                      sensitiveVisible ? getUserAvatarStyle(nick) : undefined
                     }
                   >
-                    {sensitiveVisible
-                      ? getUserAvatarFallback(log.username)
-                      : '•'}
+                    {sensitiveVisible ? getUserAvatarFallback(nick) : '•'}
                   </AvatarFallback>
                 </Avatar>
                 <TooltipProvider delay={300}>
@@ -635,10 +634,10 @@ export function useCommonLogsColumns(
                         <span className='text-muted-foreground max-w-[100px] truncate text-sm hover:underline' />
                       }
                     >
-                      {sensitiveVisible ? log.username : '••••'}
+                      {sensitiveVisible ? nick : '••••'}
                     </TooltipTrigger>
-                    {sensitiveVisible && log.username.length > 12 && (
-                      <TooltipContent side='top'>{log.username}</TooltipContent>
+                    {sensitiveVisible && nick.length > 12 && (
+                      <TooltipContent side='top'>{nick}</TooltipContent>
                     )}
                   </Tooltip>
                 </TooltipProvider>

@@ -30,6 +30,8 @@ export const usageLogSchema = z.object({
   type: z.number(),
   content: z.string(),
   username: z.string().default(''),
+  display_name: z.string().optional(),
+  admin_display_name: z.string().optional(),
   token_name: z.string().default(''),
   model_name: z.string().default(''),
   quota: z.number().default(0),

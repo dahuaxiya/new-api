@@ -25,10 +25,11 @@ type AuditOperation struct {
 }
 
 type AuditAdminInfo struct {
-	AdminID       int    `json:"admin_id,omitempty"`
-	AdminUsername string `json:"admin_username,omitempty"`
-	AdminRole     int    `json:"admin_role,omitempty"`
-	AuthMethod    string `json:"auth_method,omitempty"`
+	AdminID          int    `json:"admin_id,omitempty"`
+	AdminUsername    string `json:"admin_username,omitempty"`
+	AdminDisplayName string `json:"admin_display_name,omitempty"`
+	AdminRole        int    `json:"admin_role,omitempty"`
+	AuthMethod       string `json:"auth_method,omitempty"`
 }
 
 type AuditRequestInfo struct {

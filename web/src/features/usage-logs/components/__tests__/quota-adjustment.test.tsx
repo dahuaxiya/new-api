@@ -93,7 +93,8 @@ const cases = [
     action: 'user.quota_add',
     params: {
       target_user_id: 42,
-      target_username: 'quota-owner',
+      target_display_name: '额度用户',
+      target_username: 'must-not-display',
       mode: 'add',
       requested_quota: 500000,
       quota: 500000,
@@ -101,8 +102,8 @@ const cases = [
       to: 1000000,
     },
     english:
-      'Increase quota for user “quota-owner” (ID: 42) · Requested quota: $1 · $1 → $2',
-    chinese: '增加用户「quota-owner」的额度（ID: 42） · 请求数额：$1 · $1 → $2',
+      'Increase quota for user “额度用户” · Requested quota: $1 · $1 → $2',
+    chinese: '增加用户「额度用户」的额度 · 请求数额：$1 · $1 → $2',
   },
   {
     action: 'user.quota_add',
@@ -202,7 +203,8 @@ describe('quota adjustment log localization', () => {
       expect(screen.queryByText('English export fallback')).toBeNull()
       if ('target_user_id' in scenario.params) {
         const dialog = within(screen.getByRole('dialog'))
-        expect(dialog.getByText('quota-owner')).toBeVisible()
+        expect(dialog.getByText('额度用户')).toBeVisible()
+        expect(dialog.queryByText('must-not-display')).toBeNull()
         expect(dialog.getByText('调整前额度')).toBeVisible()
         expect(dialog.getByText('调整后额度')).toBeVisible()
       }

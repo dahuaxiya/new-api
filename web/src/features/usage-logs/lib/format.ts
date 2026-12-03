@@ -476,15 +476,16 @@ const AUDIT_TEMPLATES: Record<string, string> = {
 
   login: 'Logged in successfully via {{method}}',
   // User management
-  'user.create': 'Created user {{username}} (role {{role}})',
-  'user.update': 'Updated user {{username}} (ID: {{id}})',
-  'user.delete': 'Deleted user {{username}} (ID: {{id}})',
+  'user.create': 'Created user {{target_display_name}} (role {{role}})',
+  'user.update': 'Updated user {{target_display_name}}',
+  'user.delete': 'Deleted user {{target_display_name}}',
   'user.account_delete': 'Account deletion',
-  'user.manage': 'Performed {{action}} on user {{username}} (ID: {{id}})',
+  'user.manage': 'Performed {{action}} on user {{target_display_name}}',
   'user.quota_add': 'Increased user quota by {{quota}}',
   'user.quota_subtract': 'Decreased user quota by {{quota}}',
   'user.quota_override': 'Overrode user quota from {{from}} to {{to}}',
-  'user.binding_clear': 'Cleared {{bindingType}} binding for user {{username}}',
+  'user.binding_clear':
+    'Cleared {{bindingType}} binding for user {{target_display_name}}',
   'user.2fa_disable': 'Force-disabled two-factor authentication for the user',
   'user.passkey_register': 'Registered a passkey',
   'user.passkey_delete': 'Deleted a passkey',
@@ -604,7 +605,8 @@ export function logTokenName(
  */
 export function renderAuditContent(
   other: LogOtherData | null | undefined,
-  t: (key: string, opts?: Record<string, unknown>) => string
+  t: (key: string, opts?: Record<string, unknown>) => string,
+  targetDisplayName?: string
 ): string | null {
   const op = other?.op
   if (!op?.action) return null
@@ -638,5 +640,18 @@ export function renderAuditContent(
     return `${quotaOperation.summary} · ${quotaOperation.description}`
   }
   const params = { ...op.params }
+  if (op.action.startsWith('user.')) {
+    // Account operation records can contain immutable login names and numeric
+    // target keys. Only the live nickname belongs in a user-facing summary.
+    params.target_display_name =
+      typeof params.target_display_name === 'string' &&
+      params.target_display_name.trim()
+        ? params.target_display_name.trim()
+        : targetDisplayName?.trim() || t('No nickname')
+    delete params.username
+    delete params.target_username
+    delete params.target_user_id
+    delete params.id
+  }
   return t(template, params)
 }

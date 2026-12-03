@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -568,14 +569,21 @@ func TestAccessTokenAuditsResultsAndExcludesBrowserSessions(t *testing.T) {
 
 func TestAuditIsolationVisibilityAndFailureContracts(t *testing.T) {
 	user, pat := setupAccessTokenAudit(t)
+	require.NoError(t, model.DB.Model(user).Update("display_name", "审计用户昵称").Error)
 	metadata := model.AuditOther{
 		Op:        &model.AuditOperation{Action: "generic"},
 		AdminInfo: &model.AuditAdminInfo{AdminID: 1},
 		RootInfo:  model.AuditFields{"private": "root-only"},
 	}
 	for _, owner := range []int{user.Id, user.Id + 1} {
-		model.RecordAuditLog(nil, model.AuditLog{ActorRole: common.RoleAdminUser, UserId: owner, Username: fmt.Sprint(owner), Category: model.AuditCategorySecurity, Success: false, Other: metadata})
+		model.RecordAuditLog(nil, model.AuditLog{ActorRole: common.RoleAdminUser, UserId: owner, Username: fmt.Sprint(owner), Category: model.AuditCategorySecurity, Success: owner == user.Id, Other: metadata})
 	}
+	// Historical self-service events can lack params; nickname enrichment must not panic on a nil map.
+	model.RecordAuditLog(nil, model.AuditLog{
+		ActorRole: common.RoleCommonUser, UserId: user.Id, Username: user.Username,
+		Category: model.AuditCategorySecurity, Action: "user.profile.update", Success: false,
+		Other: model.AuditOther{Op: &model.AuditOperation{Action: "user.profile.update"}},
+	})
 	router := gin.New()
 	router.Use(middleware.RequestId(), middleware.AccessTokenAudit())
 	router.GET("/api/audit/self", middleware.UserAuth(), GetAuditLogs)
@@ -593,6 +601,10 @@ func TestAuditIsolationVisibilityAndFailureContracts(t *testing.T) {
 	require.Equal(t, 1, result.Data.Total)
 	require.Len(t, result.Data.Items, 1)
 	assert.Equal(t, user.Id, result.Data.Items[0].UserId)
+	assert.Equal(t, "审计用户昵称", result.Data.Items[0].DisplayName)
+	targetName, ok := result.Data.Items[0].Other.Op.Params["target_display_name"].(json.RawMessage)
+	require.True(t, ok)
+	assert.JSONEq(t, `"审计用户昵称"`, string(targetName))
 	assert.NotContains(t, response.Body.String(), "admin_info")
 	assert.NotContains(t, response.Body.String(), "root-only")
 	var payload struct {
@@ -606,8 +618,17 @@ func TestAuditIsolationVisibilityAndFailureContracts(t *testing.T) {
 	require.Len(t, payload.Data.Items, 1)
 	assert.Contains(t, payload.Data.Items[0].Other, "op")
 	require.NoError(t, authz.SetUserPermissions(user.Id, authz.PermissionsMap{authz.ResourceAudit: {authz.ActionRead: true}}))
-	response = auditRequest(router, "GET", "/api/audit?category=security", pat)
-	assert.Contains(t, response.Body.String(), "admin_info")
+	response = auditRequest(router, "GET", "/api/audit?category=security&username="+fmt.Sprint(user.Id), pat)
+	var adminResult struct {
+		Data struct {
+			Items []model.AuditLog
+		}
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &adminResult))
+	require.Len(t, adminResult.Data.Items, 1)
+	assert.Equal(t, "审计用户昵称", adminResult.Data.Items[0].DisplayName)
+	require.NotNil(t, adminResult.Data.Items[0].Other.AdminInfo)
+	assert.Equal(t, "审计用户昵称", adminResult.Data.Items[0].Other.AdminInfo.AdminDisplayName)
 	assert.NotContains(t, response.Body.String(), "root-only")
 	for _, query := range []string{"success=bad", "category=bad", "token_ref=secret", "start_timestamp=-1", "start_timestamp=2&end_timestamp=1", "p=-1", "page_size=-1"} {
 		assert.Contains(t, auditRequest(router, "GET", "/api/audit/self?"+query, pat).Body.String(), `"success":false`)

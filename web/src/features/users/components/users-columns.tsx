@@ -49,6 +49,7 @@ import { UserQuotaCell } from './user-quota-cell'
 export function useUsersColumns(keys?: {
   expandedId: number | null
   toggle: (id: number) => void
+  retail?: boolean
 }): ColumnDef<User>[] {
   const actor = useAuthStore((s) => s.auth.user)
   const { t } = useTranslation()
@@ -84,21 +85,21 @@ export function useUsersColumns(keys?: {
       },
       {
         accessorKey: 'username',
-        header: t('Username'),
+        header: t('Nickname'),
         cell: ({ row }) => {
-          const username = row.getValue('username') as string
-          const displayName = row.original.display_name
+          const displayName =
+            row.original.display_name?.trim() || t('No nickname')
           const remark = row.original.remark
 
           return (
             <div className='users-identity'>
               <span className='users-avatar' aria-hidden='true'>
-                {username.slice(0, 1).toUpperCase()}
+                {displayName.slice(0, 1).toUpperCase()}
               </span>
               <div className='min-w-0 space-y-1'>
                 <div className='flex items-center gap-2'>
                   <LongText className='max-w-[160px] text-sm font-semibold'>
-                    {username}
+                    {displayName}
                   </LongText>
                   {remark && (
                     <Tooltip>
@@ -120,20 +121,11 @@ export function useUsersColumns(keys?: {
                   )}
                 </div>
                 <p className='text-muted-foreground text-xs'>
-                  #{row.original.id} ·{' '}
                   {t(
                     USER_ROLES[row.original.role as keyof typeof USER_ROLES]
                       ?.labelKey || 'User'
                   )}
                 </p>
-                {displayName && displayName !== username && (
-                  <div
-                    data-table-text='secondary'
-                    className='text-muted-foreground max-w-[180px] text-xs font-normal'
-                  >
-                    <LongText>{displayName}</LongText>
-                  </div>
-                )}
               </div>
             </div>
           )
@@ -264,7 +256,18 @@ export function useUsersColumns(keys?: {
       {
         id: 'actions',
         header: () => t('Actions'),
-        cell: ({ row }) => <DataTableRowActions row={row} />,
+        cell: ({ row }) => (
+          <DataTableRowActions
+            row={row}
+            walletVisible={
+              !!keys?.retail &&
+              !!actor &&
+              (actor.role === 100 ||
+                actor.id === row.original.id ||
+                actor.role > row.original.role)
+            }
+          />
+        ),
         meta: { pinned: 'right' as const },
       },
     ],

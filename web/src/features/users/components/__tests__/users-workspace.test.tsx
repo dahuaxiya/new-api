@@ -182,7 +182,7 @@ function MobileFixture() {
   const columns = useUsersColumns()
   const user: User = {
     id: 2,
-    username: 'user-with-a-long-name-for-mobile',
+    username: 'Example',
     display_name: 'Example',
     role: 1,
     status: 1,
@@ -210,9 +210,7 @@ function MobileFixture() {
 
 it('手机卡片显示真实状态并通过原管理入口选中正确用户', () => {
   renderWorkspace(<MobileFixture />)
-  expect(
-    screen.getByRole('article', { name: 'user-with-a-long-name-for-mobile' })
-  ).toBeInTheDocument()
+  expect(screen.getByRole('article', { name: 'Example' })).toBeInTheDocument()
   expect(screen.getByText('Hosting term not set')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: /^Manage$/ }))
   expect(screen.getByText('Editing user 2')).toBeInTheDocument()

@@ -97,7 +97,7 @@ export function HostingUserActivity(props: { user: User }) {
                 | undefined
               const params = op?.params || {}
               const admin = row.other?.admin_info as
-                | { admin_username?: string }
+                | { admin_display_name?: string }
                 | undefined
               let endLabel = t('Permanent hosting')
               if (params.ends_at !== HOSTING_PERMANENT_END) {
@@ -113,7 +113,9 @@ export function HostingUserActivity(props: { user: User }) {
                 >
                   <p>
                     {new Date(row.created_at * 1000).toLocaleString(locale)} ·{' '}
-                    {admin?.admin_username || row.username}
+                    {admin?.admin_display_name?.trim() ||
+                      row.display_name?.trim() ||
+                      t('No nickname')}
                   </p>
                   <p>
                     {t(

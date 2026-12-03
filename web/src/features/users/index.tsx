@@ -46,7 +46,7 @@ function UsersContent() {
   const { t } = useTranslation()
   const { status } = useStatus()
   const retail = status?.site_mode === 'retail'
-  const { open, setOpen, currentRow } = useUsers()
+  const { open, setOpen, currentRow, setCurrentRow } = useUsers()
   const search = route.useSearch()
   const navigate = route.useNavigate()
   const isRoot = useAuthStore((s) => s.auth.user?.role === ROLE.SUPER_ADMIN)
@@ -78,7 +78,7 @@ function UsersContent() {
   }, [search.resources, isRoot, navigate])
 
   // Mount a fresh ledger per owner so an open transaction or pagination cursor cannot survive a user switch.
-  if (retail && open === 'wallet' && currentRow)
+  if (retail && open === 'wallet' && currentRow) {
     return (
       <>
         <div className='px-4 pt-3'>
@@ -89,8 +89,9 @@ function UsersContent() {
         <WalletLedger key={currentRow.id} owner={currentRow} />
       </>
     )
-  // Financial records share the logs page layout. The user-list workspace overrides the brand palette locally.
-  if (tab === 'recharges' || tab === 'recharge-stream')
+  }
+  // 充值记录沿用使用日志的页面布局。
+  if (tab === 'recharges' || tab === 'recharge-stream') {
     return (
       <RechargeWorkspace
         view={tab}
@@ -102,10 +103,11 @@ function UsersContent() {
         }
       />
     )
+  }
   return (
     <>
       <SectionPageLayout
-        className='users-workspace'
+        className={retail ? 'luobo-workspace' : 'users-workspace'}
         stackActionsOnMobile
         description={t(
           retail
@@ -124,19 +126,16 @@ function UsersContent() {
           <div className='flex min-h-0 flex-1 flex-col gap-4'>
             <Tabs
               value={tab}
-              onValueChange={(value) =>
-                navigate({
-                  search: (prev) => ({
-                    ...prev,
-                    tab:
-                      value === 'usage'
-                        ? 'usage'
-                        : value === 'recharges' && retail
-                          ? 'recharge-stream'
-                          : 'list',
-                  }),
+              onValueChange={(value) => {
+                let nextTab: 'list' | 'usage' | 'recharge-stream' = 'list'
+                if (value === 'usage') nextTab = 'usage'
+                else if (value === 'recharges' && retail) {
+                  nextTab = 'recharge-stream'
+                }
+                void navigate({
+                  search: (prev) => ({ ...prev, tab: nextTab }),
                 })
-              }
+              }}
             >
               <TabsList variant='line'>
                 <TabsTrigger value='list'>{t('User list')}</TabsTrigger>
@@ -148,7 +147,21 @@ function UsersContent() {
                 )}
               </TabsList>
             </Tabs>
-            {tab === 'usage' ? <UserUsageOverview embedded /> : <UsersTable />}
+            {tab === 'usage' ? (
+              <UserUsageOverview
+                embedded
+                onWallet={
+                  retail
+                    ? (user) => {
+                        setCurrentRow(user)
+                        setOpen('wallet')
+                      }
+                    : undefined
+                }
+              />
+            ) : (
+              <UsersTable />
+            )}
           </div>
         </SectionPageLayout.Content>
       </SectionPageLayout>

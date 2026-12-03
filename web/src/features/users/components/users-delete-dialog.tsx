@@ -52,7 +52,7 @@ export function UsersDeleteDialog() {
         title: t('Verify to delete user'),
         description: t(
           'Confirm your identity before permanently deleting the account {{username}}.',
-          { username: currentRow.username }
+          { username: currentRow.display_name?.trim() || t('No nickname') }
         ),
       })
       if (!proof) return
@@ -82,7 +82,9 @@ export function UsersDeleteDialog() {
       desc={
         <>
           {t('This will permanently delete user')}{' '}
-          <span className='font-semibold'>{currentRow?.username}</span>
+          <span className='font-semibold'>
+            {currentRow?.display_name?.trim() || t('No nickname')}
+          </span>
           {t('. This action cannot be undone.')}
         </>
       }

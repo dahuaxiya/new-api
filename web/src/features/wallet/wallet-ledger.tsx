@@ -135,7 +135,7 @@ function AlignedAmount({ value }: { value: string }) {
  */
 export function WalletLedger({
   owner,
-}: { owner?: { id: number; username: string } } = {}) {
+}: { owner?: { id: number; display_name: string } } = {}) {
   const [orders, setOrders] = useState(false)
   const { t, i18n } = useTranslation()
   const mobile = useIsMobile()
@@ -256,7 +256,7 @@ export function WalletLedger({
           <div>
             <h1 className='text-base font-bold tracking-tight sm:text-lg'>
               {owner
-                ? `${t('Wallet details')} · ${owner.username} #${owner.id}`
+                ? `${t('Wallet details')} · ${owner.display_name?.trim() || t('No nickname')}`
                 : t('Wallet')}
             </h1>
             <p>{t('Balance and recent activity')}</p>

@@ -311,7 +311,7 @@ async function renderUsersList(emptyInvitation = false) {
       </QueryClientProvider>
     </I18nextProvider>
   )
-  await screen.findByText('long-user-name-for-table-layout')
+  await screen.findByText('A display name')
   return get
 }
 
@@ -367,7 +367,7 @@ it('shows balance above usage on mobile cards in Chinese', async () => {
 it('unified rows keep unavailable hosting explicit and expose management in place', async () => {
   await renderUsersList(true)
   const row = screen.getByRole('row', {
-    name: /long-user-name-for-table-layout/,
+    name: /A display name/,
   })
   expect(within(row).getAllByText('Hosting status unavailable')).toHaveLength(3)
   expect(

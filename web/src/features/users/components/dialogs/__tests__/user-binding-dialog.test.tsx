@@ -106,6 +106,7 @@ const originalGetAnimations = Object.getOwnPropertyDescriptor(
 const user = {
   id: 7,
   username: 'bound-user',
+  display_name: '账户昵称',
   email: 'user@example.com',
   github_id: 'github-user',
   discord_id: 'discord-user',
@@ -223,7 +224,7 @@ describe('UserBindingDialog built-in bindings', () => {
       ['LinuxDO', 'linuxdo'],
     ] as const
 
-    await screen.findByText('bound-user (ID: 7)')
+    await screen.findByText('账户昵称')
     for (const [provider, bindingType] of expectedBindings) {
       fireEvent.click(findUnbindButton(provider))
       fireEvent.click(screen.getByRole('button', { name: 'Confirm Unbind' }))
@@ -266,7 +267,7 @@ describe('UserBindingDialog shared status updates', () => {
       <UserBindingDialog open userId={7} onOpenChange={() => undefined} />,
       queryClient
     )
-    await screen.findByText('bound-user (ID: 7)')
+    await screen.findByText('账户昵称')
     expect(
       screen.getByText('GitHub', { selector: 'span' }).parentElement
     ).toHaveTextContent('Disabled')
@@ -312,7 +313,7 @@ describe('UserBindingDialog shared status updates', () => {
         <UserBindingDialog open userId={7} onOpenChange={() => undefined} />
       )
       await waitFor(() => expect(get).toHaveBeenCalledWith('/api/status'))
-      expect(screen.queryByText('bound-user (ID: 7)')).not.toBeInTheDocument()
+      expect(screen.queryByText('账户昵称')).not.toBeInTheDocument()
       await act(async () => {
         if (outcome === 'success') {
           resolveStatus({
@@ -320,7 +321,7 @@ describe('UserBindingDialog shared status updates', () => {
           })
         } else rejectStatus(new Error('Status unavailable'))
       })
-      await screen.findByText('bound-user (ID: 7)')
+      await screen.findByText('账户昵称')
       expect(screen.getByText('github-user')).toBeInTheDocument()
     }
   )
@@ -344,7 +345,7 @@ describe('UserBindingDialog shared status updates', () => {
       <UserBindingDialog open userId={7} onOpenChange={() => undefined} />,
       queryClient
     )
-    await screen.findByText('bound-user (ID: 7)')
+    await screen.findByText('账户昵称')
     await waitFor(() =>
       expect(queryClient.getQueryState(STATUS_QUERY_KEY)?.status).toBe('error')
     )

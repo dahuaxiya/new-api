@@ -140,6 +140,7 @@ it('matches summaries to users, preserves unknown windows, and links to scoped l
   mockAPI()
   mount()
   const alice = await screen.findByLabelText('Usage for Alice')
+  expect(within(alice).getByText('Alice', { exact: true })).toBeTruthy()
   await within(alice).findByText('GPT remaining 40%')
   expect(within(alice).getByText('250')).toBeTruthy()
   expect(within(alice).getByText('3')).toBeTruthy()
@@ -163,6 +164,34 @@ it('matches summaries to users, preserves unknown windows, and links to scoped l
       'No saved usage summary for this period; check usage logs for recent requests.'
     )
   ).toBeTruthy()
+})
+
+/** 验证零售用户用量卡显示昵称，并将资金明细入口绑定到该用户账户。 */
+it('opens the selected user wallet from the retail usage overview by nickname', async () => {
+  const onWallet = vi.fn()
+  mockAPI()
+  client.setQueryData(['status'], { site_mode: 'retail' })
+  const root = createRootRoute({
+    component: () => <UserUsageOverview embedded onWallet={onWallet} />,
+  })
+  const router = createRouter({
+    routeTree: root,
+    history: createMemoryHistory({ initialEntries: ['/'] }),
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  )
+  const alice = await screen.findByLabelText('Usage for Alice')
+  const walletButton = await within(alice).findByRole('button', {
+    name: 'Wallet details',
+  })
+  expect(within(alice).queryByText(/^#?2$/)).toBeNull()
+  await userEvent.setup().click(walletButton)
+  expect(onWallet).toHaveBeenCalledWith(
+    expect.objectContaining({ id: 2, display_name: 'Alice' })
+  )
 })
 
 it('does not expose administrator data or send requests for an ordinary user', async () => {

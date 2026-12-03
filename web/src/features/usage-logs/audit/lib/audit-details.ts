@@ -129,7 +129,7 @@ export function auditFieldLabel(key: string, t: TFunction): string {
     case 'username':
       return t('Username')
     case 'target_user_id':
-      return t('User ID')
+      return t('Nickname')
     case 'plan_id':
       return t('Plan ID')
     case 'plan_title':
@@ -397,6 +397,13 @@ export function buildAuditDetails(
   const op = isAuditDetailObject(metadata.op) ? metadata.op : {}
   const action = typeof op.action === 'string' ? op.action : entry.action || ''
   const params = isAuditDetailObject(op.params) ? { ...op.params } : {}
+  const targetDisplayName =
+    (typeof params.target_display_name === 'string'
+      ? params.target_display_name.trim()
+      : '') ||
+    entry.display_name?.trim() ||
+    ''
+  const isUserAction = action.startsWith('user.')
   const tokenOperation = buildTokenAuditOperation(
     action,
     params,
@@ -413,6 +420,11 @@ export function buildAuditDetails(
   const summaryParams: NonNullable<NonNullable<LogOtherData['op']>['params']> =
     {}
   for (const [key, value] of Object.entries(params)) {
+    if (key === 'target_display_name' || key === 'target_username') continue
+    if (key === 'target_user_id') {
+      summaryParams.target_user_id = targetDisplayName || t('No nickname')
+      continue
+    }
     if (
       typeof value === 'string' ||
       typeof value === 'number' ||
@@ -426,9 +438,20 @@ export function buildAuditDetails(
       summaryParams[key] = value
     }
   }
+  if (isUserAction) {
+    // The actor name is not a safe fallback for a different account targeted by an admin action.
+    summaryParams.target_display_name = targetDisplayName || t('No nickname')
+    delete summaryParams.username
+    delete summaryParams.target_username
+    delete summaryParams.target_user_id
+    delete summaryParams.id
+  }
   if (typeof summaryParams.method === 'string') {
     summaryParams.method = loginMethodLabel(summaryParams.method, t)
   }
+  delete params.target_user_id
+  delete params.target_username
+  delete params.target_display_name
   if (
     typeof summaryParams.role === 'number' &&
     [0, 1, 10, 100].includes(summaryParams.role)
@@ -457,17 +480,15 @@ export function buildAuditDetails(
   const admin = isAuditDetailObject(metadata.admin_info)
     ? metadata.admin_info
     : {}
-  const actorName =
-    typeof admin.admin_username === 'string'
-      ? admin.admin_username
-      : entry.username
-  const actorId =
+  const adminActor =
     typeof admin.admin_id === 'number' || typeof admin.admin_id === 'string'
-      ? admin.admin_id
-      : entry.user_id
-  let actor = actorName
-  if (actorId) {
-    actor = actorName ? `${actorName} (ID: ${actorId})` : `ID: ${actorId}`
+  let actor = entry.display_name?.trim() || t('No nickname')
+  if (adminActor) {
+    actor =
+      typeof admin.admin_display_name === 'string' &&
+      admin.admin_display_name.trim()
+        ? admin.admin_display_name
+        : t('No nickname')
   }
   let actorRole = ''
   if ([1, 10, 100].includes(entry.actor_role)) {
@@ -481,18 +502,22 @@ export function buildAuditDetails(
   else if (authMethod === 'access_token') authentication = t('Access Token')
   else if (authMethod) authentication = loginMethodLabel(authMethod, t)
 
-  let targetName = ''
-  if (typeof params.name === 'string') targetName = params.name
-  else if (typeof params.username === 'string') targetName = params.username
+  let targetName = targetDisplayName
+  if (isUserAction) targetName = targetDisplayName || t('No nickname')
+  else if (!targetName && typeof params.name === 'string') {
+    targetName = params.name
+  } else if (!targetName && typeof params.username === 'string') {
+    targetName = params.username
+  }
   const targetId =
     typeof params.id === 'number' || typeof params.id === 'string'
       ? params.id
       : undefined
   let target = targetName
-  if (targetId !== undefined) {
+  if (targetId !== undefined && !isUserAction) {
     target = targetName ? `${targetName} (ID: ${targetId})` : `ID: ${targetId}`
   }
-  if (target) {
+  if (target || isUserAction) {
     delete params.id
     delete params.name
     delete params.username

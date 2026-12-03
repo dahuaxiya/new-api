@@ -218,7 +218,7 @@ export function UsersMutateDrawer({
             title: t('Verify to update user credentials'),
             description: t(
               'Confirm your identity before changing the account {{username}}.',
-              { username: currentRow.username }
+              { username: currentRow.display_name?.trim() || t('No nickname') }
             ),
           })
           if (!proof) return
@@ -299,12 +299,16 @@ export function UsersMutateDrawer({
       >
         <SheetContent
           className={sideDrawerContentClassName(
-            'users-workspace-drawer sm:max-w-[600px]'
+            retail
+              ? 'sm:max-w-[600px]'
+              : 'users-workspace-drawer sm:max-w-[600px]'
           )}
         >
           <SheetHeader className={sideDrawerHeaderClassName()}>
             <SheetTitle className='text-xl font-semibold'>
-              {isUpdate ? currentRow.username : `${t('Create')} ${t('User')}`}
+              {isUpdate
+                ? currentRow.display_name?.trim() || t('No nickname')
+                : `${t('Create')} ${t('User')}`}
             </SheetTitle>
             <SheetDescription>
               {isUpdate

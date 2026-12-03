@@ -55,12 +55,28 @@ func limitLogTimeRange(startTimestamp int64, endTimestamp int64) (int64, error) 
 	return startTimestamp, nil
 }
 
+// GetAllLogs returns the authorized page of usage logs with current nickname labels for visible accounts.
+// @param c Authenticated administrator request context with the page and log filters.
 func GetAllLogs(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
 	logs, total, err := model.GetAllLogs(logFilterFromQuery(c, true), pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	// 身份和权限仍使用原始 ID；显示昵称只从当前页涉及的账户读取，不修改持久化日志。
+	ids := make([]int, 0, len(logs))
+	for _, entry := range logs {
+		ids = append(ids, entry.UserId, model.LogAdminActorID(entry))
+	}
+	names, nameErr := model.PageAccountNames(ids)
+	if nameErr != nil {
+		common.ApiError(c, nameErr)
+		return
+	}
+	for _, entry := range logs {
+		entry.DisplayName = names[entry.UserId].DisplayName
+		entry.AdminDisplayName = names[model.LogAdminActorID(entry)].DisplayName
 	}
 	if c.GetInt("role") < common.RoleRootUser {
 		model.FormatAdminLogs(logs)

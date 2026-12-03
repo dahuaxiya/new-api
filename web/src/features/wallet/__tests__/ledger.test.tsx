@@ -139,7 +139,9 @@ it('keeps admin orders and outstanding holds scoped to the selected user', async
   })
   const router = createRouter({
     routeTree: createRootRoute({
-      component: () => <WalletLedger owner={{ id: 42, username: 'alice' }} />,
+      component: () => (
+        <WalletLedger owner={{ id: 42, display_name: 'Alice' }} />
+      ),
     }),
     history: createMemoryHistory(),
   })
@@ -150,6 +152,9 @@ it('keeps admin orders and outstanding holds scoped to the selected user', async
   )
   const user = userEvent.setup()
   try {
+    expect(
+      await screen.findByRole('heading', { name: 'Wallet details · Alice' })
+    ).toBeVisible()
     await user.click(
       await screen.findByRole('button', { name: /Awaiting settlement ¥1\.00/ })
     )
@@ -158,6 +163,8 @@ it('keeps admin orders and outstanding holds scoped to the selected user', async
     ).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Top-up history' }))
     const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Top-up history · Alice')).toBeVisible()
+    expect(dialog).not.toHaveTextContent('#42')
     expect(await within(dialog).findByText('WP-alice-only')).toBeVisible()
     expect(within(dialog).getByText('¥9.83')).toBeVisible()
     expect(
