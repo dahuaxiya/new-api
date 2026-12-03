@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -53,6 +54,7 @@ func registrationRequest(t *testing.T, method, path, ip, body string) *httptest.
 	router.GET("/api/verification", SendEmailVerification)
 	router.GET("/api/reset_password", SendPasswordResetEmail)
 	router.POST("/api/user/register", Register)
+	router.POST("/api/user/reset", ResetPassword)
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Forwarded-For", "198.51.100.222")
@@ -412,4 +414,34 @@ func TestRegistrationPolicyPermission(t *testing.T) {
 			require.Contains(t, response.Body.String(), model.RegistrationAbusePolicyKey)
 		}
 	}
+}
+
+// TestPasswordResetEmailRoundTrip exercises the actual mailbox and both reset endpoints for a legacy mixed-case address.
+func TestPasswordResetEmailRoundTrip(t *testing.T) {
+	mailbox := setupRegistrationTest(t)
+	const original = "Reset+Old@Example.com"
+	account := &model.User{Username: "resetmember", AffCode: "reset1", Email: original, Status: common.UserStatusEnabled}
+	require.NoError(t, model.DB.Create(account).Error)
+	response := registrationRequest(t, "GET", "/api/reset_password?email=reset%2Bold%40example.com", "203.0.113.5", "")
+	require.Contains(t, response.Body.String(), `"success":true`)
+	mailbox.mutex.Lock()
+	messages := append([]string(nil), mailbox.mail[original]...)
+	mailbox.mutex.Unlock()
+	require.Len(t, messages, 1)
+	token := regexp.MustCompile(`token=([a-f0-9]{32})`).FindStringSubmatch(messages[0])
+	require.Len(t, token, 2)
+	body, err := common.Marshal(PasswordResetRequest{Email: original, Token: token[1]})
+	require.NoError(t, err)
+	result := registrationRequest(t, "POST", "/api/user/reset", "203.0.113.5", string(body))
+	var reply struct {
+		Success bool
+		Data    string
+	}
+	require.NoError(t, common.Unmarshal(result.Body.Bytes(), &reply))
+	require.True(t, reply.Success)
+	require.NotEmpty(t, reply.Data)
+	saved := model.User{Username: account.Username, Password: reply.Data}
+	require.NoError(t, saved.ValidateAndFill())
+	require.Equal(t, account.Id, saved.Id)
+	require.Contains(t, registrationRequest(t, "POST", "/api/user/reset", "203.0.113.5", string(body)).Body.String(), `"success":false`)
 }
