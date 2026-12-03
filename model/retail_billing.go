@@ -37,11 +37,27 @@ type RetailCharge struct {
 // ReserveRetailCharge 同时检查并预留钱包及 Key 额度，任何一步失败均回滚。
 // 不使用异步批量余额写回，避免进程退出丢失预留来源。
 func ReserveRetailCharge(id string, userID, tokenID, quota int, snapshot string) error {
+	_, err := ReserveRetailChargeWithTrust(id, userID, tokenID, quota, snapshot, false)
+	return err
+}
+
+// ReserveRetailChargeWithTrust 供未启用零售价表的旧钱包路径使用，返回实际冻结额度。
+// 快照仍保留原价；免费调用与免预扣调用都需要凭据关闭订单。
+func ReserveRetailChargeWithTrust(id string, userID, tokenID, quota int, snapshot string, allowTrust bool) (int, error) {
 	if id == "" || len(id) > 80 || userID <= 0 || tokenID <= 0 || quota < 0 || quota > common.MaxWalletQuota {
-		return ErrRetailQuota
+		return 0, ErrRetailQuota
 	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		now := time.Now().Unix()
+		if allowTrust {
+			trusted, err := retailAdmissionWithoutHold(tx, userID, tokenID, quota, true)
+			if err != nil {
+				return err
+			}
+			if trusted {
+				quota = 0
+			}
+		}
 		charge := RetailCharge{ID: id, UserID: userID, TokenID: tokenID, Reserved: quota, Status: "reserved", PriceSnapshot: snapshot, CreatedAt: now, UpdatedAt: now}
 		if err := tx.Create(&charge).Error; err != nil {
 			return err
@@ -49,11 +65,15 @@ func ReserveRetailCharge(id string, userID, tokenID, quota int, snapshot string)
 		return reserveRetailWithBalance(tx, &charge)
 	})
 	invalidateRetailCaches(userID, tokenID)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return quota, nil
 }
 
-// applyRetailDelta 在调用方事务中调整余额；正数预扣必须满足余额及 Key 限额，负数只用于已持久化预留退款。
-func applyRetailDelta(tx *gorm.DB, userID, tokenID, delta int) error {
+// applyRetailDelta 在调用方事务中调整余额。settling 只用于已执行请求的尾款，
+// 此时 Key 可以记负额度；预扣和追加预留仍以钱包、Key 余额为准。
+func applyRetailDelta(tx *gorm.DB, userID, tokenID, delta int, settling bool) error {
 	if delta == 0 {
 		return nil
 	}
@@ -71,7 +91,7 @@ func applyRetailDelta(tx *gorm.DB, userID, tokenID, delta int) error {
 		return ErrRetailQuota
 	}
 	token := tx.Unscoped().Model(&Token{}).Where("id = ? AND user_id = ?", tokenID, userID)
-	if delta > 0 {
+	if delta > 0 && !settling {
 		token = token.Where("unlimited_quota = ? OR remain_quota >= ?", true, delta)
 	}
 	result = token.Updates(map[string]any{"remain_quota": gorm.Expr("remain_quota - ?", delta), "used_quota": gorm.Expr("used_quota + ?", delta), "accessed_time": time.Now().Unix()})
@@ -85,7 +105,7 @@ func applyRetailDelta(tx *gorm.DB, userID, tokenID, delta int) error {
 }
 
 // ChangeRetailCharge 追加预留或完成结算；状态锁保证重复完成、退款竞争最多一次影响余额。
-// actual 大于可扣额度时保留预留并报告待核对，不制造负余额或把失败结算误当退款。
+// 已执行请求不因 Key 限额拒付；钱包不足或违反冻结的业务预算时仍保留预留，供核对。
 func ChangeRetailCharge(id string, userID, tokenID, target int, finalStatus string) error {
 	if target < 0 || target > common.MaxWalletQuota || (finalStatus != "" && finalStatus != "settled" && finalStatus != "refunded") || finalStatus == "refunded" && target != 0 {
 		return ErrRetailSettlement
@@ -125,7 +145,7 @@ func ChangeRetailCharge(id string, userID, tokenID, target int, finalStatus stri
 				return err
 			}
 		}
-		if err := applyRetailDelta(tx, userID, tokenID, target-charge.Reserved); err != nil {
+		if err := applyRetailDelta(tx, userID, tokenID, target-charge.Reserved, finalStatus == "settled"); err != nil {
 			return err
 		}
 		updates := map[string]any{"updated_at": time.Now().Unix()}

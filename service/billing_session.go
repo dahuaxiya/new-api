@@ -466,10 +466,14 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 		if err != nil {
 			return nil, types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 		}
-		if err = model.ReserveRetailCharge(relayInfo.RequestId, relayInfo.UserId, relayInfo.TokenId, preConsumedQuota, string(snapshot)); err != nil {
+		// 旧版零售价表尚未开启时也按实际冻结额建立会话；图片或异步任务仍需全额预扣。
+		_, imageRequest := relayInfo.Request.(*dto.ImageRequest)
+		allowTrust := !relayInfo.ForcePreConsume && !imageRequest && relayInfo.ImageRequestCount == 0 && !relayInfo.PriceData.FreeModel && !relayInfo.PriceData.UsePrice
+		held, err := model.ReserveRetailChargeWithTrust(relayInfo.RequestId, relayInfo.UserId, relayInfo.TokenId, preConsumedQuota, string(snapshot), allowTrust)
+		if err != nil {
 			return nil, types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgRetailInsufficientQuota)), types.ErrorCodeInsufficientUserQuota, http.StatusForbidden, types.ErrOptionWithSkipRetry())
 		}
-		session := &BillingSession{retail: true, relayInfo: relayInfo, funding: &WalletFunding{userId: relayInfo.UserId}, preConsumedQuota: preConsumedQuota, lang: i18n.StatedLang(c)}
+		session := &BillingSession{retail: true, trusted: allowTrust && held == 0, relayInfo: relayInfo, funding: &WalletFunding{userId: relayInfo.UserId}, preConsumedQuota: held, lang: i18n.StatedLang(c)}
 		session.syncRelayInfo()
 		return session, nil
 	}

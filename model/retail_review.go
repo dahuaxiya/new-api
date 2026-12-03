@@ -35,7 +35,7 @@ func RefundStaleRetailCharge(id string, actorID, expectedReserved int, reason st
 		if charge.Status != "reserved" || charge.Reserved != expectedReserved || charge.UpdatedAt > time.Now().Unix()-86400 {
 			return ErrRetailSettlement
 		}
-		if err := applyRetailDelta(tx, charge.UserID, charge.TokenID, -charge.Reserved); err != nil {
+		if err := applyRetailDelta(tx, charge.UserID, charge.TokenID, -charge.Reserved, false); err != nil {
 			return err
 		}
 		if charge.PricingVersion > 0 {

@@ -263,14 +263,15 @@ func PrepareRetailPricing(c *gin.Context, info *relaycommon.RelayInfo) (bool, *t
 			}
 		}
 	}
-	quota, err := model.ReservePricedRetailCharge(info.RequestId, info.UserId, info.TokenId, quote)
+	estimate := quote.ReservedCNY
+	quota, err := model.ReservePricedRetailChargeWithTrust(info.RequestId, info.UserId, info.TokenId, quote, !info.ForcePreConsume)
 	if err != nil {
 		return true, retailRejection(c, "wallet", "reserve_charge", err)
 	}
 	info.RetailQuote = quote
 	info.TieredBillingSnapshot = nil
 	info.PriceData = hosttypes.PriceData{QuotaToPreConsume: quota, GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}}
-	session := &BillingSession{retail: true, relayInfo: info, funding: &WalletFunding{userId: info.UserId}, preConsumedQuota: quota}
+	session := &BillingSession{retail: true, trusted: quota == 0 && estimate != "0", relayInfo: info, funding: &WalletFunding{userId: info.UserId}, preConsumedQuota: quota}
 	info.Billing = session
 	session.syncRelayInfo()
 	c.Set("retail_price_guard", true)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/retailprice"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
@@ -440,13 +441,20 @@ func TestRetailPricingDatabases(t *testing.T) {
 			require.NoError(t, db.First(&keyBefore, token.Id).Error)
 			keyQuotaBefore := keyBefore.RemainQuota
 			require.NoError(t, db.Model(&keyBefore).Update("remain_quota", 0).Error)
-			require.ErrorIs(t, ChangeRetailCharge("supplement", user.Id, token.Id, supplementHeld+1, "settled"), ErrRetailQuota)
-			require.NoError(t, db.First(&before, user.Id).Error)
-			require.Equal(t, balanceBefore, before.Quota, "key failure must also roll back the wallet debit")
-			require.NoError(t, db.Model(&keyBefore).Update("remain_quota", keyQuotaBefore).Error)
 			for range 2 {
 				require.NoError(t, ChangeRetailCharge("supplement", user.Id, token.Id, supplementHeld+1, "settled"))
 			}
+			require.NoError(t, db.First(&before, user.Id).Error)
+			require.Equal(t, balanceBefore-1, before.Quota, "the wallet must pay the difference exactly once")
+			var exhausted Token
+			require.NoError(t, db.First(&exhausted, token.Id).Error)
+			require.Equal(t, -1, exhausted.RemainQuota)
+			require.Equal(t, keyBefore.UsedQuota+1, exhausted.UsedQuota)
+			_, err = ValidateUserToken(token.Key)
+			require.ErrorIs(t, err, ErrTokenInvalid)
+			_, err = ReservePricedRetailCharge("exhausted-key", user.Id, token.Id, small)
+			require.ErrorIs(t, err, ErrRetailQuota)
+			require.NoError(t, db.Model(&keyBefore).Update("remain_quota", keyQuotaBefore).Error)
 			var receipt RetailCharge
 			require.NoError(t, db.First(&receipt, "id = ?", "supplement").Error)
 			require.Equal(t, supplementHeld+1, receipt.Actual)
@@ -546,7 +554,74 @@ func TestRetailPricingDatabases(t *testing.T) {
 			require.NoError(t, db.Model(&RetailCharge{}).Where("id = ?", "group-empty-wallet").Count(&failedCount).Error)
 			require.Zero(t, failedCount)
 
+			verifyTrustedRetailAdmission(t, db, user.Id, token.Id, quota)
 		})
+	}
+}
+
+// verifyTrustedRetailAdmission 验证原版信任额度边界，以及零预扣凭据可以按实结算和安全退款。
+func verifyTrustedRetailAdmission(t *testing.T, db *gorm.DB, userID, tokenID, actual int) {
+	t.Helper()
+	settings := operation_setting.GetQuotaSetting()
+	oldTrust := settings.TrustQuotaUSD
+	t.Cleanup(func() { settings.TrustQuotaUSD = oldTrust })
+	const threshold = 250
+	settings.TrustQuotaUSD = float64(threshold) / common.QuotaPerUnit
+	// 预计费用 15，实扣 180。信任门槛与估价是两个检查，支付工具仍保留其独立预留。
+	for _, tc := range []struct {
+		id                       string
+		wallet, key, input, hold int
+		allowTrust, unlimited    bool
+		search                   bool
+	}{
+		{id: "trusted", wallet: 251, key: 251, input: 10, allowTrust: true},
+		{id: "equal-key", wallet: 251, key: 250, input: 10, allowTrust: true, hold: 15},
+		{id: "equal-wallet", wallet: 250, key: 251, input: 10, allowTrust: true, hold: 15},
+		{id: "force-preconsume", wallet: 251, key: 251, input: 10, hold: 15},
+		{id: "search", wallet: 251, key: 251, input: 10, allowTrust: true, search: true, hold: 20},
+		{id: "unlimited-key", wallet: 251, key: -1, input: 10, allowTrust: true, unlimited: true},
+		{id: "estimate-exceeds-wallet", wallet: 251, key: 251, input: 200, allowTrust: true, hold: -1},
+		{id: "empty-key", wallet: 251, key: 0, input: 10, allowTrust: true, hold: -1},
+		{id: "negative-key", wallet: 251, key: -1, input: 10, allowTrust: true, hold: -1},
+	} {
+		require.NoError(t, db.Model(&User{}).Where("id = ?", userID).Update("quota", tc.wallet).Error, tc.id)
+		require.NoError(t, db.Model(&Token{}).Where("id = ?", tokenID).Updates(map[string]any{
+			"remain_quota": tc.key, "unlimited_quota": tc.unlimited,
+		}).Error, tc.id)
+		quote, err := RetailQuoteWithInput(userID, tokenID, "gpt-4o", 20, tc.input, []int{101})
+		require.NoError(t, err, tc.id)
+		if tc.search {
+			quote.SearchLimit, quote.SearchUnitCNY, quote.ReservedCNY = 1, "0.00001", "0.00004"
+		}
+		hold, err := ReservePricedRetailChargeWithTrust(tc.id, userID, tokenID, quote, tc.allowTrust)
+		if tc.hold < 0 {
+			require.ErrorIs(t, err, ErrRetailQuota, tc.id)
+			var count int64
+			require.NoError(t, db.Model(&RetailCharge{}).Where("id = ?", tc.id).Count(&count).Error)
+			require.Zero(t, count, tc.id)
+			continue
+		}
+		require.NoError(t, err, tc.id)
+		require.Equal(t, tc.hold, hold, tc.id)
+		if tc.id == "trusted" {
+			var charge RetailCharge
+			require.NoError(t, db.First(&charge, "id = ?", tc.id).Error)
+			require.Equal(t, "0", charge.ReservedCNY)
+			require.Positive(t, charge.PricingVersion)
+			require.Equal(t, "reserved", charge.Status)
+			for range 2 {
+				require.NoError(t, ChangeRetailCharge(tc.id, userID, tokenID, actual, "settled"))
+			}
+			var owner User
+			require.NoError(t, db.First(&owner, userID).Error)
+			assert.Equal(t, tc.wallet-actual, owner.Quota)
+			require.NoError(t, db.First(&charge, "id = ?", tc.id).Error)
+			assert.Equal(t, "0.00036", charge.ActualCNY)
+		} else {
+			for range 2 {
+				require.NoError(t, ChangeRetailCharge(tc.id, userID, tokenID, 0, "refunded"), tc.id)
+			}
+		}
 	}
 }
 
@@ -719,20 +794,20 @@ func TestRetailKeyLifetimeCap(t *testing.T) {
 			require.NoError(t, db.Create(&user).Error)
 			key := Token{UserId: user.Id, Key: "cap-test-only", ServiceMode: TokenServiceRetail, UnlimitedQuota: true, ExpiredTime: -1}
 			require.NoError(t, key.Insert())
-			require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return applyRetailDelta(tx, user.Id, key.Id, 30) }))
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return applyRetailDelta(tx, user.Id, key.Id, 30, false) }))
 			key.UnlimitedQuota = false
 			cap := 100
 			require.NoError(t, key.UpdateRetailSettings(&cap, false))
 			require.Equal(t, 70, key.RemainQuota)
-			require.ErrorIs(t, db.Transaction(func(tx *gorm.DB) error { return applyRetailDelta(tx, user.Id, key.Id, 71) }), ErrRetailQuota)
+			require.ErrorIs(t, db.Transaction(func(tx *gorm.DB) error { return applyRetailDelta(tx, user.Id, key.Id, 71, false) }), ErrRetailQuota)
 			cap = 29
 			require.Error(t, key.UpdateRetailSettings(&cap, false))
 			require.NoError(t, db.First(&user, user.Id).Error)
 			require.Equal(t, 970, user.Quota)
-			require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return applyRetailDelta(tx, user.Id, key.Id, 70) }))
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return applyRetailDelta(tx, user.Id, key.Id, 70, false) }))
 			_, err := ValidateUserToken(key.Key)
 			require.Error(t, err)
-			require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return applyRetailDelta(tx, user.Id, key.Id, -10) }))
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return applyRetailDelta(tx, user.Id, key.Id, -10, false) }))
 			_, err = ValidateUserToken(key.Key)
 			require.NoError(t, err)
 			key.Status = common.TokenStatusDisabled

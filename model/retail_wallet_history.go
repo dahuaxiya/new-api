@@ -24,7 +24,7 @@ func saveRetailBalanceSnapshot(tx *gorm.DB, record any, userID int, column strin
 
 // reserveRetailWithBalance records the actual wallet result only after both wallet and API-key reservations succeed.
 func reserveRetailWithBalance(tx *gorm.DB, charge *RetailCharge) error {
-	if err := applyRetailDelta(tx, charge.UserID, charge.TokenID, charge.Reserved); err != nil {
+	if err := applyRetailDelta(tx, charge.UserID, charge.TokenID, charge.Reserved, false); err != nil {
 		return err
 	}
 	return saveRetailBalanceSnapshot(tx, charge, charge.UserID, "held_balance")

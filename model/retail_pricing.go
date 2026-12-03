@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/retailprice"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/retail_setting"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -400,9 +402,14 @@ func RetailCNYQuota(amount decimal.Decimal, walletRate string) (int, decimal.Dec
 	return quota, actual, nil
 }
 
-// ReservePricedRetailCharge atomically revalidates price/permissions and reserves actual wallet funds.
-// Legacy explicit budgets remain enforced; group-only pricing keeps the settlement ledger without a customer budget.
+// ReservePricedRetailCharge 重新验证报价并按完整估价预扣；适用于必须保留预扣的调用方（例如视频任务）。
 func ReservePricedRetailCharge(id string, userID, tokenID int, quote *retailprice.Quote) (int, error) {
+	return ReservePricedRetailChargeWithTrust(id, userID, tokenID, quote, false)
+}
+
+// ReservePricedRetailChargeWithTrust 原子验证报价、准入和预扣；信任额度仅适用于
+// 无付费工具的分组文本。allowTrust 由调用方决定，异步和其他强制预扣请求必须传 false。
+func ReservePricedRetailChargeWithTrust(id string, userID, tokenID int, quote *retailprice.Quote, allowTrust bool) (int, error) {
 	amount, err := retailprice.Amount(quote.ReservedCNY)
 	if err != nil {
 		return 0, err
@@ -471,13 +478,27 @@ func ReservePricedRetailCharge(id string, userID, tokenID int, quote *retailpric
 		if fresh.ProductID != quote.ProductID || fresh.EstimatedTextHold != quote.EstimatedTextHold || fresh.ActualTextUsage != quote.ActualTextUsage || fresh.RequestCapCNY != quote.RequestCapCNY || fresh.DailyCapCNY != quote.DailyCapCNY {
 			return retailprice.ErrAccess
 		}
+		// 已免预扣的旧报价不能作为另一笔请求的零估价重新使用；新请求应独立报价。
+		if quota == 0 && fresh.ReservedCNY != "0" {
+			return ErrRetailPriceConflict
+		}
 		limit, _ := retailprice.Amount(policy.MaxRequestCNY)
 		if !policy.GroupCurrent && amount.GreaterThan(limit) {
 			return retailprice.ErrBudget
 		}
+		trustEligible := allowTrust && policy.GroupCurrent && fresh.EstimatedTextHold &&
+			quote.ImageToolLimit == 0 && quote.SearchLimit == 0
+		if trustEligible || quota == 0 {
+			trusted, err := retailAdmissionWithoutHold(tx, userID, tokenID, quota, trustEligible)
+			if err != nil {
+				return err
+			}
+			if trusted {
+				quota, amount = 0, decimal.Zero
+			}
+		}
 		// Keep the reservation ledger for settlement/refund idempotency in both modes.
-		// Group pricing has no customer daily cap; applyRetailDelta still locks and
-		// enforces the actual wallet balance and any existing token quota.
+		// 免预扣也保留冻结报价和零金额凭据，完成时用同一事务结算及防重。
 		day := time.Now().UTC().Format("2006-01-02")
 		budgetID := fmt.Sprintf("%d/%s", tokenID, day)
 		budget := RetailPriceBudget{ID: budgetID, Reserved: "0", Spent: "0"}
@@ -502,8 +523,9 @@ func ReservePricedRetailCharge(id string, userID, tokenID int, quote *retailpric
 		if err := tx.Model(&budget).Update("reserved", reserved.Add(amount).String()).Error; err != nil {
 			return err
 		}
-		quote.ReservedCNY = amount.String()
-		payload, err := common.Marshal(quote)
+		frozen := *quote
+		frozen.ReservedCNY = amount.String()
+		payload, err := common.Marshal(&frozen)
 		if err != nil {
 			return err
 		}
@@ -515,7 +537,40 @@ func ReservePricedRetailCharge(id string, userID, tokenID int, quote *retailpric
 		return reserveRetailWithBalance(tx, &charge)
 	})
 	invalidateRetailCaches(userID, tokenID)
-	return quota, err
+	if err != nil {
+		return 0, err
+	}
+	quote.ReservedCNY = amount.String()
+	return quota, nil
+}
+
+// retailAdmissionWithoutHold 校验零预扣也必须满足的准入条件，并判断能否免预扣。
+// 按扣款路径相同的顺序锁钱包和 Key；检查数据库现值，不能用认证时的缓存余额做决定。
+func retailAdmissionWithoutHold(tx *gorm.DB, userID, tokenID, estimate int, allowTrust bool) (bool, error) {
+	var user User
+	if err := lockForUpdate(tx).Select("quota").First(&user, userID).Error; err != nil {
+		return false, err
+	}
+	// 与原版一致：即使最终预扣为零，钱包也须为正且足以覆盖预计费用。
+	if user.Quota <= 0 || user.Quota < estimate {
+		return false, ErrRetailQuota
+	}
+	var token Token
+	if err := lockForUpdate(tx).Select("remain_quota", "unlimited_quota", "status", "expired_time").
+		First(&token, "id = ? AND user_id = ?", tokenID, userID).Error; err != nil {
+		return false, err
+	}
+	if token.Status != common.TokenStatusEnabled || token.ExpiredTime != -1 && token.ExpiredTime < time.Now().Unix() {
+		return false, retailprice.ErrAccess
+	}
+	if !token.UnlimitedQuota && token.RemainQuota <= 0 {
+		return false, ErrRetailQuota
+	}
+	threshold := operation_setting.GetQuotaSetting().TrustQuotaUSD * common.QuotaPerUnit
+	if !allowTrust || threshold <= 0 || math.IsNaN(threshold) || math.IsInf(threshold, 0) {
+		return false, nil
+	}
+	return float64(user.Quota) > threshold && (token.UnlimitedQuota || float64(token.RemainQuota) > threshold), nil
 }
 
 // settleRetailPriceBudget releases the original day's reservation, even after midnight or a policy change.
