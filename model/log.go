@@ -55,30 +55,31 @@ func sanitizeClickHouseLikePattern(input string) (string, error) {
 }
 
 type Log struct {
-	Id                int    `json:"id" gorm:"index:idx_created_at_id,priority:2;index:idx_user_id_id,priority:2"`
-	UserId            int    `json:"user_id" gorm:"index;index:idx_user_id_id,priority:1"`
-	CreatedAt         int64  `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:1;index:idx_created_at_type"`
-	Type              int    `json:"type" gorm:"index:idx_created_at_type"`
-	Content           string `json:"content"`
-	Username          string `json:"username" gorm:"index;index:index_username_model_name,priority:2;default:''"`
-	DisplayName       string `json:"display_name,omitempty" gorm:"-"`
-	AdminDisplayName  string `json:"admin_display_name,omitempty" gorm:"-"`
-	TokenName         string `json:"token_name" gorm:"index;default:''"`
-	ModelName         string `json:"model_name" gorm:"index;index:index_username_model_name,priority:1;default:''"`
-	Quota             int    `json:"quota" gorm:"default:0"`
-	PromptTokens      int    `json:"prompt_tokens" gorm:"default:0"`
-	CompletionTokens  int    `json:"completion_tokens" gorm:"default:0"`
-	UseTime           int    `json:"use_time" gorm:"default:0"`
-	IsStream          bool   `json:"is_stream"`
-	ChannelId         int    `json:"channel" gorm:"index"`
-	ChannelName       string `json:"channel_name" gorm:"->"`
-	TokenId           int    `json:"token_id" gorm:"default:0;index"`
-	Group             string `json:"group" gorm:"index"`
-	Ip                string `json:"ip" gorm:"index;default:''"`
-	RequestId         string `json:"request_id,omitempty" gorm:"type:varchar(64);index:idx_logs_request_id;default:''"`
-	UpstreamRequestId string `json:"upstream_request_id,omitempty" gorm:"type:varchar(128);index:idx_logs_upstream_request_id;default:''"`
-	SessionId         string `json:"session_id,omitempty" gorm:"type:varchar(128);index:idx_logs_session_id;default:''"`
-	Other             string `json:"other"`
+	DeletedAt         gorm.DeletedAt `json:"-" gorm:"index"`
+	Id                int            `json:"id" gorm:"index:idx_created_at_id,priority:2;index:idx_user_id_id,priority:2"`
+	UserId            int            `json:"user_id" gorm:"index;index:idx_user_id_id,priority:1"`
+	CreatedAt         int64          `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:1;index:idx_created_at_type"`
+	Type              int            `json:"type" gorm:"index:idx_created_at_type"`
+	Content           string         `json:"content"`
+	Username          string         `json:"username" gorm:"index;index:index_username_model_name,priority:2;default:''"`
+	DisplayName       string         `json:"display_name,omitempty" gorm:"-"`
+	AdminDisplayName  string         `json:"admin_display_name,omitempty" gorm:"-"`
+	TokenName         string         `json:"token_name" gorm:"index;default:''"`
+	ModelName         string         `json:"model_name" gorm:"index;index:index_username_model_name,priority:1;default:''"`
+	Quota             int            `json:"quota" gorm:"default:0"`
+	PromptTokens      int            `json:"prompt_tokens" gorm:"default:0"`
+	CompletionTokens  int            `json:"completion_tokens" gorm:"default:0"`
+	UseTime           int            `json:"use_time" gorm:"default:0"`
+	IsStream          bool           `json:"is_stream"`
+	ChannelId         int            `json:"channel" gorm:"index"`
+	ChannelName       string         `json:"channel_name" gorm:"->"`
+	TokenId           int            `json:"token_id" gorm:"default:0;index"`
+	Group             string         `json:"group" gorm:"index"`
+	Ip                string         `json:"ip" gorm:"index;default:''"`
+	RequestId         string         `json:"request_id,omitempty" gorm:"type:varchar(64);index:idx_logs_request_id;default:''"`
+	UpstreamRequestId string         `json:"upstream_request_id,omitempty" gorm:"type:varchar(128);index:idx_logs_upstream_request_id;default:''"`
+	SessionId         string         `json:"session_id,omitempty" gorm:"type:varchar(128);index:idx_logs_session_id;default:''"`
+	Other             string         `json:"other"`
 }
 
 // don't use iota, avoid change log type value
@@ -718,10 +719,10 @@ func filterLogSession(tx *gorm.DB, id string) *gorm.DB {
 
 // SumUsedQuota 统计匹配的额度与近期速率；个人查询必须提供已认证的账号 ID。
 func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, sessionID string, ownerID *int) (stat Stat, err error) {
-	tx := LOG_DB.Table("logs").Select("COALESCE(sum(quota), 0) quota")
+	tx := LOG_DB.Model(&Log{}).Select("COALESCE(sum(quota), 0) quota")
 
 	// 为rpm和tpm创建单独的查询
-	rpmTpmQuery := LOG_DB.Table("logs").Select("count(*) rpm, COALESCE(sum(prompt_tokens), 0) + COALESCE(sum(completion_tokens), 0) tpm")
+	rpmTpmQuery := LOG_DB.Model(&Log{}).Select("count(*) rpm, COALESCE(sum(prompt_tokens), 0) + COALESCE(sum(completion_tokens), 0) tpm")
 
 	if tx, err = applyExplicitLogTextFilter(tx, "username", username); err != nil {
 		return stat, err
@@ -789,7 +790,7 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 }
 
 func SumUsedToken(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string) (token int) {
-	tx := LOG_DB.Table("logs").Select("COALESCE(sum(prompt_tokens), 0) + COALESCE(sum(completion_tokens), 0)")
+	tx := LOG_DB.Model(&Log{}).Select("COALESCE(sum(prompt_tokens), 0) + COALESCE(sum(completion_tokens), 0)")
 	if username != "" {
 		tx = tx.Where("username = ?", username)
 	}
@@ -826,8 +827,8 @@ func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (i
 	}
 
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		// ClickHouse DELETE is a heavy mutation that rewrites data parts, so
-		// per-batch mutations would be pathologically slow. Remove all matching
+		// ClickHouse rewrites data parts for mutations, so
+		// per-batch mutations would be pathologically slow. Mark all matching
 		// rows in a single synchronous mutation regardless of limit; the reported
 		// count lets the caller's progress loop complete in one pass.
 		total, err := CountOldLog(ctx, targetTimestamp)
@@ -838,7 +839,7 @@ func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (i
 			return 0, nil
 		}
 		if err := LOG_DB.WithContext(ctx).Exec(
-			"ALTER TABLE logs DELETE WHERE created_at < ? SETTINGS mutations_sync = 1",
+			"ALTER TABLE logs UPDATE deleted_at = now64(3) WHERE deleted_at IS NULL AND created_at < ? SETTINGS mutations_sync = 1",
 			targetTimestamp,
 		).Error; err != nil {
 			return 0, err
@@ -846,9 +847,28 @@ func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (i
 		return total, nil
 	}
 
-	result := LOG_DB.WithContext(ctx).Where("created_at < ?", targetTimestamp).Limit(limit).Delete(&Log{})
+	// UPDATE LIMIT is not portable. Pick a bounded set of primary keys and recheck age at write time.
+	var ids []int
+	db := LOG_DB.WithContext(ctx)
+	if err := db.Model(&Log{}).Where("created_at < ?", targetTimestamp).Order("id").Limit(limit).Pluck("id", &ids).Error; err != nil || len(ids) == 0 {
+		return 0, err
+	}
+	result := db.Where("id IN ? AND created_at < ?", ids, targetTimestamp).Delete(&Log{})
 	if nil != result.Error {
 		return 0, result.Error
 	}
 	return result.RowsAffected, nil
+}
+
+// ArchiveExpiredClickHouseLogs applies the configured retention period using the same logical deletion as manual cleanup. A zero retention period disables automatic expiry.
+func ArchiveExpiredClickHouseLogs(ctx context.Context, now time.Time) error {
+	if !common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		return nil
+	}
+	days := clickHouseLogTTLDays()
+	if days <= 0 {
+		return nil
+	}
+	_, err := DeleteOldLogBatch(ctx, now.AddDate(0, 0, -days).Unix(), 1)
+	return err
 }

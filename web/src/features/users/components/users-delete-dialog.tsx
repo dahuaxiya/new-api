@@ -50,10 +50,9 @@ export function UsersDeleteDialog() {
         scope: 'admin.user.delete',
         context: { user_id: currentRow.id },
         title: t('Verify to delete user'),
-        description: t(
-          'Confirm your identity before permanently deleting the account {{username}}.',
-          { username: currentRow.display_name?.trim() || t('No nickname') }
-        ),
+        description: t('Verify your identity to delete {{username}}.', {
+          username: currentRow.display_name?.trim() || t('No nickname'),
+        }),
       })
       if (!proof) return
       const result = await deleteUser(currentRow.id, proof.proof_token)
@@ -81,11 +80,12 @@ export function UsersDeleteDialog() {
       title={t('Are you sure?')}
       desc={
         <>
-          {t('This will permanently delete user')}{' '}
+          {t('Delete account')}{' '}
           <span className='font-semibold'>
             {currentRow?.display_name?.trim() || t('No nickname')}
           </span>
-          {t('. This action cannot be undone.')}
+          {' · '}
+          {t('Sign-in and API access will stop. Account records will be kept.')}
         </>
       }
       confirmText={isDeleting ? t('Deleting...') : t('Delete')}

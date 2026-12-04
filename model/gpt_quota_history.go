@@ -16,16 +16,17 @@ const GPTQuotaHistoryBucketSeconds int64 = 300
 // GPTQuotaHistory 仅保存官方百分比和时间；身份指纹不包含原始邮箱、凭据或会话。
 // 每个绑定每五分钟最多一个点，保留最新真实读数，限制小磁盘实例的增长速度。
 type GPTQuotaHistory struct {
-	ID          int64    `json:"-" gorm:"primaryKey"`
-	UserID      int      `json:"-" gorm:"uniqueIndex:idx_quota_history_bucket,priority:1"`
-	Scope       string   `json:"-" gorm:"type:varchar(64);uniqueIndex:idx_quota_history_bucket,priority:2"`
-	Bucket      int64    `json:"-" gorm:"uniqueIndex:idx_quota_history_bucket,priority:3;index:idx_quota_history_retention"`
-	ObservedAt  int64    `json:"observed_at"`
-	Segment     string   `json:"segment" gorm:"type:varchar(64)"`
-	Remaining5h *float64 `json:"remaining_5h" gorm:"column:remaining_5h"`
-	Remaining7d *float64 `json:"remaining_7d" gorm:"column:remaining_7d"`
-	Reset5h     *int64   `json:"reset_5h" gorm:"column:reset_5h"`
-	Reset7d     *int64   `json:"reset_7d" gorm:"column:reset_7d"`
+	DeletedAt   gorm.DeletedAt `json:"-" gorm:"index"`
+	ID          int64          `json:"-" gorm:"primaryKey"`
+	UserID      int            `json:"-" gorm:"uniqueIndex:idx_quota_history_bucket,priority:1"`
+	Scope       string         `json:"-" gorm:"type:varchar(64);uniqueIndex:idx_quota_history_bucket,priority:2"`
+	Bucket      int64          `json:"-" gorm:"uniqueIndex:idx_quota_history_bucket,priority:3;index:idx_quota_history_retention"`
+	ObservedAt  int64          `json:"observed_at"`
+	Segment     string         `json:"segment" gorm:"type:varchar(64)"`
+	Remaining5h *float64       `json:"remaining_5h" gorm:"column:remaining_5h"`
+	Remaining7d *float64       `json:"remaining_7d" gorm:"column:remaining_7d"`
+	Reset5h     *int64         `json:"reset_5h" gorm:"column:reset_5h"`
+	Reset7d     *int64         `json:"reset_7d" gorm:"column:reset_7d"`
 }
 
 // SaveGPTQuotaHistory 原子合并同一五分钟桶中的读数；并发采集和手动刷新不能倒退时间。

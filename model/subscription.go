@@ -251,9 +251,10 @@ func GetSubscriptionOrderByTradeNo(tradeNo string) *SubscriptionOrder {
 
 // User subscription instance
 type UserSubscription struct {
-	Id     int `json:"id"`
-	UserId int `json:"user_id" gorm:"index;index:idx_user_sub_active,priority:1"`
-	PlanId int `json:"plan_id" gorm:"index"`
+	DeletedAt gorm.DeletedAt `json:"-" gorm:"index"`
+	Id        int            `json:"id"`
+	UserId    int            `json:"user_id" gorm:"index;index:idx_user_sub_active,priority:1"`
+	PlanId    int            `json:"plan_id" gorm:"index"`
 
 	AmountTotal int64 `json:"amount_total" gorm:"type:bigint;not null;default:0"`
 	AmountUsed  int64 `json:"amount_used" gorm:"type:bigint;not null;default:0"`
@@ -1242,14 +1243,16 @@ func ExpireDueSubscriptions(limit int) (int, error) {
 
 // SubscriptionPreConsumeRecord stores idempotent pre-consume operations per request.
 type SubscriptionPreConsumeRecord struct {
-	Id                 int    `json:"id"`
-	RequestId          string `json:"request_id" gorm:"type:varchar(64);uniqueIndex"`
-	UserId             int    `json:"user_id" gorm:"index"`
-	UserSubscriptionId int    `json:"user_subscription_id" gorm:"index"`
-	PreConsumed        int64  `json:"pre_consumed" gorm:"type:bigint;not null;default:0"`
-	Status             string `json:"status" gorm:"type:varchar(32);index"` // consumed/refunded
-	CreatedAt          int64  `json:"created_at" gorm:"bigint"`
-	UpdatedAt          int64  `json:"updated_at" gorm:"bigint;index"`
+	ArchiveSlot        int64          `json:"-" gorm:"not null;default:0;uniqueIndex:uq_active_preconsume_request,priority:9"`
+	DeletedAt          gorm.DeletedAt `json:"-" gorm:"index"`
+	Id                 int            `json:"id"`
+	RequestId          string         `json:"request_id" gorm:"type:varchar(64);uniqueIndex:uq_active_preconsume_request,priority:1"`
+	UserId             int            `json:"user_id" gorm:"index"`
+	UserSubscriptionId int            `json:"user_subscription_id" gorm:"index"`
+	PreConsumed        int64          `json:"pre_consumed" gorm:"type:bigint;not null;default:0"`
+	Status             string         `json:"status" gorm:"type:varchar(32);index"` // consumed/refunded
+	CreatedAt          int64          `json:"created_at" gorm:"bigint"`
+	UpdatedAt          int64          `json:"updated_at" gorm:"bigint;index"`
 }
 
 func (r *SubscriptionPreConsumeRecord) BeforeCreate(tx *gorm.DB) error {
@@ -1479,7 +1482,7 @@ func CleanupSubscriptionPreConsumeRecords(olderThanSeconds int64) (int64, error)
 		olderThanSeconds = 7 * 24 * 3600
 	}
 	cutoff := GetDBTimestamp() - olderThanSeconds
-	res := DB.Where("updated_at < ?", cutoff).Delete(&SubscriptionPreConsumeRecord{})
+	res := archiveUniqueRows(DB.Where("updated_at < ?", cutoff), &SubscriptionPreConsumeRecord{})
 	return res.RowsAffected, res.Error
 }
 

@@ -951,6 +951,7 @@ func UpdateSelf(c *gin.Context) {
 	return
 }
 
+// DeleteUser soft-deletes the authorized target and retains its audit identity.
 func DeleteUser(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -971,7 +972,7 @@ func DeleteUser(c *gin.Context) {
 	if authorization == nil {
 		return
 	}
-	revokedAccessTokens, err := model.HardDeleteUserById(id)
+	revokedAccessTokens, err := model.DeleteUserById(id)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -1155,8 +1156,7 @@ func ManageUser(c *gin.Context) {
 		Id: req.Id,
 	}
 	// Fill attributes
-	model.DB.Unscoped().Where(&user).First(&user)
-	if user.Id == 0 {
+	if user.Id <= 0 || model.DB.First(&user, user.Id).Error != nil {
 		common.ApiErrorT(c, "User does not exist")
 		return
 	}

@@ -163,6 +163,7 @@ func main() {
 	tasksDone := service.StartSystemTaskRunner(taskContext)
 	if common.IsRetailSite() {
 		go controller.RunStudioHistoryCleanup(taskContext)
+		go logger.RunFileRetention(taskContext)
 	}
 
 	if os.Getenv("BATCH_UPDATE_ENABLED") == "true" {

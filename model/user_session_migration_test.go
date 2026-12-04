@@ -93,7 +93,7 @@ func testPreviousRefreshHashMigration(t *testing.T, db *gorm.DB, recorder *migra
 
 	require.NoError(t, db.Table(tableName).AutoMigrate(&previousRefreshHashMigrationTarget{}))
 	var session UserSession
-	require.NoError(t, db.Table(tableName).
+	require.NoError(t, db.Unscoped().Table(tableName).
 		Select("sid", "previous_refresh_hash").
 		Where("sid = ?", "legacy-session").
 		First(&session).Error)

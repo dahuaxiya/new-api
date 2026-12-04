@@ -28,6 +28,7 @@ const (
 var ErrSystemTaskLockLost = errors.New("system task lock lost")
 
 type SystemTask struct {
+	DeletedAt gorm.DeletedAt   `json:"-" gorm:"index"`
 	ID        int64            `json:"id" gorm:"primary_key"`
 	TaskID    string           `json:"task_id" gorm:"type:varchar(64);uniqueIndex"`
 	Type      string           `json:"type" gorm:"type:varchar(64);index"`
@@ -43,11 +44,12 @@ type SystemTask struct {
 }
 
 type SystemTaskLock struct {
-	Type        string `json:"type" gorm:"type:varchar(64);primaryKey"`
-	TaskID      string `json:"task_id" gorm:"type:varchar(64);index"`
-	LockedBy    string `json:"locked_by" gorm:"type:varchar(128);index"`
-	LockedUntil int64  `json:"locked_until" gorm:"bigint;index"`
-	UpdatedAt   int64  `json:"updated_at" gorm:"bigint;index"`
+	DeletedAt   gorm.DeletedAt `json:"-" gorm:"index"`
+	Type        string         `json:"type" gorm:"type:varchar(64);primaryKey"`
+	TaskID      string         `json:"task_id" gorm:"type:varchar(64);index"`
+	LockedBy    string         `json:"locked_by" gorm:"type:varchar(128);index"`
+	LockedUntil int64          `json:"locked_until" gorm:"bigint;index"`
+	UpdatedAt   int64          `json:"updated_at" gorm:"bigint;index"`
 }
 
 type SystemTaskResponse struct {
@@ -353,20 +355,22 @@ func acquireSystemTaskLock(taskType string, taskID string, lockedBy string, now 
 	}
 
 	var existing SystemTaskLock
-	err := DB.Where("type = ?", taskType).First(&existing).Error
+	err := DB.Unscoped().Where("type = ?", taskType).First(&existing).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return false, "", nil
 		}
 		return false, "", err
 	}
-	if existing.LockedUntil >= now {
+	if !existing.DeletedAt.Valid && existing.LockedUntil >= now {
 		return false, "", nil
 	}
 
-	result := DB.Model(&SystemTaskLock{}).
-		Where("type = ? AND locked_until < ?", taskType, now).
+	// The type is a permanent lock slot. Compare the prior lease before reusing it so racing claimants cannot overwrite the winner.
+	result := DB.Unscoped().Model(&SystemTaskLock{}).
+		Where("type = ? AND task_id = ? AND (deleted_at IS NOT NULL OR locked_until < ?)", taskType, existing.TaskID, now).
 		Updates(map[string]any{
+			"deleted_at":   nil,
 			"task_id":      taskID,
 			"locked_by":    lockedBy,
 			"locked_until": lockUntil,
@@ -377,6 +381,9 @@ func acquireSystemTaskLock(taskType string, taskID string, lockedBy string, now 
 	}
 	if result.RowsAffected == 0 {
 		return false, "", nil
+	}
+	if existing.DeletedAt.Valid {
+		return true, "", nil
 	}
 	return true, existing.TaskID, nil
 }
@@ -389,7 +396,7 @@ func UpdateSystemTaskState(taskID string, lockedBy string, state any) error {
 	now := common.GetTimestamp()
 	result := DB.Model(&SystemTask{}).
 		Where("task_id = ? AND status = ? AND locked_by = ?", taskID, SystemTaskStatusRunning, lockedBy).
-		Where("EXISTS (SELECT 1 FROM system_task_locks WHERE system_task_locks.task_id = system_tasks.task_id AND system_task_locks.locked_by = ? AND system_task_locks.locked_until >= ?)", lockedBy, now).
+		Where("EXISTS (SELECT 1 FROM system_task_locks WHERE system_task_locks.deleted_at IS NULL AND system_task_locks.task_id = system_tasks.task_id AND system_task_locks.locked_by = ? AND system_task_locks.locked_until >= ?)", lockedBy, now).
 		Updates(map[string]any{
 			"state":      stateText,
 			"updated_at": now,
@@ -408,7 +415,7 @@ func UpdateSystemTaskState(taskID string, lockedBy string, state any) error {
 	var held int64
 	err = DB.Model(&SystemTask{}).
 		Where("task_id = ? AND status = ? AND locked_by = ?", taskID, SystemTaskStatusRunning, lockedBy).
-		Where("EXISTS (SELECT 1 FROM system_task_locks WHERE system_task_locks.task_id = system_tasks.task_id AND system_task_locks.locked_by = ? AND system_task_locks.locked_until >= ?)", lockedBy, now).
+		Where("EXISTS (SELECT 1 FROM system_task_locks WHERE system_task_locks.deleted_at IS NULL AND system_task_locks.task_id = system_tasks.task_id AND system_task_locks.locked_by = ? AND system_task_locks.locked_until >= ?)", lockedBy, now).
 		Count(&held).Error
 	if err != nil {
 		return err
@@ -486,7 +493,7 @@ func FinishSystemTask(taskID string, lockedBy string, status SystemTaskStatus, r
 	now := common.GetTimestamp()
 	result := DB.Model(&SystemTask{}).
 		Where("task_id = ? AND status = ? AND locked_by = ?", taskID, SystemTaskStatusRunning, lockedBy).
-		Where("EXISTS (SELECT 1 FROM system_task_locks WHERE system_task_locks.task_id = system_tasks.task_id AND system_task_locks.locked_by = ? AND system_task_locks.locked_until >= ?)", lockedBy, now).
+		Where("EXISTS (SELECT 1 FROM system_task_locks WHERE system_task_locks.deleted_at IS NULL AND system_task_locks.task_id = system_tasks.task_id AND system_task_locks.locked_by = ? AND system_task_locks.locked_until >= ?)", lockedBy, now).
 		Updates(map[string]any{
 			"status":     status,
 			"active_key": nil,

@@ -180,7 +180,7 @@ func checkRetailRateAccess(db *gorm.DB, book *retailprice.Book) error {
 			UpstreamGroup string
 		}
 		var rows []routeKey
-		if err := db.Table("channels AS c").Select("c.id AS channel_id, k.id AS key_id, k.upstream_group").Joins("JOIN retail_upstream_keys AS k ON k.id=c.retail_key_id").Where("c.id IN ? AND (k.owner_site_id=c.retail_site_id OR (COALESCE(c.retail_site_id,0)=0 AND k.owner_site_id=c.id))", slices.Collect(maps.Keys(pins))).Scan(&rows).Error; err != nil {
+		if err := db.Table("channels AS c").Select("c.id AS channel_id, k.id AS key_id, k.upstream_group").Joins("JOIN retail_upstream_keys AS k ON k.deleted_at IS NULL AND c.deleted_at IS NULL AND k.id=c.retail_key_id").Where("c.id IN ? AND (k.owner_site_id=c.retail_site_id OR (COALESCE(c.retail_site_id,0)=0 AND k.owner_site_id=c.id))", slices.Collect(maps.Keys(pins))).Scan(&rows).Error; err != nil {
 			return err
 		}
 		for id := range pins {

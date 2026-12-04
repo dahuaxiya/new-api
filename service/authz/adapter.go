@@ -72,7 +72,7 @@ func (a *gormAdapter) SavePolicy(m casbinmodel.Model) error {
 		if len(rules) == 0 {
 			return nil
 		}
-		return tx.Create(&rules).Error
+		return tx.Clauses(reactivatePolicy()).Create(&rules).Error
 	})
 }
 
@@ -85,7 +85,7 @@ func (a *gormAdapter) AddPolicy(_ string, ptype string, rule []string) error {
 	if count > 0 {
 		return nil
 	}
-	return a.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&casbinRule).Error
+	return a.db.Clauses(reactivatePolicy()).Create(&casbinRule).Error
 }
 
 func (a *gormAdapter) RemovePolicy(_ string, ptype string, rule []string) error {
@@ -125,4 +125,9 @@ func newRule(ptype string, policy []string) model.CasbinRule {
 		*values[idx] = value
 	}
 	return rule
+}
+
+// reactivatePolicy restores the exact policy tuple if it was previously removed. Other archived permissions must stay hidden from the enforcer.
+func reactivatePolicy() clause.OnConflict {
+	return clause.OnConflict{Columns: []clause.Column{{Name: "ptype"}, {Name: "v0"}, {Name: "v1"}, {Name: "v2"}, {Name: "v3"}, {Name: "v4"}, {Name: "v5"}}, DoUpdates: clause.Assignments(map[string]any{"deleted_at": nil})}
 }

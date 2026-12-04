@@ -19,8 +19,9 @@ import (
 )
 
 type Option struct {
-	Key   string `json:"key" gorm:"primaryKey"`
-	Value string `json:"value"`
+	DeletedAt gorm.DeletedAt `json:"-" gorm:"index"`
+	Key       string         `json:"key" gorm:"primaryKey"`
+	Value     string         `json:"value"`
 }
 
 func AllOption() ([]*Option, error) {

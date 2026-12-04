@@ -28,12 +28,13 @@ import (
 
 // RetailUpstreamKey belongs to one root site. Legacy inventory with no owner cannot be dispatched.
 type RetailUpstreamKey struct {
-	UpstreamGroup string `json:"upstream_group" gorm:"size:128"` // 升级后未核实的 Key 留空，不从旧线路反推。
-	OwnerSiteID   int    `json:"owner_site_id" gorm:"not null;default:0"`
-	ID            int    `json:"id"`
-	Name          string `json:"name" gorm:"size:120;not null"`
-	Sealed        string `json:"-" gorm:"type:text;not null"`
-	Version       int64  `json:"version" gorm:"not null"`
+	DeletedAt     gorm.DeletedAt `json:"-" gorm:"index"`
+	UpstreamGroup string         `json:"upstream_group" gorm:"size:128"` // 升级后未核实的 Key 留空，不从旧线路反推。
+	OwnerSiteID   int            `json:"owner_site_id" gorm:"not null;default:0"`
+	ID            int            `json:"id"`
+	Name          string         `json:"name" gorm:"size:120;not null"`
+	Sealed        string         `json:"-" gorm:"type:text;not null"`
+	Version       int64          `json:"version" gorm:"not null"`
 }
 
 // RetailLibraryState contains display metadata only. Some references may belong to a site no longer enrolled.
@@ -201,7 +202,7 @@ func (ch *Channel) SupplySecret(db *gorm.DB) (string, error) {
 	}
 	var live liveKey
 	q := db.Table("retail_upstream_keys AS k").Select("k.*, o."+commonGroupCol+" AS owner_group, p."+commonGroupCol+" AS parent_group, o.channel_info AS owner_info, p.channel_info AS parent_info").
-		Joins("JOIN channels AS o ON o.retail_key_id = k.id").Joins("JOIN channels AS p ON p.id = k.owner_site_id AND p.id = ?", anchor).
+		Joins("JOIN channels AS o ON o.retail_key_id = k.id AND o.deleted_at IS NULL AND k.deleted_at IS NULL").Joins("JOIN channels AS p ON p.id = k.owner_site_id AND p.deleted_at IS NULL AND p.id = ?", anchor).
 		Where("o.id = ? AND k.id = ? AND o.retail_key_target = ? AND COALESCE(o.retail_site_id,0) = ? AND COALESCE(p.retail_site_id,0) = 0", ch.Id, ch.RetailKeyID, ch.RetailKeyTarget, ch.RetailSiteID).
 		Where("o.type = ? AND p.type = ? AND o.base_url = ? AND p.base_url = ?", ch.Type, ch.Type, base, base).Where("NOT EXISTS (?)", occupied).Take(&live)
 	if q.Error != nil || live.OwnerInfo.IsMultiKey || live.ParentInfo.IsMultiKey {
@@ -709,7 +710,7 @@ func EditRetailKeyLibrary(ctx context.Context, in RetailLibraryEdit, actor int) 
 			// must preserve its credentials, status and abilities. Only an enrolled route relying
 			// exclusively on the library needs to be suspended.
 			if ch.Key != "" || !slices.ContainsFunc(state.Channels, func(row RetailBindingChannel) bool { return row.ID == ch.Id }) {
-				return tx.Table("channels").Where("id = ?", ch.Id).Updates(map[string]any{"retail_key_id": 0, "retail_key_target": ""}).Error
+				return tx.Table("channels").Where("id = ? AND deleted_at IS NULL", ch.Id).Updates(map[string]any{"retail_key_id": 0, "retail_key_target": ""}).Error
 			}
 			ch.Status = common.ChannelStatusManuallyDisabled
 			if err := tx.Model(&ch).Update("status", ch.Status).Error; err != nil {
@@ -743,7 +744,7 @@ func EditRetailKeyLibrary(ctx context.Context, in RetailLibraryEdit, actor int) 
 			}
 		}
 		// Only this root-only transaction writes the read-only reference columns. Removing the inline value prevents stale fallback.
-		return tx.Table("channels").Where("id = ?", ch.Id).Updates(map[string]any{"retail_key_id": id, "retail_key_target": target, "key": ""}).Error
+		return tx.Table("channels").Where("id = ? AND deleted_at IS NULL", ch.Id).Updates(map[string]any{"retail_key_id": id, "retail_key_target": target, "key": ""}).Error
 	})
 	return id, err
 }

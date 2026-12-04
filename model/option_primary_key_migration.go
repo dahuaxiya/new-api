@@ -117,7 +117,8 @@ func withOptionPrimaryKeyLock(db *gorm.DB, fn func(*gorm.DB) error) error {
 
 func repairOptionPrimaryKey(db *gorm.DB) error {
 	var rows []Option
-	if err := db.Find(&rows).Error; err != nil {
+	// Legacy option tables predate deleted_at. Read their original columns before creating the new schema.
+	if err := db.Unscoped().Select("key", "value").Find(&rows).Error; err != nil {
 		return fmt.Errorf("read options rows: %w", err)
 	}
 	deduped, skippedEmpty := dedupeOptionRows(rows)

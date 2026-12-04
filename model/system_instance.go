@@ -15,12 +15,13 @@ const (
 )
 
 type SystemInstance struct {
-	NodeName   string `json:"node_name" gorm:"type:varchar(128);primaryKey"`
-	Info       string `json:"info" gorm:"type:text"`
-	StartedAt  int64  `json:"started_at" gorm:"bigint;index"`
-	LastSeenAt int64  `json:"last_seen_at" gorm:"bigint;index"`
-	CreatedAt  int64  `json:"created_at" gorm:"bigint;index"`
-	UpdatedAt  int64  `json:"updated_at" gorm:"bigint;index"`
+	DeletedAt  gorm.DeletedAt `json:"-" gorm:"index"`
+	NodeName   string         `json:"node_name" gorm:"type:varchar(128);primaryKey"`
+	Info       string         `json:"info" gorm:"type:text"`
+	StartedAt  int64          `json:"started_at" gorm:"bigint;index"`
+	LastSeenAt int64          `json:"last_seen_at" gorm:"bigint;index"`
+	CreatedAt  int64          `json:"created_at" gorm:"bigint;index"`
+	UpdatedAt  int64          `json:"updated_at" gorm:"bigint;index"`
 }
 
 type SystemInstanceResponse struct {
@@ -61,6 +62,7 @@ func UpsertSystemInstance(nodeName string, info any, startedAt int64, lastSeenAt
 	return DB.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "node_name"}},
 		DoUpdates: clause.AssignmentColumns([]string{
+			"deleted_at", // A fresh heartbeat makes a previously stale node visible again.
 			"info",
 			"started_at",
 			"last_seen_at",

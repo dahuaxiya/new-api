@@ -12,8 +12,9 @@ import (
 
 // TwoFA 用户2FA设置表
 type TwoFA struct {
+	ArchiveSlot    int64          `json:"-" gorm:"not null;default:0;uniqueIndex:uq_active_twofa_user,priority:9"`
 	Id             int            `json:"id" gorm:"primaryKey"`
-	UserId         int            `json:"user_id" gorm:"unique;not null;index"`
+	UserId         int            `json:"user_id" gorm:"not null;index;uniqueIndex:uq_active_twofa_user,priority:1"`
 	Secret         string         `json:"-" gorm:"type:varchar(255);not null"` // TOTP密钥，不返回给前端
 	IsEnabled      bool           `json:"is_enabled"`
 	FailedAttempts int            `json:"failed_attempts" gorm:"default:0"`
@@ -258,10 +259,10 @@ func disableTwoFAWithAuthVersion(userId int, identity *AuthSessionIdentity) erro
 		if _, err := IncrementUserAuthVersionWithTx(tx, userId); err != nil {
 			return err
 		}
-		if err := tx.Unscoped().Where("user_id = ?", userId).Delete(&TwoFABackupCode{}).Error; err != nil {
+		if err := tx.Where("user_id = ?", userId).Delete(&TwoFABackupCode{}).Error; err != nil {
 			return err
 		}
-		return tx.Unscoped().Delete(&twoFA).Error
+		return archiveUniqueRows(tx, &twoFA).Error
 	}); err != nil {
 		return err
 	}

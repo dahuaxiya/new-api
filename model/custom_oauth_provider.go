@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"gorm.io/gorm"
 	"strings"
 	"time"
 
@@ -38,17 +39,19 @@ var supportedAccessPolicyOps = map[string]struct{}{
 
 // CustomOAuthProvider stores configuration for custom OAuth providers
 type CustomOAuthProvider struct {
-	Id                    int    `json:"id" gorm:"primaryKey"`
-	Name                  string `json:"name" gorm:"type:varchar(64);not null"`                          // Display name, e.g., "GitHub Enterprise"
-	Slug                  string `json:"slug" gorm:"type:varchar(64);uniqueIndex;not null"`              // URL identifier, e.g., "github-enterprise"
-	Icon                  string `json:"icon" gorm:"type:varchar(128);default:''"`                       // Icon name from @lobehub/icons
-	Enabled               bool   `json:"enabled" gorm:"default:false"`                                   // Whether this provider is enabled
-	ClientId              string `json:"client_id" gorm:"type:varchar(256)"`                             // OAuth client ID
-	ClientSecret          string `json:"-" gorm:"type:varchar(512)"`                                     // OAuth client secret (not returned to frontend)
-	AuthorizationEndpoint string `json:"authorization_endpoint" gorm:"type:varchar(512)"`                // Authorization URL
-	TokenEndpoint         string `json:"token_endpoint" gorm:"type:varchar(512)"`                        // Token exchange URL
-	UserInfoEndpoint      string `json:"user_info_endpoint" gorm:"type:varchar(512)"`                    // User info URL
-	Scopes                string `json:"scopes" gorm:"type:varchar(256);default:'openid profile email'"` // OAuth scopes
+	ArchiveSlot           int64          `json:"-" gorm:"not null;default:0;uniqueIndex:uq_active_provider_slug,priority:9"`
+	DeletedAt             gorm.DeletedAt `json:"-" gorm:"index"`
+	Id                    int            `json:"id" gorm:"primaryKey"`
+	Name                  string         `json:"name" gorm:"type:varchar(64);not null"`                                                // Display name, e.g., "GitHub Enterprise"
+	Slug                  string         `json:"slug" gorm:"type:varchar(64);uniqueIndex:uq_active_provider_slug,priority:1;not null"` // URL identifier, e.g., "github-enterprise"
+	Icon                  string         `json:"icon" gorm:"type:varchar(128);default:''"`                                             // Icon name from @lobehub/icons
+	Enabled               bool           `json:"enabled" gorm:"default:false"`                                                         // Whether this provider is enabled
+	ClientId              string         `json:"client_id" gorm:"type:varchar(256)"`                                                   // OAuth client ID
+	ClientSecret          string         `json:"-" gorm:"type:varchar(512)"`                                                           // OAuth client secret (not returned to frontend)
+	AuthorizationEndpoint string         `json:"authorization_endpoint" gorm:"type:varchar(512)"`                                      // Authorization URL
+	TokenEndpoint         string         `json:"token_endpoint" gorm:"type:varchar(512)"`                                              // Token exchange URL
+	UserInfoEndpoint      string         `json:"user_info_endpoint" gorm:"type:varchar(512)"`                                          // User info URL
+	Scopes                string         `json:"scopes" gorm:"type:varchar(256);default:'openid profile email'"`                       // OAuth scopes
 
 	// Field mapping configuration (supports JSONPath via gjson)
 	UserIdField      string `json:"user_id_field" gorm:"type:varchar(128);default:'sub'"`                 // User ID field path, e.g., "sub", "id", "data.user.id"
@@ -122,11 +125,13 @@ func UpdateCustomOAuthProvider(provider *CustomOAuthProvider) error {
 
 // DeleteCustomOAuthProvider deletes a custom OAuth provider by ID
 func DeleteCustomOAuthProvider(id int) error {
-	// First, delete all user bindings for this provider
-	if err := DB.Where("provider_id = ?", id).Delete(&UserOAuthBinding{}).Error; err != nil {
-		return err
-	}
-	return DB.Delete(&CustomOAuthProvider{}, id).Error
+	return DB.Transaction(func(tx *gorm.DB) error {
+		// Keep provider and bindings consistent if a later update fails.
+		if err := archiveUniqueRows(tx.Where("provider_id = ?", id), &UserOAuthBinding{}).Error; err != nil {
+			return err
+		}
+		return archiveUniqueRows(tx.Where("id = ?", id), &CustomOAuthProvider{}).Error
+	})
 }
 
 // IsSlugTaken checks if a slug is already taken by another provider

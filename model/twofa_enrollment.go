@@ -38,7 +38,7 @@ func CreateTwoFAEnrollment(identity AuthSessionIdentity, authorization *AuthFlow
 			if existing.IsEnabled {
 				return ErrTwoFAAlreadyEnabled
 			}
-			if err := tx.Unscoped().Delete(&existing).Error; err != nil {
+			if err := archiveUniqueRows(tx, &existing).Error; err != nil {
 				return err
 			}
 		}

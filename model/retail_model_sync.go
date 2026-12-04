@@ -143,7 +143,7 @@ func retailCatalogTargetsIn(db *gorm.DB, group string, ids []int, names ...strin
 		ModelMapping *string
 	}
 	var rows []row
-	query := db.Model(&Ability{}).Select("abilities.model, abilities.channel_id, channels.model_mapping").Joins("JOIN channels ON channels.id = abilities.channel_id").Where(&Ability{Group: group, Enabled: true}).Where("channels.status = ? AND abilities.channel_id IN ?", common.ChannelStatusEnabled, ids)
+	query := db.Model(&Ability{}).Select("abilities.model, abilities.channel_id, channels.model_mapping").Joins("JOIN channels ON channels.id = abilities.channel_id AND channels.deleted_at IS NULL").Where(&Ability{Group: group, Enabled: true}).Where("channels.status = ? AND abilities.channel_id IN ?", common.ChannelStatusEnabled, ids)
 	// Preview callers can pass IDs directly. Filter the small set of library-backed routes once,
 	// before expanding it into one result per model. Inline routes keep their existing eligibility.
 	var referenced []Channel

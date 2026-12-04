@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -52,4 +53,8 @@ func cleanupAuthArtifacts() {
 	if err := model.DeleteExpiredUserAccessTokens(accessTokenExpiredBefore); err != nil {
 		common.SysError(common.LogText("failed to delete expired access tokens: %s", err.Error()))
 	}
+	if err := model.ArchiveExpiredClickHouseLogs(context.Background(), now); err != nil {
+		common.SysError(common.LogText("failed to archive expired usage logs: %v", err))
+	}
+
 }

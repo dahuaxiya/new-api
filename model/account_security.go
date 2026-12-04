@@ -108,7 +108,7 @@ func UnbindUserOAuthForSession(identity AuthSessionIdentity, providerID int, ena
 		if !hasLogin {
 			return ErrLastLoginMethod
 		}
-		return tx.Delete(&binding).Error
+		return archiveUniqueRows(tx, &binding).Error
 	})
 }
 

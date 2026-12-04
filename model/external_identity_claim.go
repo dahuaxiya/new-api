@@ -19,11 +19,13 @@ var ErrExternalIdentityAlreadyClaimed = errors.New("external identity is already
 // subject and the user's provider slot single-owner without relying on a
 // check-then-update sequence.
 type ExternalIdentityClaim struct {
-	Id        int64     `json:"id" gorm:"primaryKey"`
-	Provider  string    `json:"provider" gorm:"type:varchar(32);not null;uniqueIndex:idx_external_identity_subject,priority:1;uniqueIndex:idx_external_identity_user,priority:1"`
-	Subject   string    `json:"subject" gorm:"type:varchar(128);not null;uniqueIndex:idx_external_identity_subject,priority:2"`
-	UserId    int       `json:"user_id" gorm:"not null;index;uniqueIndex:idx_external_identity_user,priority:2"`
-	CreatedAt time.Time `json:"created_at"`
+	ArchiveSlot int64          `json:"-" gorm:"not null;default:0;uniqueIndex:uq_active_identity_subject,priority:9;uniqueIndex:uq_active_identity_owner,priority:9"`
+	DeletedAt   gorm.DeletedAt `json:"-" gorm:"index"`
+	Id          int64          `json:"id" gorm:"primaryKey"`
+	Provider    string         `json:"provider" gorm:"type:varchar(32);not null;uniqueIndex:uq_active_identity_subject,priority:1;uniqueIndex:uq_active_identity_owner,priority:1"`
+	Subject     string         `json:"subject" gorm:"type:varchar(128);not null;uniqueIndex:uq_active_identity_subject,priority:2"`
+	UserId      int            `json:"user_id" gorm:"not null;index;uniqueIndex:uq_active_identity_owner,priority:2"`
+	CreatedAt   time.Time      `json:"created_at"`
 }
 
 func (ExternalIdentityClaim) TableName() string {
@@ -72,8 +74,7 @@ func ReleaseExternalIdentityWithTx(tx *gorm.DB, provider string, userId int) err
 	if tx == nil || provider == "" || userId == 0 {
 		return errors.New("external identity release is invalid")
 	}
-	return tx.Where("provider = ? AND user_id = ?", provider, userId).
-		Delete(&ExternalIdentityClaim{}).Error
+	return archiveUniqueRows(tx.Where("provider = ? AND user_id = ?", provider, userId), &ExternalIdentityClaim{}).Error
 }
 
 func GetUserByTelegramID(telegramID string) (*User, error) {
@@ -112,7 +113,7 @@ func releaseAllExternalIdentitiesWithTx(tx *gorm.DB, userId int) error {
 	if tx == nil || userId == 0 {
 		return errors.New("external identity release is invalid")
 	}
-	return tx.Where("user_id = ?", userId).Delete(&ExternalIdentityClaim{}).Error
+	return archiveUniqueRows(tx.Where("user_id = ?", userId), &ExternalIdentityClaim{}).Error
 }
 
 // InitializeExternalIdentityClaims imports legacy Telegram bindings after the

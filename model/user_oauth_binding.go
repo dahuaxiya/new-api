@@ -9,11 +9,13 @@ import (
 
 // UserOAuthBinding stores the binding relationship between users and custom OAuth providers
 type UserOAuthBinding struct {
-	Id             int       `json:"id" gorm:"primaryKey"`
-	UserId         int       `json:"user_id" gorm:"not null;uniqueIndex:ux_user_provider"`                                    // User ID - one binding per user per provider
-	ProviderId     int       `json:"provider_id" gorm:"not null;uniqueIndex:ux_user_provider;uniqueIndex:ux_provider_userid"` // Custom OAuth provider ID
-	ProviderUserId string    `json:"provider_user_id" gorm:"type:varchar(256);not null;uniqueIndex:ux_provider_userid"`       // User ID from OAuth provider - one OAuth account per provider
-	CreatedAt      time.Time `json:"created_at"`
+	ArchiveSlot    int64          `json:"-" gorm:"not null;default:0;uniqueIndex:uq_active_oauth_owner,priority:9;uniqueIndex:uq_active_oauth_subject,priority:9"`
+	DeletedAt      gorm.DeletedAt `json:"-" gorm:"index"`
+	Id             int            `json:"id" gorm:"primaryKey"`
+	UserId         int            `json:"user_id" gorm:"not null;uniqueIndex:uq_active_oauth_owner"`                                         // User ID - one binding per user per provider
+	ProviderId     int            `json:"provider_id" gorm:"not null;uniqueIndex:uq_active_oauth_owner;uniqueIndex:uq_active_oauth_subject"` // Custom OAuth provider ID
+	ProviderUserId string         `json:"provider_user_id" gorm:"type:varchar(256);not null;uniqueIndex:uq_active_oauth_subject"`            // User ID from OAuth provider - one OAuth account per provider
+	CreatedAt      time.Time      `json:"created_at"`
 }
 
 func (UserOAuthBinding) TableName() string {
@@ -131,11 +133,11 @@ func UpdateUserOAuthBinding(userId, providerId int, newProviderUserId string) er
 
 // DeleteUserOAuthBinding deletes an OAuth binding
 func DeleteUserOAuthBinding(userId, providerId int) error {
-	return DB.Where("user_id = ? AND provider_id = ?", userId, providerId).Delete(&UserOAuthBinding{}).Error
+	return archiveUniqueRows(DB.Where("user_id = ? AND provider_id = ?", userId, providerId), &UserOAuthBinding{}).Error
 }
 
 func deleteUserOAuthBindingsByUserId(tx *gorm.DB, userId int) error {
-	return tx.Where("user_id = ?", userId).Delete(&UserOAuthBinding{}).Error
+	return archiveUniqueRows(tx.Where("user_id = ?", userId), &UserOAuthBinding{}).Error
 }
 
 // GetBindingCountByProviderId returns the number of bindings for a provider

@@ -21,6 +21,7 @@ import (
 )
 
 type Channel struct {
+	DeletedAt gorm.DeletedAt `json:"-" gorm:"index"`
 	// Only the root Key library writes these columns. Generic JSON, Save and channel cloning cannot assign a library credential.
 	RetailKeyID     int    `json:"-" gorm:"->;index"`
 	RetailKeyTarget string `json:"-" gorm:"->"`
@@ -667,13 +668,12 @@ func (channel *Channel) UpdateBalance(balance float64) {
 	}
 }
 
+// Delete archives the channel and its routing entries in the same transaction.
 func (channel *Channel) Delete() error {
-	var err error
-	err = DB.Delete(channel).Error
-	if err != nil {
-		return err
+	if channel.Id <= 0 {
+		return gorm.ErrMissingWhereClause
 	}
-	err = channel.DeleteAbilities()
+	_, err := BatchDeleteChannels([]int{channel.Id})
 	return err
 }
 
@@ -961,14 +961,40 @@ func updateChannelUsedQuota(id int, quota int) {
 	}
 }
 
-func DeleteChannelByStatus(status int64) (int64, error) {
-	result := DB.Where("status = ?", status).Delete(&Channel{})
-	return result.RowsAffected, result.Error
+// archiveChannelsByStatus locks matching channels before archiving their route entries. A concurrent re-enable must complete before selection or wait until the deletion commits.
+func archiveChannelsByStatus(statuses []int64) (int64, error) {
+	var total int64
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var ids []int
+		if err := lockForUpdate(tx.Model(&Channel{})).Where("status IN ?", statuses).Order("id").Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		for _, batch := range lo.Chunk(ids, 200) {
+			r := tx.Where("id IN ? AND status IN ?", batch, statuses).Delete(&Channel{})
+			if r.Error != nil {
+				return r.Error
+			}
+			total += r.RowsAffected
+			if err := tx.Where("channel_id IN ?", batch).Delete(&Ability{}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return total, nil
 }
 
+// DeleteChannelByStatus removes matching channels from routing and preserves their records.
+func DeleteChannelByStatus(status int64) (int64, error) {
+	return archiveChannelsByStatus([]int64{status})
+}
+
+// DeleteDisabledChannel archives both automatically and manually disabled channels.
 func DeleteDisabledChannel() (int64, error) {
-	result := DB.Where("status = ? or status = ?", common.ChannelStatusAutoDisabled, common.ChannelStatusManuallyDisabled).Delete(&Channel{})
-	return result.RowsAffected, result.Error
+	return archiveChannelsByStatus([]int64{common.ChannelStatusAutoDisabled, common.ChannelStatusManuallyDisabled})
 }
 
 func GetPaginatedTags(offset int, limit int) ([]*string, error) {

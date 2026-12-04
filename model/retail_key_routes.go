@@ -193,7 +193,7 @@ func (selection retailKeySelection) resolveRoute(tx *gorm.DB, ctx context.Contex
 		}
 		updates["models"] = channel.Models
 	}
-	if err := tx.Table("channels").Where("id = ?", channel.Id).Updates(updates).Error; err != nil {
+	if err := tx.Table("channels").Where("id = ? AND deleted_at IS NULL", channel.Id).Updates(updates).Error; err != nil {
 		return 0, false, err
 	}
 	if !pricingOnly {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
@@ -401,6 +402,7 @@ func GetMaxUserId() int {
 	return user.Id
 }
 
+// GetAllUsers pages over live accounts so both the count and rows omit archived users.
 func GetAllUsers(pageInfo *common.PageInfo, sortOptions ...UserSortOptions) (users []*User, total int64, err error) {
 	// Start transaction
 	tx := DB.Begin()
@@ -414,7 +416,7 @@ func GetAllUsers(pageInfo *common.PageInfo, sortOptions ...UserSortOptions) (use
 	}()
 
 	// Get total count within transaction
-	err = tx.Unscoped().Model(&User{}).Count(&total).Error
+	err = tx.Model(&User{}).Count(&total).Error
 	if err != nil {
 		tx.Rollback()
 		return nil, 0, err
@@ -422,7 +424,7 @@ func GetAllUsers(pageInfo *common.PageInfo, sortOptions ...UserSortOptions) (use
 
 	// Get paginated users within same transaction
 	order := resolveUserSortOptions(sortOptions)
-	err = order.Apply(tx.Unscoped()).Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Omit("password", "access_token").Find(&users).Error
+	err = order.Apply(tx).Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Omit("password", "access_token").Find(&users).Error
 	if err != nil {
 		tx.Rollback()
 		return nil, 0, err
@@ -459,7 +461,7 @@ func SearchUsersWithHosting(keyword string, group string, role *int, status *int
 	}()
 
 	// 构建基础查询
-	query := tx.Unscoped().Model(&User{})
+	query := tx.Model(&User{})
 
 	// 构建搜索条件
 	likeCondition := "username LIKE ? OR email LIKE ? OR display_name LIKE ?"
@@ -571,16 +573,6 @@ func DeleteUserById(id int) (int64, error) {
 	}
 	user := User{Id: id}
 	return user.Delete()
-}
-
-// HardDeleteUserById permanently deletes a user and returns how many scoped
-// access tokens were deleted with it.
-func HardDeleteUserById(id int) (int64, error) {
-	if id == 0 {
-		return 0, common.NewMessage("ID is empty!")
-	}
-	user := User{Id: id}
-	return user.HardDelete()
 }
 
 func inviteUser(inviterId int) error {
@@ -962,54 +954,40 @@ func (user *User) ClearBinding(bindingType string) error {
 	return updateUserCache(*user)
 }
 
-func (user *User) Delete() (int64, error) {
-	return user.delete(nil)
-}
+// Delete marks an account deleted and revokes its credentials in the same transaction.
+func (user *User) Delete() (int64, error) { return user.delete(nil) }
 
+// DeleteUserForSession checks the session again while the target account is locked.
 func DeleteUserForSession(identity AuthSessionIdentity) (int64, error) {
 	user := User{Id: identity.UserID}
 	return user.delete(&identity)
 }
 
+// delete owns the transaction for one account. Batch operations share softDeleteWithTx.
 func (user *User) delete(identity *AuthSessionIdentity) (int64, error) {
-	if user.Id == 0 {
+	if user.Id <= 0 {
 		return 0, common.NewMessage("ID is empty!")
 	}
-	var nextAuthVersion int64
-	var revokedAccessTokens int64
-	if err := DB.Transaction(func(tx *gorm.DB) error {
+	result := DeletedAccount{ID: user.Id}
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var active User
+		if err := lockForUpdate(tx).Select("id", "role").First(&active, user.Id).Error; err != nil {
+			return err
+		}
+		if active.Role == common.RoleRootUser {
+			return ErrCannotDeleteRootUser
+		}
 		if identity != nil {
 			if err := ValidateAuthSessionWithTx(tx, *identity); err != nil {
 				return err
 			}
-			var role int
-			if err := tx.Model(&User{}).Where("id = ?", user.Id).Select("role").Scan(&role).Error; err != nil {
-				return err
-			}
-			if role == common.RoleRootUser {
-				return ErrCannotDeleteRootUser
-			}
 		}
-		var err error
-		nextAuthVersion, err = IncrementUserAuthVersionWithTx(tx, user.Id)
-		if err != nil {
-			return err
-		}
-		revokedAccessTokens, err = DeleteUserAccessTokensWithTx(tx, user.Id)
-		if err != nil {
-			return err
-		}
-		return tx.Delete(user).Error
-	}); err != nil {
+		return active.softDeleteWithTx(tx, &result)
+	})
+	if err != nil {
 		return 0, err
 	}
-	if err := publishCommittedUserAuthVersion(user.Id, nextAuthVersion); err != nil {
-		return revokedAccessTokens, err
-	}
-	if _, err := RevokeAllUserSessions(user.Id, "user_deleted"); err != nil {
-		return revokedAccessTokens, err
-	}
-	return revokedAccessTokens, invalidateUserCache(user.Id)
+	return result.RevokedAccessTokens, result.invalidate()
 }
 
 // DeletedAccount 保存提交后撤销缓存和逐账号审计所需的数据。
@@ -1021,22 +999,8 @@ type DeletedAccount struct {
 	tokens              []Token
 }
 
-// HardDelete 永久删除单个账号，和批量操作共用认证数据清理及缓存失效逻辑。
-func (user *User) HardDelete() (int64, error) {
-	if user.Id == 0 {
-		return 0, common.NewMessage("ID is empty!")
-	}
-	result := DeletedAccount{ID: user.Id}
-	err := DB.Transaction(func(tx *gorm.DB) error { return user.hardDeleteWithTx(tx, &result) })
-	if err != nil {
-		return 0, err
-	}
-	result.invalidate()
-	return result.RevokedAccessTokens, nil
-}
-
-// hardDeleteWithTx 在调用方的事务内撤销认证数据，缓存发布必须等到事务成功提交。
-func (user *User) hardDeleteWithTx(tx *gorm.DB, result *DeletedAccount) error {
+// softDeleteWithTx requires a locked live account. Identity bindings remain reserved for its original owner.
+func (user *User) softDeleteWithTx(tx *gorm.DB, result *DeletedAccount) error {
 	var err error
 	result.authVersion, err = IncrementUserAuthVersionWithTx(tx, user.Id)
 	if err != nil {
@@ -1047,27 +1011,26 @@ func (user *User) hardDeleteWithTx(tx *gorm.DB, result *DeletedAccount) error {
 		return err
 	}
 	if common.RedisEnabled {
-		if err := tx.Unscoped().Select("id", commonKeyCol).Where("user_id = ?", user.Id).Find(&result.tokens).Error; err != nil {
+		// Collect keys before soft deletion hides them from the cache invalidation query.
+		if err := tx.Select("id", commonKeyCol).Where("user_id = ?", user.Id).Find(&result.tokens).Error; err != nil {
 			return err
 		}
 	}
-	if err := deleteUserAuthenticationData(tx, user.Id); err != nil {
+	if err := tx.Where("user_id = ?", user.Id).Delete(&Token{}).Error; err != nil {
 		return err
 	}
-	return tx.Unscoped().Delete(user).Error
+	// Close pending challenges in place. Keep authenticator history and ownership bindings tied to the deleted account.
+	if err := tx.Model(&AuthFlow{}).Where("user_id = ? AND consumed_at IS NULL", user.Id).Update("consumed_at", time.Now()).Error; err != nil {
+		return err
+	}
+	return tx.Delete(user).Error
 }
 
-// invalidate 提交后发布认证版本，避免回滚时发布一个并未提交的删除结果。
-func (result DeletedAccount) invalidate() {
-	if err := publishCommittedUserAuthVersion(result.ID, result.authVersion); err != nil {
-		common.SysError(common.LogText("failed to publish auth tombstone after hard deleting user %d: %v", result.ID, err))
-	}
-	if err := invalidateTokensCache(result.tokens); err != nil {
-		common.SysError(common.LogText("failed to invalidate token cache after hard deleting user %d: %v", result.ID, err))
-	}
-	if err := invalidateUserCache(result.ID); err != nil {
-		common.SysError(common.LogText("failed to invalidate user cache after hard deleting user %d: %v", result.ID, err))
-	}
+// invalidate publishes the committed version and attempts every cache/session revocation even if one fails.
+func (result DeletedAccount) invalidate() error {
+	publishErr := publishCommittedUserAuthVersion(result.ID, result.authVersion)
+	_, sessionErr := RevokeAllUserSessions(result.ID, "user_deleted")
+	return errors.Join(publishErr, sessionErr, invalidateTokensCache(result.tokens), invalidateUserCache(result.ID))
 }
 
 // AdminBatchDeleteUsers 锁住操作者与全部目标后再核对角色，任一目标失效时整批回滚。
@@ -1102,7 +1065,7 @@ func AdminBatchDeleteUsers(operator int, ids []int) ([]DeletedAccount, error) {
 				continue
 			}
 			result := DeletedAccount{ID: u.Id, Username: u.Username}
-			if err := u.hardDeleteWithTx(tx, &result); err != nil {
+			if err := u.softDeleteWithTx(tx, &result); err != nil {
 				return err
 			}
 			results = append(results, result)
@@ -1113,28 +1076,11 @@ func AdminBatchDeleteUsers(operator int, ids []int) ([]DeletedAccount, error) {
 		return nil, err
 	}
 	for _, result := range results {
-		result.invalidate()
-	}
-	return results, nil
-}
-
-func deleteUserAuthenticationData(tx *gorm.DB, userId int) error {
-	if err := releaseAllExternalIdentitiesWithTx(tx, userId); err != nil {
-		return err
-	}
-	for _, authenticationData := range []any{
-		&TwoFABackupCode{},
-		&TwoFA{},
-		&UserSession{},
-		&AuthFlow{},
-		&PasskeyCredential{},
-		&Token{},
-	} {
-		if err := tx.Unscoped().Where("user_id = ?", userId).Delete(authenticationData).Error; err != nil {
-			return err
+		if err := result.invalidate(); err != nil {
+			common.SysError(fmt.Sprintf("failed to invalidate deleted account %d: %v", result.ID, err))
 		}
 	}
-	return deleteUserOAuthBindingsByUserId(tx, userId)
+	return results, nil
 }
 
 // ValidateAndFill check password & user status

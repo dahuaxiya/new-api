@@ -413,9 +413,9 @@ type ModelConnection struct {
 
 func GetModelConnections() ([]ModelConnection, error) {
 	var connections []ModelConnection
-	err := DB.Table("abilities").
+	err := DB.Model(&Ability{}).
 		Select("abilities.*, channels.type as channel_type, channels.name as channel_name").
-		Joins("JOIN channels ON abilities.channel_id = channels.id").
+		Joins("JOIN channels ON abilities.channel_id = channels.id AND channels.deleted_at IS NULL").
 		Where("abilities.enabled = ? AND channels.status = ?", true, common.ChannelStatusEnabled).
 		Order("abilities.model, abilities.channel_id").
 		Scan(&connections).Error
@@ -452,9 +452,9 @@ func GetPreferredModelOwnerChannelTypes(modelNames []string, groups []string) (m
 	}
 	var rows []row
 
-	query := DB.Table("abilities").
+	query := DB.Model(&Ability{}).
 		Select("abilities.model as model, channels.type as channel_type").
-		Joins("JOIN channels ON abilities.channel_id = channels.id").
+		Joins("JOIN channels ON abilities.channel_id = channels.id AND channels.deleted_at IS NULL").
 		Where("abilities.model IN ? AND abilities.enabled = ? AND channels.status = ?", modelNames, true, common.ChannelStatusEnabled).
 		Order("COALESCE(abilities.priority, 0) DESC").
 		Order("abilities.weight DESC").

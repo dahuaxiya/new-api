@@ -76,12 +76,14 @@ func (LongText) GormDBDataType(db *gorm.DB, _ *schema.Field) string {
 }
 
 type TaskPlugin struct {
-	Id         int64    `json:"id"`
-	Key        string   `json:"key" gorm:"size:128;not null;uniqueIndex:uk_task_plugin_key_version,priority:1"`
-	APIVersion int      `json:"api_version" gorm:"not null"`
-	Version    string   `json:"version" gorm:"size:64;not null;uniqueIndex:uk_task_plugin_key_version,priority:2"`
-	Source     LongText `json:"source" gorm:"not null"`
-	SourceHash string   `json:"source_hash" gorm:"size:64;not null"`
+	ArchiveSlot int64          `json:"-" gorm:"not null;default:0;uniqueIndex:uq_active_plugin_version,priority:9"`
+	DeletedAt   gorm.DeletedAt `json:"-" gorm:"index"`
+	Id          int64          `json:"id"`
+	Key         string         `json:"key" gorm:"size:128;not null;uniqueIndex:uq_active_plugin_version,priority:1"`
+	APIVersion  int            `json:"api_version" gorm:"not null"`
+	Version     string         `json:"version" gorm:"size:64;not null;uniqueIndex:uq_active_plugin_version,priority:2"`
+	Source      LongText       `json:"source" gorm:"not null"`
+	SourceHash  string         `json:"source_hash" gorm:"size:64;not null"`
 	// Icon is the plugin logo shipped as a sidecar icon.svg / icon.png next to
 	// plugin.js, stored as a data URI so one column carries both the media
 	// type and the bytes. It never travels inside list or detail JSON; the UI
@@ -278,7 +280,7 @@ func DeleteTaskPluginVersion(key, version string) (TaskPluginDeleteResult, error
 			return err
 		}
 		result.DeletedActive = plugin.Active
-		if err := tx.Delete(&plugin).Error; err != nil {
+		if err := archiveUniqueRows(tx, &plugin).Error; err != nil {
 			return err
 		}
 		if !plugin.Active {

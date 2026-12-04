@@ -8,7 +8,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/casbin/casbin/v2"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 type overridePolicy struct {
@@ -60,7 +59,7 @@ func SetUserPermissionsInTx(tx *gorm.DB, userID int, permissions PermissionsMap)
 		for _, policy := range policies {
 			rules = append(rules, newRule("p", []string{UserSubject(userID), policy.Resource, policy.Action, policy.Effect}))
 		}
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&rules).Error; err != nil {
+		if err := tx.Clauses(reactivatePolicy()).Create(&rules).Error; err != nil {
 			return err
 		}
 	}

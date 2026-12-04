@@ -55,7 +55,7 @@ export function DataTableBulkActions({ table }: { table: Table<User> }) {
           scope: 'admin.user.batch_delete',
           context: { user_ids: ids },
           title: t('Delete selected users'),
-          description: t('Permanently delete {{count}} selected accounts?', {
+          description: t('Delete {{count}} selected accounts?', {
             count: ids.length,
           }),
         }))
@@ -92,10 +92,12 @@ export function DataTableBulkActions({ table }: { table: Table<User> }) {
         onOpenChange={(open) => {
           if (!open && !busy) setTargets(null)
         }}
-        title={t('Permanently delete {{count}} selected accounts?', {
+        title={t('Delete {{count}} selected accounts?', {
           count: targets?.length ?? 0,
         })}
-        desc={t('This action cannot be undone.')}
+        desc={t(
+          'Sign-in and API access will stop. Account records will be kept.'
+        )}
         confirmText={t('Delete')}
         handleConfirm={() => {
           if (!inline) void remove()

@@ -40,6 +40,7 @@ var (
 // RefreshHash values are HMAC digests supplied by the service layer; opaque
 // refresh secrets are never persisted.
 type UserSession struct {
+	DeletedAt gorm.DeletedAt `json:"-" gorm:"index"`
 	// 服务端保存身份源授权引用，不把跨站凭据暴露给浏览器或会话列表。
 	FederatedIdentity   string `json:"-" gorm:"type:text"`
 	SID                 string `json:"sid" gorm:"column:sid;type:varchar(64);primaryKey"`

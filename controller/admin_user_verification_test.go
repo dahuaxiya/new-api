@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // setupAdminUserTest promotes the enrolled operator to root and creates a
@@ -59,7 +61,7 @@ func TestAdminUserRiskOperationsRequireProofBeforeMutation(t *testing.T) {
 		unchanged          func(t *testing.T, target *model.User)
 	}{
 		{
-			name: "hard delete", method: http.MethodDelete, path: "/api/user/:id", handler: DeleteUser,
+			name: "delete account", method: http.MethodDelete, path: "/api/user/:id", handler: DeleteUser,
 			params: func(target *model.User) gin.Params { return gin.Params{{Key: "id", Value: fmt.Sprint(target.Id)}} },
 			unchanged: func(t *testing.T, target *model.User) {
 				_, err := model.GetUserById(target.Id, false)
@@ -392,7 +394,7 @@ func TestAdminUserVerificationPolicy(t *testing.T) {
 func TestAdminBatchDeleteUsers(t *testing.T) {
 	operator, identity, first := setupAdminUserTest(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.ExternalIdentityClaim{}, &model.Token{}))
-	second := &model.User{Username: "second-managed", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "second-aff"}
+	second := &model.User{Username: "second-managed", DisplayName: "历史昵称", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "second-aff"}
 	require.NoError(t, model.DB.Create(second).Error)
 	ids := fmt.Sprintf(`{"user_ids":[%d,%d]}`, first.Id, second.Id)
 	proof := issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopeAdminBatchDelete, Context: []byte(ids)}, service.VerificationMethodPassword)
@@ -413,19 +415,39 @@ func TestAdminBatchDeleteUsers(t *testing.T) {
 	require.Error(t, err)
 	require.NoError(t, model.DB.Model(second).Update("role", common.RoleCommonUser).Error)
 	// 模拟第二个账号的写入故障，确认第一个账号的认证状态也随事务回滚。
-	require.NoError(t, model.DB.Exec(fmt.Sprintf("CREATE TRIGGER stop_batch BEFORE DELETE ON users WHEN OLD.id=%d BEGIN SELECT RAISE(ABORT,'test failure'); END", second.Id)).Error)
+	require.NoError(t, model.DB.Callback().Delete().Before("gorm:delete").Register("test:stop_batch", func(tx *gorm.DB) {
+		if u, ok := tx.Statement.Dest.(*model.User); ok && u.Id == second.Id {
+			tx.AddError(errors.New("injected second account deletion failure"))
+		}
+	}))
 	_, err = model.AdminBatchDeleteUsers(operator.Id, []int{first.Id, second.Id})
 	require.Error(t, err)
 	restored, err := model.GetUserById(first.Id, false)
 	require.NoError(t, err)
 	assert.Equal(t, first.AuthVersion, restored.AuthVersion)
-	require.NoError(t, model.DB.Exec("DROP TRIGGER stop_batch").Error)
+	require.NoError(t, model.DB.Callback().Delete().Remove("test:stop_batch"))
 	require.True(t, call(fmt.Sprintf(`{"user_ids":[%d,%d]}`, second.Id, first.Id), proof))
 	assert.False(t, call(ids, proof))
 	for _, id := range []int{first.Id, second.Id} {
 		_, err := model.GetUserById(id, false)
 		require.Error(t, err)
+		var retained model.User
+		require.NoError(t, model.DB.Unscoped().First(&retained, id).Error)
+		require.True(t, retained.DeletedAt.Valid)
 	}
+	users, total, err := model.GetAllUsers(&common.PageInfo{Page: 1, PageSize: 10})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.Len(t, users, 1)
+	require.Equal(t, operator.Id, users[0].Id)
+	users, total, err = model.SearchUsers("managed", "", nil, nil, 0, 10)
+	require.NoError(t, err)
+	require.Empty(t, users)
+	require.Zero(t, total)
+	// Historical log pages can still resolve the name without exposing archived accounts in user search.
+	names, err := model.PageAccountNames([]int{second.Id})
+	require.NoError(t, err)
+	require.Equal(t, "历史昵称", names[second.Id].DisplayName)
 	var count int64
 	require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("action=?", "user.delete").Count(&count).Error)
 	assert.EqualValues(t, 2, count)

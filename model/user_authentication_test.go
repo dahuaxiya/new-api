@@ -19,7 +19,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestHardDeleteUserFailsClosedWhenAuthFenceCannotPublish(t *testing.T) {
+func TestSoftDeleteUserFailsClosedWhenAuthFenceCannotPublish(t *testing.T) {
 	truncateTables(t)
 
 	user := User{Username: "hard-delete-user", Password: "password", TelegramId: "hard-delete-telegram"}
@@ -56,7 +56,7 @@ func TestHardDeleteUserFailsClosedWhenAuthFenceCannotPublish(t *testing.T) {
 		common.RedisEnabled, common.RDB = oldRedisEnabled, oldRDB
 	})
 
-	_, err := HardDeleteUserById(user.Id)
+	_, err := DeleteUserById(user.Id)
 	require.Error(t, err)
 
 	var count int64
@@ -78,7 +78,7 @@ func TestHardDeleteUserFailsClosedWhenAuthFenceCannotPublish(t *testing.T) {
 	}
 }
 
-func TestHardDeleteUserPublishesTombstoneAndPurgesAuthenticationData(t *testing.T) {
+func TestSoftDeleteUserPublishesTombstoneAndPreservesAuthenticationHistory(t *testing.T) {
 	truncateTables(t)
 	server := useUserCacheMiniRedis(t)
 
@@ -106,17 +106,13 @@ func TestHardDeleteUserPublishesTombstoneAndPurgesAuthenticationData(t *testing.
 		UserId: user.Id, ExpiresAt: time.Now().Add(time.Minute),
 	}).Error)
 	require.NoError(t, populateUserCache(user))
-	// Administrative hard deletion commonly targets an already soft-deleted
-	// user; the shared version increment must therefore query unscoped.
-	require.NoError(t, DB.Delete(&user).Error)
-
-	revokedAccessTokens, err := HardDeleteUserById(user.Id)
+	revokedAccessTokens, err := DeleteUserById(user.Id)
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, revokedAccessTokens)
 
 	var count int64
 	require.NoError(t, DB.Unscoped().Model(&User{}).Where("id = ?", user.Id).Count(&count).Error)
-	assert.Zero(t, count)
+	assert.EqualValues(t, 1, count)
 	for _, record := range []any{
 		&Token{},
 		&TwoFA{},
@@ -129,8 +125,15 @@ func TestHardDeleteUserPublishesTombstoneAndPurgesAuthenticationData(t *testing.
 		&UserAccessToken{},
 	} {
 		require.NoError(t, DB.Unscoped().Model(record).Where("user_id = ?", user.Id).Count(&count).Error)
-		assert.Zero(t, count)
+		assert.EqualValues(t, 1, count)
 	}
+	require.ErrorIs(t, DB.First(&User{}, user.Id).Error, gorm.ErrRecordNotFound)
+	var liveKeys int64
+	require.NoError(t, DB.Model(&Token{}).Where("user_id = ?", user.Id).Count(&liveKeys).Error)
+	assert.Zero(t, liveKeys)
+	var livePAT int64
+	require.NoError(t, DB.Model(&UserAccessToken{}).Where("user_id = ?", user.Id).Count(&livePAT).Error)
+	assert.Zero(t, livePAT)
 	assert.False(t, server.Exists(getUserAuthFenceKey(user.Id)))
 	committed, err := common.RDB.Get(t.Context(), getUserAuthVersionKey(user.Id)).Result()
 	require.NoError(t, err)

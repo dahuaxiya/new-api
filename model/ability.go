@@ -16,13 +16,14 @@ import (
 )
 
 type Ability struct {
-	Group     string  `json:"group" gorm:"type:varchar(64);primaryKey;autoIncrement:false"`
-	Model     string  `json:"model" gorm:"type:varchar(255);primaryKey;autoIncrement:false"`
-	ChannelId int     `json:"channel_id" gorm:"primaryKey;autoIncrement:false;index"`
-	Enabled   bool    `json:"enabled"`
-	Priority  *int64  `json:"priority" gorm:"bigint;default:0;index"`
-	Weight    uint    `json:"weight" gorm:"default:0;index"`
-	Tag       *string `json:"tag" gorm:"index"`
+	DeletedAt gorm.DeletedAt `json:"-" gorm:"index"`
+	Group     string         `json:"group" gorm:"type:varchar(64);primaryKey;autoIncrement:false"`
+	Model     string         `json:"model" gorm:"type:varchar(255);primaryKey;autoIncrement:false"`
+	ChannelId int            `json:"channel_id" gorm:"primaryKey;autoIncrement:false;index"`
+	Enabled   bool           `json:"enabled"`
+	Priority  *int64         `json:"priority" gorm:"bigint;default:0;index"`
+	Weight    uint           `json:"weight" gorm:"default:0;index"`
+	Tag       *string        `json:"tag" gorm:"index"`
 }
 
 type AbilityWithChannel struct {
@@ -32,9 +33,9 @@ type AbilityWithChannel struct {
 
 func GetAllEnableAbilityWithChannels() ([]AbilityWithChannel, error) {
 	var abilities []AbilityWithChannel
-	err := DB.Table("abilities").
+	err := DB.Model(&Ability{}).
 		Select("abilities.*, channels.type as channel_type").
-		Joins("left join channels on abilities.channel_id = channels.id").
+		Joins("LEFT JOIN channels ON abilities.channel_id = channels.id").Where("channels.deleted_at IS NULL").
 		Where("abilities.enabled = ?", true).
 		Scan(&abilities).Error
 	return abilities, err
@@ -43,7 +44,7 @@ func GetAllEnableAbilityWithChannels() ([]AbilityWithChannel, error) {
 func GetGroupEnabledModels(group string) []string {
 	var models []string
 	// Find distinct models
-	DB.Table("abilities").Where(commonGroupCol+" = ? and enabled = ?", group, true).Distinct("model").Pluck("model", &models)
+	DB.Model(&Ability{}).Where(commonGroupCol+" = ? and enabled = ?", group, true).Distinct("model").Pluck("model", &models)
 	return models
 }
 
@@ -51,8 +52,8 @@ func GetGroupEnabledModels(group string) []string {
 // 托管请求固定到绑定渠道，调用方必须先核实渠道与当前用户的名额归属。
 func GetChannelGroupEnabledModels(channelID int, group string) ([]string, error) {
 	models := []string{}
-	err := DB.Table("abilities").
-		Joins("JOIN channels ON channels.id = abilities.channel_id").
+	err := DB.Model(&Ability{}).
+		Joins("JOIN channels ON channels.id = abilities.channel_id AND channels.deleted_at IS NULL").
 		Where("abilities."+commonGroupCol+" = ? AND abilities.channel_id = ? AND abilities.enabled = ? AND channels.status = ?", group, channelID, true, common.ChannelStatusEnabled).
 		Distinct("abilities.model").Pluck("abilities.model", &models).Error
 	return models, err
@@ -61,7 +62,7 @@ func GetChannelGroupEnabledModels(channelID int, group string) ([]string, error)
 func GetEnabledModels() []string {
 	var models []string
 	// Find distinct models
-	DB.Table("abilities").Where("enabled = ?", true).Distinct("model").Pluck("model", &models)
+	DB.Model(&Ability{}).Where("enabled = ?", true).Distinct("model").Pluck("model", &models)
 	return models
 }
 
@@ -266,7 +267,7 @@ func (channel *Channel) AddAbilities(tx *gorm.DB) error {
 		useDB = tx
 	}
 	for _, chunk := range lo.Chunk(abilities, 50) {
-		err := useDB.Clauses(clause.OnConflict{DoNothing: true}).Create(&chunk).Error
+		err := useDB.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "group"}, {Name: "model"}, {Name: "channel_id"}}, DoUpdates: clause.AssignmentColumns([]string{"deleted_at", "priority", "weight", "enabled", "tag"})}).Create(&chunk).Error
 		if err != nil {
 			return err
 		}
@@ -332,7 +333,7 @@ func (channel *Channel) UpdateAbilities(tx *gorm.DB) error {
 
 	if len(abilities) > 0 {
 		for _, chunk := range lo.Chunk(abilities, 50) {
-			err = tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&chunk).Error
+			err = tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "group"}, {Name: "model"}, {Name: "channel_id"}}, DoUpdates: clause.AssignmentColumns([]string{"deleted_at", "priority", "weight", "enabled", "tag"})}).Create(&chunk).Error
 			if err != nil {
 				if isNewTx {
 					tx.Rollback()
@@ -381,19 +382,9 @@ func FixAbility() (int, int, error) {
 	}
 	defer fixLock.Unlock()
 
-	// truncate abilities table
-	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-		err := DB.Exec("DELETE FROM abilities").Error
-		if err != nil {
-			common.SysLog(common.LogText("Delete abilities failed: %s", err.Error()))
-			return 0, 0, err
-		}
-	} else {
-		err := DB.Exec("TRUNCATE TABLE abilities").Error
-		if err != nil {
-			common.SysLog(common.LogText("Truncate abilities failed: %s", err.Error()))
-			return 0, 0, err
-		}
+	// Keep obsolete routes for audit. AddAbilities reactivates only the routes still advertised by a live channel.
+	if err := DB.Where("1 = 1").Delete(&Ability{}).Error; err != nil {
+		return 0, 0, err
 	}
 	var channels []*Channel
 	// Find all channels

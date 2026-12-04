@@ -400,6 +400,9 @@ func migrateDB() error {
 	if err != nil {
 		return err
 	}
+	if err := migrateArchiveIndexes(DB); err != nil {
+		return err
+	}
 	if err := MigrateHostingStore(DB); err != nil {
 		return err
 	}
@@ -438,15 +441,18 @@ func migrateLOGDB() error {
 }
 
 func migrateClickHouseLogDB() error {
-	ttlDays := clickHouseLogTTLDays()
-	if err := LOG_DB.Exec(clickHouseLogCreateTableSQL(ttlDays)).Error; err != nil {
+	if err := LOG_DB.Exec(clickHouseLogCreateTableSQL()).Error; err != nil {
 		return err
 	}
 	// 已存在的日志表也需要新增列，历史记录使用空字符串。
 	if err := LOG_DB.Exec("ALTER TABLE logs ADD COLUMN IF NOT EXISTS session_id String DEFAULT ''").Error; err != nil {
 		return err
 	}
-	return syncClickHouseLogTTL(ttlDays)
+	// Retire the old table TTL before enabling software retention: table TTL discards the entire row.
+	if err := removeClickHouseLogTTL(); err != nil {
+		return err
+	}
+	return LOG_DB.Exec("ALTER TABLE logs ADD COLUMN IF NOT EXISTS deleted_at Nullable(DateTime64(3)) DEFAULT NULL").Error
 }
 
 func clickHouseLogTTLDays() int {
@@ -457,23 +463,9 @@ func clickHouseLogTTLDays() int {
 	return ttlDays
 }
 
-func clickHouseLogTTLExpression(ttlDays int) string {
-	if ttlDays <= 0 {
-		return ""
-	}
-	return fmt.Sprintf("toDateTime(created_at) + INTERVAL %d DAY DELETE", ttlDays)
-}
-
-func clickHouseLogTTLClause(ttlDays int) string {
-	expression := clickHouseLogTTLExpression(ttlDays)
-	if expression == "" {
-		return ""
-	}
-	return "\nTTL " + expression
-}
-
-func clickHouseLogCreateTableSQL(ttlDays int) string {
-	return fmt.Sprintf(`
+// clickHouseLogCreateTableSQL creates an appendable log table whose archived rows remain available for audit.
+func clickHouseLogCreateTableSQL() string {
+	return `
 CREATE TABLE IF NOT EXISTS logs (
 	id Int64 DEFAULT 0,
 	user_id Int32 DEFAULT 0,
@@ -490,24 +482,21 @@ CREATE TABLE IF NOT EXISTS logs (
 	is_stream UInt8 DEFAULT 0,
 	channel_id Int32 DEFAULT 0,
 	token_id Int32 DEFAULT 0,
-	`+"`group`"+` String DEFAULT '',
+	` + "`group`" + ` String DEFAULT '',
 	ip String DEFAULT '',
 	request_id String DEFAULT '',
 	upstream_request_id String DEFAULT '',
 	session_id String DEFAULT '',
+ deleted_at Nullable(DateTime64(3)) DEFAULT NULL,
 	other String DEFAULT ''
 )
 ENGINE = MergeTree()
 PARTITION BY toYYYYMM(toDateTime(created_at))
-ORDER BY (created_at, request_id)%s`, clickHouseLogTTLClause(ttlDays))
+ORDER BY (created_at, request_id)`
 }
 
-func syncClickHouseLogTTL(ttlDays int) error {
-	expression := clickHouseLogTTLExpression(ttlDays)
-	if expression != "" {
-		return LOG_DB.Exec("ALTER TABLE logs MODIFY TTL " + expression).Error
-	}
-
+// removeClickHouseLogTTL upgrades existing tables without rescheduling physical row expiry.
+func removeClickHouseLogTTL() error {
 	hasTTL, err := clickHouseLogTableHasTTL()
 	if err != nil {
 		return err

@@ -20,11 +20,12 @@ var (
 )
 
 type PasskeyCredential struct {
+	ArchiveSlot     int64          `json:"-" gorm:"not null;default:0;uniqueIndex:uq_active_passkey_owner,priority:9;uniqueIndex:uq_active_passkey_cred,priority:9"`
 	ID              int            `json:"id" gorm:"primaryKey"`
-	UserID          int            `json:"user_id" gorm:"uniqueIndex;not null"`
+	UserID          int            `json:"user_id" gorm:"uniqueIndex:uq_active_passkey_owner,priority:1;not null"`
 	RPID            *string        `json:"rp_id,omitempty" gorm:"column:rp_id;type:varchar(253)"`
-	CredentialID    string         `json:"credential_id" gorm:"type:varchar(512);uniqueIndex;not null"` // base64 encoded
-	PublicKey       string         `json:"public_key" gorm:"type:text;not null"`                        // base64 encoded
+	CredentialID    string         `json:"credential_id" gorm:"type:varchar(512);uniqueIndex:uq_active_passkey_cred,priority:1;not null"` // base64 encoded
+	PublicKey       string         `json:"public_key" gorm:"type:text;not null"`                                                          // base64 encoded
 	AttestationType string         `json:"attestation_type" gorm:"type:varchar(255)"`
 	AAGUID          string         `json:"aaguid" gorm:"type:varchar(512)"` // base64 encoded
 	SignCount       uint32         `json:"sign_count" gorm:"default:0"`
@@ -208,7 +209,7 @@ func UpdatePasskeyAssertionState(userID int, credential *webauthn.Credential, la
 }
 
 func upsertPasskeyCredentialWithTx(tx *gorm.DB, credential *PasskeyCredential) error {
-	if err := tx.Unscoped().Where("user_id = ?", credential.UserID).Delete(&PasskeyCredential{}).Error; err != nil {
+	if err := archiveUniqueRows(tx.Where("user_id = ?", credential.UserID), &PasskeyCredential{}).Error; err != nil {
 		common.SysLog(common.LogText("UpsertPasskeyCredential: failed to delete existing credential for user %d: %v", credential.UserID, err))
 		return errors.New("failed to save the Passkey, please try again")
 	}
@@ -290,7 +291,7 @@ func deletePasskeyWithAuthVersion(userID int, identity *AuthSessionIdentity) err
 		if _, err := IncrementUserAuthVersionWithTx(tx, userID); err != nil {
 			return err
 		}
-		result := tx.Unscoped().Delete(&credential)
+		result := archiveUniqueRows(tx, &credential)
 		if result.Error != nil {
 			return result.Error
 		}

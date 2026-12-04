@@ -66,28 +66,12 @@ func TestChooseDBRejectsClickHouseForMainDatabase(t *testing.T) {
 	assert.Contains(t, err.Error(), "does not support ClickHouse")
 }
 
-func TestClickHouseLogTTLExpression(t *testing.T) {
-	assert.Equal(t, "", clickHouseLogTTLExpression(0))
-	assert.Equal(t, "", clickHouseLogTTLExpression(-5))
-	assert.Equal(t, "toDateTime(created_at) + INTERVAL 30 DAY DELETE", clickHouseLogTTLExpression(30))
-}
-
-func TestClickHouseLogTTLClause(t *testing.T) {
-	assert.Equal(t, "", clickHouseLogTTLClause(0))
-	assert.Equal(t, "\nTTL toDateTime(created_at) + INTERVAL 7 DAY DELETE", clickHouseLogTTLClause(7))
-}
-
+// TestClickHouseLogCreateTableSQL prevents a new installation from reintroducing physical row expiry.
 func TestClickHouseLogCreateTableSQL(t *testing.T) {
-	withoutTTL := clickHouseLogCreateTableSQL(0)
-	assert.Contains(t, withoutTTL, "CREATE TABLE IF NOT EXISTS logs")
-	assert.Contains(t, withoutTTL, "ENGINE = MergeTree()")
-	assert.Contains(t, withoutTTL, "PARTITION BY toYYYYMM(toDateTime(created_at))")
-	assert.Contains(t, withoutTTL, "ORDER BY (created_at, request_id)")
-	assert.NotContains(t, withoutTTL, "TTL ")
-
-	withTTL := clickHouseLogCreateTableSQL(30)
-	assert.Contains(t, withTTL, "ORDER BY (created_at, request_id)")
-	assert.Contains(t, withTTL, "TTL toDateTime(created_at) + INTERVAL 30 DAY DELETE")
+	sql := clickHouseLogCreateTableSQL()
+	assert.Contains(t, sql, "deleted_at Nullable(DateTime64(3))")
+	assert.NotContains(t, sql, "TTL ")
+	assert.Contains(t, sql, "ORDER BY (created_at, request_id)")
 }
 
 func TestClickHouseCreateTableHasTTL(t *testing.T) {
