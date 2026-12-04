@@ -8577,6 +8577,10 @@
     "Order amount": "Сумма заказа",
     "No matching orders": "Заказы не найдены",
     "Nickname": "Псевдоним",
+    "Delete selected users": "Удалить выбранных пользователей",
+    "Permanently delete {{count}} selected accounts?": "Удалить выбранные аккаунты ({{count}}) навсегда?",
+    "Deleted {{count}} accounts": "Удалено аккаунтов: {{count}}",
+    "Failed to delete users": "Не удалось удалить пользователей",
     "No nickname": "Псевдоним не задан",
     "Filter by nickname, name or email...": "Фильтр по псевдониму, имени или электронной почте…"
   }

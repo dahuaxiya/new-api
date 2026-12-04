@@ -989,6 +989,28 @@ func DeleteUser(c *gin.Context) {
 	return
 }
 
+// BatchDeleteUsers 只接受明确勾选的账号，消费绑定整份名单的一次性凭证，并为每个目标记录审计。
+func BatchDeleteUsers(c *gin.Context) {
+	var request service.AdminBatchDeleteContext
+	if common.DecodeJson(c.Request.Body, &request) != nil || !request.Valid() {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	proof := requireAdminUserProof(c, service.VerificationScopeAdminBatchDelete, request)
+	if proof == nil {
+		return
+	}
+	results, err := model.AdminBatchDeleteUsers(c.GetInt("id"), request.UserIDs)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	for _, r := range results {
+		recordManageAuditFor(c, r.ID, "user.delete", map[string]any{"id": r.ID, "username": r.Username, "verification_method": proof.Method, "revoked_access_tokens": r.RevokedAccessTokens, "batch_size": len(results)})
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": len(results)})
+}
+
 func DeleteSelf(c *gin.Context) {
 	setAuthNoStore(c)
 	succeeded := false

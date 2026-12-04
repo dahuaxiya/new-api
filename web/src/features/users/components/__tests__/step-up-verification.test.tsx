@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { Row } from '@tanstack/react-table'
+import type { Row, Table } from '@tanstack/react-table'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useEffect } from 'react'
@@ -26,6 +26,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { api } from '@/lib/api'
 
 import type { User } from '../../types'
+import { DataTableBulkActions } from '../data-table-bulk-actions'
 import { DataTableRowActions } from '../data-table-row-actions'
 import { UsersDeleteDialog } from '../users-delete-dialog'
 import { UsersProvider, useUsers } from '../users-provider'
@@ -197,4 +198,45 @@ it('disabling a user from the row menu binds the proof to the user and action', 
     }),
     expect.anything()
   )
+})
+
+// 确认窗口打开后，翻页或后台刷新均不能改变随后授权和删除的名单。
+it('submits the reviewed nickname list once even if the table selection changes', async () => {
+  const proof = mockVerification('admin.user.batch_delete', 'batch-proof')
+  const post = vi
+    .spyOn(api, 'post')
+    .mockImplementation(async (url) =>
+      url === '/api/user/batch-delete'
+        ? { data: { success: true, data: 2 } }
+        : proof
+    )
+  let rows = [
+    { original: target },
+    { original: { ...target, id: 3, display_name: 'Second user' } },
+  ]
+  const table = {
+    getFilteredSelectedRowModel: () => ({ rows }),
+    resetRowSelection: vi.fn(),
+    toggleAllRowsSelected: vi.fn(),
+  } as unknown as Table<User>
+  renderInProvider(<DataTableBulkActions table={table} />)
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Delete selected users' })
+  )
+  await screen.findByText('Second user')
+  rows = [{ original: { ...target, id: 4 } }]
+  await userEvent.click(
+    screen.getByRole('button', { name: /^Delete$/ })
+  )
+  await completeTwoFactorVerification()
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/user/batch-delete',
+      { user_ids: [2, 3] },
+      expect.objectContaining({
+        headers: { 'X-Security-Proof': 'batch-proof' },
+      })
+    )
+  )
+  expect(table.resetRowSelection).toHaveBeenCalledTimes(1)
 })

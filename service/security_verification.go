@@ -44,6 +44,7 @@ const (
 	VerificationScopeAdminUserToken        = "admin.user.token"
 	VerificationScopeAdminUserCreate       = "admin.user.create"
 	VerificationScopeAdminUserUpdate       = "admin.user.update"
+	VerificationScopeAdminBatchDelete      = "admin.user.batch_delete"
 	VerificationScopeAdminUserDelete       = "admin.user.delete"
 	VerificationScopeAdminUserManage       = "admin.user.manage"
 	VerificationScopeAdminUserPasskeyReset = "admin.user.passkey.reset"
@@ -84,6 +85,26 @@ type AccountBindingContext struct {
 
 type AccountUnbindingContext struct {
 	ProviderID int `json:"provider_id"`
+}
+
+// AdminBatchDeleteContext 把一次验证限定为这一批账号的永久删除。
+type AdminBatchDeleteContext struct {
+	UserIDs []int `json:"user_ids"`
+}
+
+// Valid 限制单次事务的大小，拒绝重复和空目标，防止确认数量与执行数量不一致。
+func (c AdminBatchDeleteContext) Valid() bool {
+	if len(c.UserIDs) == 0 || len(c.UserIDs) > 100 {
+		return false
+	}
+	seen := make(map[int]bool, len(c.UserIDs))
+	for _, id := range c.UserIDs {
+		if id <= 0 || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
 }
 
 type AdminUserContext struct {
@@ -242,6 +263,14 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context
+	case VerificationScopeAdminBatchDelete:
+		var context AdminBatchDeleteContext
+		if len(fields) != 1 || common.Unmarshal(fields["user_ids"], &context.UserIDs) != nil || !context.Valid() {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		// 签名针对整个集合，顺序不会改变授权范围。
+		slices.Sort(context.UserIDs)
+		normalized = context
 	case VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete, VerificationScopeAdminUserPasskeyReset, VerificationScopeAdminUserTwoFADisable:
 		var context AdminUserContext
 		if len(fields) != 1 || common.Unmarshal(fields["user_id"], &context.UserID) != nil || context.UserID <= 0 {
@@ -378,7 +407,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		VerificationScopeAccessTokenGenerate, VerificationScopeAccessTokenUpdate, VerificationScopeAccessTokenRevoke,
 		VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopeGPTHosting,
 		VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
-		VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
+		VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete, VerificationScopeAdminBatchDelete,
 		VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 		VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear, VerificationScopeAdminUserToken:
 		if scope == VerificationScopeAccountDelete && state.Role == common.RoleRootUser {
@@ -444,7 +473,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 		if sessionErr == nil && session.FederatedIdentity != "" {
 			switch scope {
 			case VerificationScopeAccessTokenGenerate, VerificationScopeAccessTokenUpdate, VerificationScopeAccessTokenRevoke,
-				VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete, VerificationScopeAdminUserManage, VerificationScopeAdminUserToken:
+				VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete, VerificationScopeAdminBatchDelete, VerificationScopeAdminUserManage, VerificationScopeAdminUserToken:
 				return &VerificationRequirements{Scope: scope, Methods: []VerificationMethodOption{{Method: VerificationMethodOAuth, Available: true}}, OAuthProviders: []VerificationOAuthProvider{{Slug: model.SiteSSOProvider, Name: "Unified account"}}}, nil
 			default:
 				return nil, ErrVerificationForbidden
@@ -460,7 +489,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 		if methods[i].Method == VerificationMethodPassword && !common.PasswordLoginEnabled {
 			switch scope {
 			case VerificationScopeSiteSSO, VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopeGPTHosting, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
-				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
+				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete, VerificationScopeAdminBatchDelete,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear, VerificationScopeAdminUserToken:
 				methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."

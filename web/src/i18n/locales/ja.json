@@ -8577,6 +8577,10 @@
     "Order amount": "注文金額",
     "No matching orders": "該当する注文はありません",
     "Nickname": "ニックネーム",
+    "Delete selected users": "選択したユーザーを削除",
+    "Permanently delete {{count}} selected accounts?": "選択した {{count}} 件のアカウントを完全に削除しますか？",
+    "Deleted {{count}} accounts": "{{count}} 件のアカウントを削除しました",
+    "Failed to delete users": "ユーザーを削除できませんでした",
     "No nickname": "ニックネーム未設定",
     "Filter by nickname, name or email...": "ニックネーム、名前、メールで絞り込む…"
   }

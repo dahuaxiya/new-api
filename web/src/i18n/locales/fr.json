@@ -8577,6 +8577,10 @@
     "Order amount": "Montant de la commande",
     "No matching orders": "Aucune commande correspondante",
     "Nickname": "Pseudonyme",
+    "Delete selected users": "Supprimer les utilisateurs sélectionnés",
+    "Permanently delete {{count}} selected accounts?": "Supprimer définitivement les {{count}} comptes sélectionnés ?",
+    "Deleted {{count}} accounts": "{{count}} comptes supprimés",
+    "Failed to delete users": "Échec de la suppression des utilisateurs",
     "No nickname": "Aucun pseudonyme",
     "Filter by nickname, name or email...": "Filtrer par pseudonyme, nom ou e-mail…"
   }

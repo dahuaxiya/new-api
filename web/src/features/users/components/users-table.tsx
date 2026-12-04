@@ -83,6 +83,7 @@ export function UsersTable() {
   const identity = useAuthStore(
     (s) => `${s.auth.user?.id}:${s.auth.session?.sid}`
   )
+  const actor = useAuthStore((s) => s.auth.user)
   const navigate = route.useNavigate()
 
   const { refreshTrigger, triggerRefresh } = useUsers()
@@ -273,7 +274,10 @@ export function UsersTable() {
   const { table } = useDataTable({
     data: users,
     columns,
-    enableRowSelection: true,
+    // 稳定的账号标识避免翻页或刷新时勾选落在同一位置的其他账号上。
+    getRowId: (user) => String(user.id),
+    enableRowSelection: (row) =>
+      !!actor && actor.id !== row.original.id && actor.role > row.original.role,
     initialColumnVisibility: { role: false, group: false },
     columnFilters,
     globalFilter,
@@ -324,6 +328,7 @@ export function UsersTable() {
         />
       )}
       <DataTablePage
+        showMobileBulkActions
         className='users-table'
         fixedHeight={false}
         paginationInFooter={false}

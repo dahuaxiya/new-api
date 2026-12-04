@@ -27,6 +27,9 @@ import type { User } from '../types'
  */
 export function UsersMobileCard(props: { row: Row<User> }) {
   const { t } = useTranslation()
+  const select = props.row
+    .getVisibleCells()
+    .find((cell) => cell.column.id === 'select')
   const cells = props.row
     .getVisibleCells()
     .filter((cell) => cell.column.id !== 'select')
@@ -39,6 +42,8 @@ export function UsersMobileCard(props: { row: Row<User> }) {
       aria-label={props.row.original.display_name?.trim() || t('No nickname')}
     >
       <div className='flex items-start justify-between gap-2'>
+        {select &&
+          flexRender(select.column.columnDef.cell, select.getContext())}
         <div className='min-w-0 flex-1'>
           {title && flexRender(title.column.columnDef.cell, title.getContext())}
         </div>

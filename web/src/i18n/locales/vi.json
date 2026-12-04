@@ -8577,6 +8577,10 @@
     "Order amount": "Số tiền đơn hàng",
     "No matching orders": "Không có đơn hàng phù hợp",
     "Nickname": "Biệt danh",
+    "Delete selected users": "Xóa người dùng đã chọn",
+    "Permanently delete {{count}} selected accounts?": "Xóa vĩnh viễn {{count}} tài khoản đã chọn?",
+    "Deleted {{count}} accounts": "Đã xóa {{count}} tài khoản",
+    "Failed to delete users": "Không thể xóa người dùng",
     "No nickname": "Chưa đặt biệt danh",
     "Filter by nickname, name or email...": "Lọc theo biệt danh, tên hoặc email…"
   }

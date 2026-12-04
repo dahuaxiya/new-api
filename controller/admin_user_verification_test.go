@@ -387,3 +387,46 @@ func TestAdminUserVerificationPolicy(t *testing.T) {
 		assert.Zero(t, flows)
 	})
 }
+
+// TestAdminBatchDeleteUsers 验证凭证不能更换名单，成功删除逐笔留痕，失效目标令整批回滚。
+func TestAdminBatchDeleteUsers(t *testing.T) {
+	operator, identity, first := setupAdminUserTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.ExternalIdentityClaim{}, &model.Token{}))
+	second := &model.User{Username: "second-managed", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "second-aff"}
+	require.NoError(t, model.DB.Create(second).Error)
+	ids := fmt.Sprintf(`{"user_ids":[%d,%d]}`, first.Id, second.Id)
+	proof := issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopeAdminBatchDelete, Context: []byte(ids)}, service.VerificationMethodPassword)
+	call := func(body, token string) bool {
+		return decodeSecurityEnrollmentResponse(t, adminUserRequest(http.MethodPost, "/api/user/batch-delete", body, token, identity, operator.Role, nil, BatchDeleteUsers)).Success
+	}
+	assert.False(t, call(ids, ""))
+	assert.False(t, call(fmt.Sprintf(`{"user_ids":[%d]}`, first.Id), proof))
+	assert.False(t, call(fmt.Sprintf(`{"user_ids":[%d,%d]}`, first.Id, first.Id), proof))
+	for _, bad := range []int{operator.Id, second.Id + 999} {
+		_, err := model.AdminBatchDeleteUsers(operator.Id, []int{first.Id, bad})
+		require.Error(t, err)
+		_, err = model.GetUserById(first.Id, false)
+		require.NoError(t, err)
+	}
+	require.NoError(t, model.DB.Model(second).Update("role", common.RoleRootUser).Error)
+	_, err := model.AdminBatchDeleteUsers(operator.Id, []int{first.Id, second.Id})
+	require.Error(t, err)
+	require.NoError(t, model.DB.Model(second).Update("role", common.RoleCommonUser).Error)
+	// 模拟第二个账号的写入故障，确认第一个账号的认证状态也随事务回滚。
+	require.NoError(t, model.DB.Exec(fmt.Sprintf("CREATE TRIGGER stop_batch BEFORE DELETE ON users WHEN OLD.id=%d BEGIN SELECT RAISE(ABORT,'test failure'); END", second.Id)).Error)
+	_, err = model.AdminBatchDeleteUsers(operator.Id, []int{first.Id, second.Id})
+	require.Error(t, err)
+	restored, err := model.GetUserById(first.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, first.AuthVersion, restored.AuthVersion)
+	require.NoError(t, model.DB.Exec("DROP TRIGGER stop_batch").Error)
+	require.True(t, call(fmt.Sprintf(`{"user_ids":[%d,%d]}`, second.Id, first.Id), proof))
+	assert.False(t, call(ids, proof))
+	for _, id := range []int{first.Id, second.Id} {
+		_, err := model.GetUserById(id, false)
+		require.Error(t, err)
+	}
+	var count int64
+	require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("action=?", "user.delete").Count(&count).Error)
+	assert.EqualValues(t, 2, count)
+}

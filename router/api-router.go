@@ -266,6 +266,7 @@ func SetApiRouter(router *gin.Engine) {
 				adminRoute.DELETE("/:id/bindings/:binding_type", controller.AdminClearUserBinding)
 				adminRoute.GET("/:id", controller.GetUser)
 				adminRoute.POST("/", controller.CreateUser)
+				adminRoute.POST("/batch-delete", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("admin-user-batch-delete"), controller.BatchDeleteUsers)
 				adminRoute.POST("/manage", controller.ManageUser)
 				// 两站共享余额管理，但仍要求同源会话和一次性二次验证。
 				adminRoute.POST("/wallet", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("user-wallet"), controller.AdjustUserWallet)

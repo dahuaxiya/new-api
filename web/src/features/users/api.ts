@@ -147,6 +147,19 @@ export async function deleteUser(
   return res.data
 }
 
+/** 将精确名单及其验证凭证一起提交，由服务器原子删除并返回实际数量。 */
+export async function deleteSelectedUsers(
+  ids: number[],
+  proof: string
+): Promise<ApiResponse<number>> {
+  const res = await api.post(
+    '/api/user/batch-delete',
+    { user_ids: ids },
+    securityProofConfig(proof)
+  )
+  return res.data
+}
+
 /**
  * Manage user (promote, demote, enable, disable, delete); requires an
  * `admin.user.manage` proof (`admin.user.delete` for deletion)

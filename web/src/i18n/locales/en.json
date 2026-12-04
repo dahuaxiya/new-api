@@ -8590,6 +8590,10 @@
     "Order amount": "Order amount",
     "No matching orders": "No matching orders",
     "Nickname": "Nickname",
+    "Delete selected users": "Delete selected users",
+    "Permanently delete {{count}} selected accounts?": "Permanently delete {{count}} selected accounts?",
+    "Deleted {{count}} accounts": "Deleted {{count}} accounts",
+    "Failed to delete users": "Failed to delete users",
     "No nickname": "No nickname",
     "Filter by nickname, name or email...": "Filter by nickname, name or email..."
   }

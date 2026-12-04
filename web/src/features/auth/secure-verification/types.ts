@@ -44,6 +44,7 @@ export type SecurityProofScope =
   | 'admin.user.token'
   | 'admin.user.create'
   | 'admin.user.update'
+  | 'admin.user.batch_delete'
   | 'admin.user.delete'
   | 'admin.user.manage'
   | 'admin.user.passkey.reset'
@@ -79,6 +80,7 @@ export type VerificationOperation =
         action: 'view' | 'copy' | 'enable' | 'disable'
       }
     }
+  | { scope: 'admin.user.batch_delete'; context: { user_ids: number[] } }
   | { scope: 'admin.user.create'; context: { role: number } }
   | {
       scope:

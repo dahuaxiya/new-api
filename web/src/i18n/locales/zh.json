@@ -8627,6 +8627,10 @@
     "Order amount": "订单金额",
     "No matching orders": "没有符合条件的充值订单",
     "Nickname": "昵称",
+    "Delete selected users": "删除所选用户",
+    "Permanently delete {{count}} selected accounts?": "永久删除选中的 {{count}} 个账号？",
+    "Deleted {{count}} accounts": "已删除 {{count}} 个账号",
+    "Failed to delete users": "删除用户失败",
     "No nickname": "未设置昵称",
     "Filter by nickname, name or email...": "按昵称、名称或邮箱筛选…"
   }

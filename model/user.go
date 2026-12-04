@@ -1012,46 +1012,110 @@ func (user *User) delete(identity *AuthSessionIdentity) (int64, error) {
 	return revokedAccessTokens, invalidateUserCache(user.Id)
 }
 
+// DeletedAccount 保存提交后撤销缓存和逐账号审计所需的数据。
+type DeletedAccount struct {
+	ID                  int
+	Username            string
+	RevokedAccessTokens int64
+	authVersion         int64
+	tokens              []Token
+}
+
+// HardDelete 永久删除单个账号，和批量操作共用认证数据清理及缓存失效逻辑。
 func (user *User) HardDelete() (int64, error) {
 	if user.Id == 0 {
 		return 0, common.NewMessage("ID is empty!")
 	}
-	var tokens []Token
-	var deletedAuthVersion int64
-	var revokedAccessTokens int64
-	err := DB.Transaction(func(tx *gorm.DB) error {
-		var err error
-		deletedAuthVersion, err = IncrementUserAuthVersionWithTx(tx, user.Id)
-		if err != nil {
-			return err
-		}
-		revokedAccessTokens, err = DeleteUserAccessTokensWithTx(tx, user.Id)
-		if err != nil {
-			return err
-		}
-		if common.RedisEnabled {
-			if err := tx.Unscoped().Select("id", commonKeyCol).Where("user_id = ?", user.Id).Find(&tokens).Error; err != nil {
-				return err
-			}
-		}
-		if err := deleteUserAuthenticationData(tx, user.Id); err != nil {
-			return err
-		}
-		return tx.Unscoped().Delete(user).Error
-	})
+	result := DeletedAccount{ID: user.Id}
+	err := DB.Transaction(func(tx *gorm.DB) error { return user.hardDeleteWithTx(tx, &result) })
 	if err != nil {
 		return 0, err
 	}
-	if err := publishCommittedUserAuthVersion(user.Id, deletedAuthVersion); err != nil {
-		common.SysError(common.LogText("failed to publish auth tombstone after hard deleting user %d: %v", user.Id, err))
+	result.invalidate()
+	return result.RevokedAccessTokens, nil
+}
+
+// hardDeleteWithTx 在调用方的事务内撤销认证数据，缓存发布必须等到事务成功提交。
+func (user *User) hardDeleteWithTx(tx *gorm.DB, result *DeletedAccount) error {
+	var err error
+	result.authVersion, err = IncrementUserAuthVersionWithTx(tx, user.Id)
+	if err != nil {
+		return err
 	}
-	if err := invalidateTokensCache(tokens); err != nil {
-		common.SysError(common.LogText("failed to invalidate token cache after hard deleting user %d: %v", user.Id, err))
+	result.RevokedAccessTokens, err = DeleteUserAccessTokensWithTx(tx, user.Id)
+	if err != nil {
+		return err
 	}
-	if err := invalidateUserCache(user.Id); err != nil {
-		common.SysError(common.LogText("failed to invalidate user cache after hard deleting user %d: %v", user.Id, err))
+	if common.RedisEnabled {
+		if err := tx.Unscoped().Select("id", commonKeyCol).Where("user_id = ?", user.Id).Find(&result.tokens).Error; err != nil {
+			return err
+		}
 	}
-	return revokedAccessTokens, nil
+	if err := deleteUserAuthenticationData(tx, user.Id); err != nil {
+		return err
+	}
+	return tx.Unscoped().Delete(user).Error
+}
+
+// invalidate 提交后发布认证版本，避免回滚时发布一个并未提交的删除结果。
+func (result DeletedAccount) invalidate() {
+	if err := publishCommittedUserAuthVersion(result.ID, result.authVersion); err != nil {
+		common.SysError(common.LogText("failed to publish auth tombstone after hard deleting user %d: %v", result.ID, err))
+	}
+	if err := invalidateTokensCache(result.tokens); err != nil {
+		common.SysError(common.LogText("failed to invalidate token cache after hard deleting user %d: %v", result.ID, err))
+	}
+	if err := invalidateUserCache(result.ID); err != nil {
+		common.SysError(common.LogText("failed to invalidate user cache after hard deleting user %d: %v", result.ID, err))
+	}
+}
+
+// AdminBatchDeleteUsers 锁住操作者与全部目标后再核对角色，任一目标失效时整批回滚。
+func AdminBatchDeleteUsers(operator int, ids []int) ([]DeletedAccount, error) {
+	if operator <= 0 || len(ids) == 0 || len(ids) > 100 {
+		return nil, common.NewMessage("Invalid parameters")
+	}
+	var results []DeletedAccount
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var users []User
+		// 所有涉及的行按主键顺序加锁，防止验证完成后角色变化和重叠批次交错删除。
+		all := append([]int{operator}, ids...)
+		if err := lockForUpdate(tx).Select("id", "role", "status", "username").Where("id IN ?", all).Order("id").Find(&users).Error; err != nil {
+			return err
+		}
+		if len(users) != len(all) {
+			return common.NewMessage("Invalid parameters")
+		}
+		role := 0
+		for _, u := range users {
+			if u.Id == operator && u.Status == common.UserStatusEnabled {
+				role = u.Role
+			}
+		}
+		for _, u := range users {
+			if u.Id != operator && (role < common.RoleAdminUser || u.Role >= role) {
+				return common.NewMessage("No permission to update users of same or higher permission level")
+			}
+		}
+		for _, u := range users {
+			if u.Id == operator {
+				continue
+			}
+			result := DeletedAccount{ID: u.Id, Username: u.Username}
+			if err := u.hardDeleteWithTx(tx, &result); err != nil {
+				return err
+			}
+			results = append(results, result)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, result := range results {
+		result.invalidate()
+	}
+	return results, nil
 }
 
 func deleteUserAuthenticationData(tx *gorm.DB, userId int) error {

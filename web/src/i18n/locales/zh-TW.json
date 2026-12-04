@@ -8623,6 +8623,10 @@
     "Order amount": "訂單金額",
     "No matching orders": "沒有符合條件的儲值訂單",
     "Nickname": "暱稱",
+    "Delete selected users": "刪除所選使用者",
+    "Permanently delete {{count}} selected accounts?": "永久刪除選取的 {{count}} 個帳號？",
+    "Deleted {{count}} accounts": "已刪除 {{count}} 個帳號",
+    "Failed to delete users": "刪除使用者失敗",
     "No nickname": "未設定暱稱",
     "Filter by nickname, name or email...": "依暱稱、名稱或電子郵件篩選…"
   }
