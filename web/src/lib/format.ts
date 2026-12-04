@@ -244,6 +244,49 @@ export function formatLogQuota(quota: number): string {
   })
 }
 
+/** 格式化日志里的价格；小额正数若会舍入为零，显示上界，避免误认为免费。
+ * @param amount 已按历史费率计算的金额，收据可传原始十进制字符串。
+ * @param symbol 对应币种符号，不负责换汇。
+ * @return 仅用于页面展示的三位小数金额。
+ */
+export function formatLogMoney(
+  amount: string | number,
+  symbol: string
+): string {
+  const n = Number(amount)
+  if (!Number.isFinite(n)) return '-'
+  if (n !== 0 && Math.abs(n) < 0.0005) {
+    return n > 0 ? `< ${symbol}0.001` : `> −${symbol}0.001`
+  }
+  // 收据以十进制字符串冻结。大额价格先转浮点会丢失分位，按字符串在千分位舍入。
+  if (typeof amount === 'string' && /^\d+(?:\.\d+)?$/.test(amount)) {
+    const [whole, decimals = ''] = amount.split('.')
+    const digits = decimals.padEnd(4, '0')
+    const mills =
+      BigInt(whole + digits.slice(0, 3)) + (digits[3] >= '5' ? 1n : 0n)
+    return `${symbol}${(mills / 1000n).toLocaleString('en-US')}.${String(mills % 1000n).padStart(3, '0')}`
+  }
+  return `${symbol}${logPriceFormatter.format(n)}`
+}
+
+const logPriceFormatter = new Intl.NumberFormat('en-US', {
+  minimumFractionDigits: 3,
+  maximumFractionDigits: 3,
+})
+
+/** 使用站内币种显示日志金额；额度模式保留整数，账本和导出继续使用原始精度。
+ * @param quota 日志记录的整数额度。
+ * @return 站内价格或原有额度表示。
+ */
+export function formatUsageLogQuota(quota: number): string {
+  const { config, meta } = getCurrencyDisplay()
+  if (meta.kind === 'tokens') return formatLogQuota(quota)
+  return formatLogMoney(
+    (quota / config.quotaPerUnit) * meta.exchangeRate,
+    meta.symbol
+  )
+}
+
 /**
  * Format tokens count with K/M suffixes
  */

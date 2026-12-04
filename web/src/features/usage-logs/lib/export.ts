@@ -20,6 +20,7 @@ import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
 
 import type { UsageLog } from '../data/schema'
 import { logTokenName, parseLogOther, renderLogContent } from './format'
+import { recordedSettlement } from './log-billing'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
@@ -87,7 +88,7 @@ export function getLogCsvRow(
     usage ? String(log.completion_tokens ?? 0) : '',
     usage ? String(other?.cache_tokens ?? 0) : '',
     usage ? String(cacheWrite) : '',
-    usage ? formatLogQuota(log.quota ?? 0) : '',
+    usage ? (recordedSettlement(other) ?? formatLogQuota(log.quota ?? 0)) : '',
     isTimingLogType(log.type) ? `${log.use_time ?? 0}s` : '',
     log.ip ?? '',
     log.request_id ?? '',

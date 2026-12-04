@@ -128,13 +128,12 @@ func SaveRetailGroupPricing(ctx context.Context, version int64, productID, raw s
 	if actor <= 0 || productID == "" || (raw != "" && follow != nil) {
 		return 0, retailprice.ErrConfig
 	}
-	if raw != "" {
-		if _, err := retailprice.FixedFactor(raw); err != nil {
-			return 0, err
-		}
+	raw, err := retailprice.NormalizeFixedGroupFactor(raw)
+	if err != nil {
+		return 0, err
 	}
 	var saved int64
-	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var err error
 		saved, err = mutateRetailPriceBookIn(tx, ctx, version, actor, false, func(book *retailprice.Book) error {
 			i := slices.IndexFunc(book.Products, func(p retailprice.Product) bool { return p.ID == productID && p.Public && !p.Withdrawn })
@@ -158,11 +157,12 @@ func SaveRetailGroupPricing(ctx context.Context, version int64, productID, raw s
 				if err := checkRetailRateAccess(tx, book); err != nil {
 					return err
 				}
-				if _, _, err := book.AnchoredSaleFactor(*p); err != nil {
-					return err
-				}
 			}
 			p.FixedSaleMultiplier = raw
+			p.FollowSaleMultiplier = ""
+			if raw == "" && p.RateSourceChannelID != 0 {
+				return book.RefreshFollowSaleMultiplier(p)
+			}
 			return nil
 		})
 		return err
@@ -204,10 +204,9 @@ func launchRetailGroupIn(db *gorm.DB, ctx context.Context, in RetailGroupLaunch,
 			if in.FixedSaleMultiplier != nil {
 				fixed = *in.FixedSaleMultiplier
 			}
-			if fixed != "" {
-				if _, err := retailprice.FixedFactor(fixed); err != nil {
-					return err
-				}
+			fixed, err := retailprice.NormalizeFixedGroupFactor(fixed)
+			if err != nil {
+				return err
 			}
 			id := in.Channel
 			if id == 0 {
@@ -385,9 +384,15 @@ func launchRetailGroupIn(db *gorm.DB, ctx context.Context, in RetailGroupLaunch,
 			if len(draft.Book.Products) != 0 && len(draft.Book.Products[0].Routes) != 0 {
 				product = &draft.Book.Products[0]
 				product.FixedSaleMultiplier = fixed
+				product.FollowSaleMultiplier = ""
 				product.MarginBPS = in.Margin
 				product.RateSourceChannelID = id
 				product.RateSourceKeyID = in.LibraryID
+				if fixed == "" {
+					if err := book.RefreshFollowSaleMultiplier(product); err != nil {
+						return err
+					}
+				}
 				for i := range product.Routes {
 					product.Routes[i].RateID = rateIDs[product.Routes[i].ChannelID]
 					product.Routes[i].LibraryID = in.routeKeys[product.Routes[i].ChannelID]
@@ -423,9 +428,14 @@ func launchRetailGroupIn(db *gorm.DB, ctx context.Context, in RetailGroupLaunch,
 			if err != nil {
 				return err
 			}
-			out.SaleMultiplier = factor.String()
-			if fixed != "" {
-				out.SaleMultiplier = fixed
+			out.SaleMultiplier = fixed
+			if product != nil && product.FollowSaleMultiplier != "" {
+				out.SaleMultiplier = product.FollowSaleMultiplier
+			} else if fixed == "" {
+				out.SaleMultiplier, err = retailprice.SavedGroupFactor(factor)
+				if err != nil {
+					return err
+				}
 			}
 			eligibleChannels := map[int]bool{}
 			count := 0

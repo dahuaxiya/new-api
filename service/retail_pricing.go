@@ -1061,7 +1061,8 @@ func SettleRetailTextPrice(c *gin.Context, info *relaycommon.RelayInfo, usage *d
 		relaxed.OutputLimit = int(params.C)
 		settlementQuote = &relaxed
 	}
-	amount, err := settlementQuote.Charge(int(params.Len), [5]int{int(params.P), int(params.C), int(params.CR), int(params.CC), int(params.CC1h)})
+	counts := [5]int{int(params.P), int(params.C), int(params.CR), int(params.CC), int(params.CC1h)}
+	amount, err := settlementQuote.Charge(int(params.Len), counts)
 	if err != nil {
 		return 0, err
 	}
@@ -1078,8 +1079,61 @@ func SettleRetailTextPrice(c *gin.Context, info *relaycommon.RelayInfo, usage *d
 	if unmeteredFailure {
 		c.Set("retail_unmetered_failure", true)
 	}
+	// 记录结算函数实际采用的互斥用量；展示计数可能包含缓存或生图输出，不能据此还原收费。
+	receipt := map[string]any{
+		"context": int(params.Len), "input": int(params.P), "output": int(params.C), "cache_read": int(params.CR),
+		"cache_write": int(params.CC), "cache_write_1h": int(params.CC1h), "token_cny": amount.String(),
+		"before_rounding_cny": amount.Add(imageFee).Add(searchFee).String(),
+	}
+	// 售价已在报价时包含分组倍率。收据只记录本单采用的值，不用采购倍率或当前配置补历史。
+	if settlementQuote.SaleFactor.IsPositive() {
+		receipt["sale_factor"] = settlementQuote.SaleFactorText()
+	}
+	if searchFee.IsPositive() {
+		search := map[string]any{"count": searchCount, "unit": settlementQuote.SearchUnitCNY, "amount": searchFee.String()}
+		// 销售倍率包含本单的定价规则；采购倍率或当前分组配置不能替代它。
+		if settlementQuote.SearchBaseCNY != "" && settlementQuote.SearchSaleFactor != "" {
+			search["base_unit"], search["sale_factor"] = settlementQuote.SearchBaseCNY, settlementQuote.SearchSaleFactor
+		}
+		receipt["search"] = search
+	}
+	if imageFee.IsPositive() {
+		receipt["image"] = map[string]any{"count": info.BuiltInTools[dto.BuildInToolImageGeneration].CallCount, "unit": settlementQuote.ImageToolUnitCNY, "amount": imageFee.String()}
+	}
+	imageCount := 0
+	if imageFee.IsPositive() {
+		imageCount = info.BuiltInTools[dto.BuildInToolImageGeneration].CallCount
+	}
+	if original, ok := originalRetailTextCost(*settlementQuote, int(params.Len), counts, searchCount, imageCount); ok {
+		receipt["original_cny"] = original.String()
+	}
+	c.Set("retail_charge_breakdown", receipt)
 	c.Set("retail_actual_cny", charged.String())
 	return quota, nil
+}
+
+// originalRetailTextCost 用报价中冻结的原始阶梯与工具原价计算同一份用量在倍率为 1 时的费用。
+// 使用报价副本复用阶梯和舍入规则；旧报价缺少任一已用项目的原价时不写此字段，不影响钱包结算。
+func originalRetailTextCost(quote retailprice.Quote, context int, counts [5]int, searches, images int) (decimal.Decimal, bool) {
+	quote.Sale = quote.Model.Tiers
+	total, err := quote.Charge(context, counts)
+	if err != nil {
+		return decimal.Zero, false
+	}
+	for _, item := range []struct {
+		count int
+		unit  string
+	}{{searches, quote.SearchBaseCNY}, {images, quote.ImageToolBaseCNY}} {
+		if item.count == 0 {
+			continue
+		} // 未调用的工具无需记录原价。
+		price, err := decimal.NewFromString(item.unit)
+		if err != nil || !price.IsPositive() {
+			return decimal.Zero, false
+		}
+		total = total.Add(price.Mul(decimal.NewFromInt(int64(item.count))))
+	}
+	return total, true
 }
 
 // retailToolLimit 确定指定内置工具可采购的最大次数，仅原生 Responses 使用上游内置工具。
@@ -1123,10 +1177,12 @@ func freezeRetailTool(q *retailprice.Quote, tool string, perThousand float64, li
 	if limit < 1 || limit > dto.MaxImageN || perThousand <= 0 || math.IsNaN(perThousand) || math.IsInf(perThousand, 0) {
 		return retailprice.ErrConfig
 	}
-	unit := decimal.NewFromFloat(perThousand).Shift(-3).Mul(q.SaleFactor).RoundCeil(8)
+	searchBase := decimal.New(1, -2)
+	base := decimal.NewFromFloat(perThousand).Shift(-3)
+	unit := base.Mul(q.SaleFactor).RoundCeil(8)
 	if tool == dto.BuildInToolWebSearch {
 		// 搜索的基础费率是每次 0.01；新订单和其他模型一样只乘一次本站销售倍率。
-		unit = decimal.New(1, -2).Mul(q.SaleFactor).RoundCeil(8)
+		unit = searchBase.Mul(q.SaleFactor).RoundCeil(8)
 	}
 	if !unit.IsPositive() {
 		return retailprice.ErrConfig
@@ -1140,9 +1196,10 @@ func freezeRetailTool(q *retailprice.Quote, tool string, perThousand float64, li
 	}
 	switch tool {
 	case dto.BuildInToolImageGeneration:
-		q.ImageToolUnitCNY, q.ImageToolLimit = unit.String(), limit
+		q.ImageToolUnitCNY, q.ImageToolLimit, q.ImageToolBaseCNY = unit.String(), limit, base.String()
 	case dto.BuildInToolWebSearch:
 		q.SearchUnitCNY, q.SearchLimit = unit.String(), limit
+		q.SearchBaseCNY, q.SearchSaleFactor = searchBase.String(), q.SaleFactorText()
 	default:
 		return retailprice.ErrConfig
 	}

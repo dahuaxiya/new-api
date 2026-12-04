@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"net/url"
 
@@ -189,6 +190,10 @@ func mutateRetailPriceBookIn(db *gorm.DB, ctx context.Context, expected int64, a
 		if common.UnmarshalJsonStr(state.Payload, &book) != nil {
 			return retailprice.ErrConfig
 		}
+		oldFactors := map[string]string{}
+		for _, p := range book.Products {
+			oldFactors[p.ID] = p.FollowSaleMultiplier
+		}
 		oldTariffs := cloneXingTariffs(book.XingTariffs)
 		oldSync := book.PublicRateSync
 		oldFeeds := maps.Clone(book.SiteFeeds)
@@ -214,6 +219,22 @@ func mutateRetailPriceBookIn(db *gorm.DB, ctx context.Context, expected int64, a
 				}
 			}
 		}
+		// 跟价和改绑也与新报价在同一版本提交。未重新保存的旧商品不在后台静默改价。
+		factorChanged := false
+		for i := range book.Products {
+			p := &book.Products[i]
+			if p.FollowSaleMultiplier == "" {
+				continue
+			}
+			if err := book.RefreshFollowSaleMultiplier(p); err != nil {
+				// 上游故障时保留历史快照；BoundRate 会阻止新的请求使用故障来源。
+				if errors.Is(err, retailprice.ErrExpired) {
+					continue
+				}
+				return err
+			}
+			factorChanged = factorChanged || oldFactors[p.ID] != p.FollowSaleMultiplier
+		}
 		if err := book.Validate(now); err != nil {
 			return err
 		}
@@ -226,7 +247,7 @@ func mutateRetailPriceBookIn(db *gorm.DB, ctx context.Context, expected int64, a
 			return nil
 		}
 		// 仅取回时间或发布时刻变化时续期，避免让正在编辑的表单每分钟失效。
-		samePrices := renewal && sameXingTariffs(oldTariffs, book.XingTariffs) && sameSyncTariff(oldSync, book.PublicRateSync) && maps.Equal(oldSites, book.RateSiteByChannel) && maps.EqualFunc(oldFeeds, book.SiteFeeds, func(a, b retailprice.SiteRateFeed) bool {
+		samePrices := renewal && !factorChanged && sameXingTariffs(oldTariffs, book.XingTariffs) && sameSyncTariff(oldSync, book.PublicRateSync) && maps.Equal(oldSites, book.RateSiteByChannel) && maps.EqualFunc(oldFeeds, book.SiteFeeds, func(a, b retailprice.SiteRateFeed) bool {
 			return a.URL == b.URL && sameSyncTariff(retailprice.PublicRateSync{Enabled: a.Follow, LastError: a.LastError, Snapshot: a.Snapshot}, retailprice.PublicRateSync{Enabled: b.Follow, LastError: b.LastError, Snapshot: b.Snapshot})
 		})
 		if !samePrices {

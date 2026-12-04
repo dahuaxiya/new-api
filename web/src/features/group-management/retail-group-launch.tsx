@@ -1074,7 +1074,7 @@ function InventoryLaunchForm({
   const fixedValid =
     mode === 'upstream' ||
     (/^(0|[1-9][0-9]{0,2})(\.[0-9]{1,8})?$/.test(fixed) &&
-      Number(fixed) > 0 &&
+      Number(fixed) >= 0.0005 &&
       Number(fixed) <= 100)
   // 只改价无需探测上游模型，停用的备用线路也不应阻止管理员改价。
   const savedMargin =

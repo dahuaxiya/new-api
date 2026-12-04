@@ -30,19 +30,24 @@ import { Button } from '@/components/ui/button'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import dayjs from '@/lib/dayjs'
 import {
-  formatLogQuota,
+  formatUsageLogQuota,
   formatTimestampToDate,
   formatPercent,
 } from '@/lib/format'
 
 import type { UsageLog } from '../data/schema'
 import { formatModelName, logTokenName, parseLogOther } from '../lib/format'
-import { isRetailLog, logCacheHitRate } from '../lib/log-billing'
+import {
+  isRetailLog,
+  logCacheHitRate,
+  recordedSettlement,
+} from '../lib/log-billing'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
   isTimingLogType,
 } from '../lib/utils'
+import { LogBreakdown } from './log-breakdown'
 import { ModelBadge, ResponseModelDetails } from './model-badge'
 import { StreamTpsCell, TimingMetricsCell } from './timing-metrics-cell'
 import { useUsageLogsContext } from './usage-logs-provider'
@@ -97,7 +102,7 @@ export function CommonLogMobileCard<TData>(props: {
     },
     cost: {
       label: t('Cost'),
-      value: formatLogQuota(log.quota),
+      value: recordedSettlement(other) ?? formatUsageLogQuota(log.quota),
       visible: displayable && props.cells.has('quota'),
     },
     time: {
@@ -329,6 +334,7 @@ export function CommonLogMobileCard<TData>(props: {
               {log.completion_tokens.toLocaleString()}
             </span>
           </span>
+          <LogBreakdown log={log} other={other} kind='tokens' />
           {cacheHitRate != null && (
             <span>
               {t('Cache hit rate')} {formatPercent(cacheHitRate)}

@@ -195,6 +195,27 @@ export interface LogOtherData {
   cache_creation_tokens_5m?: number
   cache_creation_tokens_1h?: number
   // Retail settlement freezes these CNY tariffs so historical logs survive price-book changes.
+  retail_actual_cny?: string
+  retail_charge_breakdown?: {
+    original_cny?: string
+    sale_factor?: string
+    context: number
+    input: number
+    output: number
+    cache_read: number
+    cache_write: number
+    cache_write_1h: number
+    token_cny: string
+    before_rounding_cny: string
+    search?: {
+      count: number
+      unit: string
+      amount: string
+      base_unit?: string
+      sale_factor?: string
+    }
+    image?: { count: number; unit: string; amount: string }
+  }
   retail_currency?: string
   retail_billing_status?: string
   retail_price_version?: number

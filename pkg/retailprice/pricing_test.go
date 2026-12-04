@@ -24,6 +24,15 @@ func fixture(t *testing.T) (retailprice.Book, retailprice.KeyPolicy) {
 	return book, retailprice.KeyPolicy{ProductID: "standard", AcceptFloating: true, Caps: map[string]retailprice.Prices{"gpt-4o": cap}, MaxRequestCNY: "10", DailyBudgetCNY: "10"}
 }
 
+// TestSavedFactorPrecision 验证保存倍率只限制最多三位，不给整数或短小数补零。
+func TestSavedFactorPrecision(t *testing.T) {
+	for input, want := range map[string]string{"1": "1", "0.6": "0.6", "1.25": "1.25", "0.123": "0.123", "0.1234": "0.123", "0.1235": "0.124", "0.9999": "1"} {
+		got, err := retailprice.NormalizeFixedGroupFactor(input)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+}
+
 // TestVideoQuoteFreezesBoundedUsage 验证视频选路、按秒预留及恢复报价的数量边界。
 func TestVideoQuoteFreezesBoundedUsage(t *testing.T) {
 	book, key := fixture(t)

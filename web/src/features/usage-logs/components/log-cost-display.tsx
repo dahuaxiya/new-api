@@ -32,12 +32,16 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import { formatLogQuota } from '@/lib/format'
+import { formatUsageLogQuota } from '@/lib/format'
 
+import type { UsageLog } from '../data/schema'
 import { hasToolSurcharge } from '../lib/format'
+import { recordedSettlement } from '../lib/log-billing'
 import type { LogOtherData } from '../types'
+import { LogBreakdown } from './log-breakdown'
 
 interface LogCostDisplayProps {
+  log?: UsageLog
   quota: number
   other: LogOtherData | null
   showBillingSource?: boolean
@@ -134,8 +138,13 @@ export function LogCostDisplay(props: LogCostDisplayProps) {
               <TooltipContent>{source}</TooltipContent>
             </Tooltip>
           ) : null}
-          <span className='whitespace-nowrap'>{formatLogQuota(quota)}</span>
+          <span className='whitespace-nowrap'>
+            {recordedSettlement(props.other) ?? formatUsageLogQuota(quota)}
+          </span>
         </StatusBadge>
+        {props.log && (
+          <LogBreakdown log={props.log} other={props.other} kind='cost' />
+        )}
         {isHosting ? (
           <StatusBadge type='text' variant='neutral' copyable={false}>
             {t('No balance deduction')}

@@ -110,16 +110,16 @@ const snapshot: LogOtherData = {
 }
 
 describe('recorded retail unit prices', () => {
-  it('preserves decimal precision and explicit zero at the inclusive tier boundary', () => {
+  it('shows three decimal places and explicit zero at the inclusive tier boundary', () => {
     expect(
       retailLogPriceEntries(
         { prompt_tokens: 1000 },
         { ...snapshot, cache_tokens: 300 }
       )
     ).toEqual([
-      { label: 'Input', value: '¥2.60000001/M' },
-      { label: 'Output', value: '¥15.6/M' },
-      { label: 'Cache Read', value: '¥0/M' },
+      { label: 'Input', value: '¥2.600/M' },
+      { label: 'Output', value: '¥15.600/M' },
+      { label: 'Cache Read', value: '¥0.000/M' },
     ])
   })
 
@@ -137,11 +137,11 @@ describe('recorded retail unit prices', () => {
         }
       )
     ).toEqual([
-      { label: 'Input', value: '¥5.2/M' },
-      { label: 'Output', value: '¥23.4/M' },
-      { label: 'Cache Read', value: '¥0.26/M' },
-      { label: 'Cache Write (5m)', value: '¥6.5/M' },
-      { label: 'Cache Write (1h)', value: '¥10.4/M' },
+      { label: 'Input', value: '¥5.200/M' },
+      { label: 'Output', value: '¥23.400/M' },
+      { label: 'Cache Read', value: '¥0.260/M' },
+      { label: 'Cache Write (5m)', value: '¥6.500/M' },
+      { label: 'Cache Write (1h)', value: '¥10.400/M' },
     ])
   })
 

@@ -74,6 +74,23 @@ async function chineseTranslator() {
 }
 
 describe('usage log CSV export', () => {
+  // 收据金额可能小于列表单价的最小显示单位；导出必须保留钱包原值。
+  test('exports the exact recorded settlement even below one thousandth', async () => {
+    const t = await chineseTranslator()
+    const row = getLogCsvRow(
+      {
+        ...consumeLog,
+        other: JSON.stringify({
+          retail_currency: 'CNY',
+          retail_actual_cny: '0.00000371',
+        }),
+      },
+      false,
+      t
+    )
+    expect(row).toContain('¥0.00000371')
+  })
+
   test('header in the user view has no user or channel column', async () => {
     const t = await chineseTranslator()
 

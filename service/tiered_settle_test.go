@@ -1148,12 +1148,11 @@ func TestRetailClaudeSearchSettlesServerToolOutputAboveClientCap(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 	quote := &retailprice.Quote{
 		GroupMultiplier:   "0.45",
-		SearchUnitCNY:     "0.0045",
-		SearchLimit:       1,
+		SaleFactor:        decimal.RequireFromString("0.600"),
 		Model:             retailprice.Model{Kind: "text", MaxOutput: 32768},
 		OutputLimit:       16,
 		EstimatedTextHold: true,
-		ReservedCNY:       "0.004554",
+		ReservedCNY:       "0.000054",
 		Sale: []retailprice.Tier{{
 			UpTo: 1000000,
 			Prices: retailprice.Prices{
@@ -1162,6 +1161,11 @@ func TestRetailClaudeSearchSettlesServerToolOutputAboveClientCap(t *testing.T) {
 		}},
 		WalletCNYPerUnit: "1",
 	}
+	// 原价按同一个上下文阶梯计费；保留独立原价以验证收据并非拿钱包实扣倒除倍率。
+	quote.Model.Tiers = []retailprice.Tier{{UpTo: 1000000, Prices: retailprice.Prices{Input: "1.875", Output: "9.375", CacheRead: "0.1875", CacheWrite: "2.34375", CacheWrite1h: "3.75"}}}
+	// 0.6 是本单销售倍率，0.45 是采购倍率。锁定报价时只使用前者。
+	require.NoError(t, freezeRetailTool(quote, dto.BuildInToolWebSearch, 10, 1))
+	require.Equal(t, "0.006", quote.SearchUnitCNY)
 	info := &relaycommon.RelayInfo{RetailQuote: quote}
 	info.SetBillableToolCount(dto.BuildInToolWebSearch, 1)
 	usage := &dto.Usage{
@@ -1181,7 +1185,12 @@ func TestRetailClaudeSearchSettlesServerToolOutputAboveClientCap(t *testing.T) {
 
 	quota, err := SettleRetailTextPrice(c, info, usage, true)
 	require.NoError(t, err)
-	require.Equal(t, 6420, quota)
+	require.Equal(t, 7170, quota)
+	raw, exists := c.Get("retail_charge_breakdown")
+	require.True(t, exists)
+	receipt := raw.(map[string]any)
+	require.Equal(t, "0.0238975", receipt["original_cny"])
+	require.Equal(t, map[string]any{"count": 1, "base_unit": "0.01", "sale_factor": "0.6", "unit": "0.006", "amount": "0.006"}, receipt["search"])
 
 	idleInfo := &relaycommon.RelayInfo{RetailQuote: quote}
 	idleInfo.SetBillableToolCount(dto.BuildInToolWebSearch, 0)
@@ -1194,6 +1203,7 @@ func TestRetailActualProviderInvoices(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	quote := &retailprice.Quote{ActualTextUsage: true, Model: retailprice.Model{Kind: "text"}, Sale: []retailprice.Tier{{UpTo: 100, Prices: retailprice.Prices{Input: "2", Output: "4", CacheRead: "1", CacheWrite: "6", CacheWrite1h: "8"}}}, OutputLimit: 20, ReservedCNY: "0.000002", WalletCNYPerUnit: "1"}
 	info := &relaycommon.RelayInfo{RetailQuote: quote}
+	quote.SaleFactor = decimal.RequireFromString("0.600")
 	gem := dto.GeminiUsageMetadata{PromptTokenCount: 16152, CandidatesTokenCount: 8192, ThoughtsTokenCount: 25179, TotalTokenCount: 49523, CachedContentTokenCount: 512}
 	for _, tc := range []struct {
 		name  string
@@ -1223,6 +1233,14 @@ func TestRetailActualProviderInvoices(t *testing.T) {
 	got, err = SettleRetailTextPrice(c, info, &dto.Usage{InputTokens: 140, OutputTokens: 21, PromptCacheHitTokens: 100}, false)
 	require.NoError(t, err)
 	require.Equal(t, 132, got)
+	// 展示收据必须使用与钱包相同的互斥计数，不能把 100 个命中 token 再算作普通输入。
+	raw, exists := c.Get("retail_charge_breakdown")
+	require.True(t, exists)
+	receipt := raw.(map[string]any)
+	assert.Equal(t, 40, receipt["input"])
+	assert.Equal(t, 100, receipt["cache_read"])
+	assert.Equal(t, "0.000264", receipt["token_cny"])
+	assert.Equal(t, "0.6", receipt["sale_factor"])
 	_, err = SettleRetailTextPrice(c, info, &dto.Usage{InputTokens: 140, PromptTokens: 100}, false)
 	require.ErrorIs(t, err, retailprice.ErrUsage)
 	t.Run("client disconnect bills recorded input only", func(t *testing.T) {

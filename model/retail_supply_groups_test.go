@@ -392,7 +392,7 @@ func TestRetailInventoryGroupLaunch(t *testing.T) {
 			review, err := LaunchRetailGroupKeys(ctx, input, 1, discover)
 			require.NoError(t, err)
 			require.NotEmpty(t, review.Review)
-			require.Equal(t, "0.5625", review.SaleMultiplier)
+			require.Equal(t, "0.563", review.SaleMultiplier)
 			var unchanged Channel
 			require.NoError(t, db.First(&unchanged, root.Id).Error)
 			require.Zero(t, unchanged.RetailKeyID)
@@ -407,6 +407,7 @@ func TestRetailInventoryGroupLaunch(t *testing.T) {
 			factors, err := RetailGroupSaleMultipliers(book)
 			require.NoError(t, err)
 			require.Equal(t, map[string]string{product.ID: review.SaleMultiplier}, factors, "legacy products must not borrow an anchored price")
+			require.Equal(t, "0.563", product.FollowSaleMultiplier)
 			require.Equal(t, id, product.RateSourceKeyID)
 			require.Equal(t, id, product.Routes[0].LibraryID)
 			require.Equal(t, map[string]string{price.ID: price.ID}, product.Routes[0].Models)
@@ -512,7 +513,12 @@ func TestRetailInventoryGroupLaunch(t *testing.T) {
 			require.Equal(t, "0.35", rate.Multiplier)
 			factors, err = RetailGroupSaleMultipliers(book)
 			require.NoError(t, err)
-			require.Equal(t, "0.4375", factors[product.ID], "editing the Key binding changes the displayed sale factor")
+			require.Equal(t, "0.438", factors[product.ID], "editing the Key binding changes the saved sale factor")
+			require.Equal(t, "0.438", book.Products[1].FollowSaleMultiplier)
+			quote, err := book.MakeQuote(version, "default", policy, price.ID, 1, []int{root.Id}, now)
+			require.NoError(t, err)
+			require.Equal(t, "0.438", quote.SaleFactorText())
+			require.Equal(t, "0.35", quote.GroupMultiplier)
 			view, err = ReadRetailKeyLibrary(ctx)
 			require.NoError(t, err)
 			require.Equal(t, "cursor", view.Keys[0].UpstreamGroup)
@@ -709,20 +715,23 @@ func TestRetailGroupLaunchDatabases(t *testing.T) {
 			require.Equal(t, quote.Sale, poolQuote.Sale)
 
 			// 只修改分组倍率，备用线路沿用同一售价；成本超出固定价时仍剔除该线路。
-			for _, invalid := range []string{"0", "-1", "100.1", "1e-1", "0.123456789"} {
+			for _, invalid := range []string{"0", "-1", "100.1", "1e-1", "0.123456789", "0.00049"} {
 				_, err = SetRetailGroupFactor(ctx, version, product.ID, invalid, 1)
 				require.Error(t, err)
 			}
-			savedVersion, err := SetRetailGroupFactor(ctx, version, product.ID, "0.6", 1)
+			savedVersion, err := SetRetailGroupFactor(ctx, version, product.ID, "0.60049", 1)
 			require.NoError(t, err)
 			_, err = SetRetailGroupFactor(ctx, version, product.ID, "1", 1)
 			require.ErrorIs(t, err, ErrRetailPriceConflict)
 			fixedBook, _, err := GetRetailPriceBook()
 			require.NoError(t, err)
+			savedProduct := fixedBook.Products[slices.IndexFunc(fixedBook.Products, func(p retailprice.Product) bool { return p.ID == product.ID })]
+			require.Equal(t, "0.6", savedProduct.FixedSaleMultiplier)
+			require.Empty(t, savedProduct.FollowSaleMultiplier)
 			for _, channel := range []int{product.RateSourceChannelID, pool.Id} {
 				q, err := fixedBook.MakeQuote(savedVersion, "default", retailprice.KeyPolicy{GroupCurrent: true, ProductID: product.ID}, price.ID, 1, []int{channel}, now)
 				require.NoError(t, err)
-				require.Equal(t, "0.6", q.SaleFactor.String())
+				require.Equal(t, "0.6", q.SaleFactorText())
 				require.Equal(t, "0.5", q.GroupMultiplier)
 				require.Equal(t, "1.2", q.Sale[0].Prices.Input)
 			}

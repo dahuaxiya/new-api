@@ -50,7 +50,7 @@ import type { BillingUsageSchema } from '@/features/pricing/types'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 import {
-  formatLogQuota,
+  formatUsageLogQuota,
   formatTimestampToDate,
   formatPercent,
 } from '@/lib/format'
@@ -84,6 +84,7 @@ import {
 } from '../../lib/utils'
 import type { LogOtherData } from '../../types'
 import { DetailsDialog } from '../dialogs/details-dialog'
+import { LogBreakdown } from '../log-breakdown'
 import { LogCostDisplay } from '../log-cost-display'
 import { ModelBadge } from '../model-badge'
 import { StudioLogArtifact } from '../studio-log-artifact'
@@ -181,7 +182,7 @@ function buildTypeDetailSegments(
       })
     }
     segments.push({
-      text: `${t('Fee')}: ${formatLogQuota(other?.fee_quota ?? log.quota)}`,
+      text: `${t('Fee')}: ${formatUsageLogQuota(other?.fee_quota ?? log.quota)}`,
       muted: true,
     })
     return segments
@@ -822,10 +823,13 @@ export function useCommonLogsColumns(
 
           return (
             <div className='flex flex-col gap-0.5'>
-              <span className='font-mono text-xs font-medium tabular-nums'>
-                {promptTokens.toLocaleString()} /{' '}
-                {completionTokens.toLocaleString()}
-              </span>
+              <div className='flex items-center gap-1'>
+                <span className='font-mono text-xs font-medium tabular-nums'>
+                  {promptTokens.toLocaleString()} /{' '}
+                  {completionTokens.toLocaleString()}
+                </span>
+                <LogBreakdown log={log} other={other} kind='tokens' />
+              </div>
               {cacheHitRate != null && (
                 <span className='text-muted-foreground text-[11px]'>
                   {t('Cache hit rate')} {formatPercent(cacheHitRate)}
@@ -860,6 +864,7 @@ export function useCommonLogsColumns(
           const other = parseLogOther(log.other)
           return (
             <LogCostDisplay
+              log={log}
               quota={quota}
               other={other}
               showBillingSource={showBillingSource}

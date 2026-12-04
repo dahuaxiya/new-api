@@ -17,9 +17,35 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { RetailPrices } from '@/features/channels/retail-pricing-api'
+import { formatLogMoney } from '@/lib/format'
 
 import type { UsageLog } from '../data/schema'
 import type { LogOtherData } from '../types'
+
+/** 从历史人民币收据读取实扣字符串；不把预留或订阅额度当作钱包扣款。
+ * @param other 日志的原始结算字段，旧记录可能没有实扣值。
+ * @return 带币种的原值，未记录时由调用方按原来的额度口径展示。
+ */
+export function recordedSettlement(
+  other: LogOtherData | null
+): string | undefined {
+  const actual = other?.retail_actual_cny
+  if (
+    other?.retail_billing_status === 'pending_review' ||
+    other?.billing_source === 'subscription' ||
+    other?.billing_source === 'hosting'
+  ) {
+    return undefined
+  }
+  if (
+    other?.retail_currency !== 'CNY' ||
+    typeof actual !== 'string' ||
+    !/^\d{1,18}(?:\.\d{1,18})?$/.test(actual)
+  ) {
+    return undefined
+  }
+  return `¥${actual}`
+}
 
 /** Identify recorded retail billing independently of the current site mode.
  * @param other Historical billing metadata, including pre-snapshot records.
@@ -130,7 +156,10 @@ export function retailLogPriceEntries(
     .filter(([, , visible]) => visible)
     .map(([field, label]) => {
       const price = tier?.prices?.[field]
-      return { label, value: validPrice(price) ? `¥${price}/M` : '' }
+      return {
+        label,
+        value: validPrice(price) ? `${formatLogMoney(price, '¥')}/M` : '',
+      }
     })
     .filter((entry) => entry.value !== '')
 }

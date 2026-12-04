@@ -102,9 +102,11 @@ func PublishRetailPriceBook(expected int64, book retailprice.Book, ratesOnly []r
 				book.Products[i].Withdrawn = false
 				// 通用导入不是分组定价入口，旧版导出缺少该字段也必须保留已保存的倍率。
 				book.Products[i].FixedSaleMultiplier = ""
+				book.Products[i].FollowSaleMultiplier = ""
 				for _, prior := range current.Products {
 					if prior.ID == book.Products[i].ID {
 						book.Products[i].FixedSaleMultiplier = prior.FixedSaleMultiplier
+						book.Products[i].FollowSaleMultiplier = prior.FollowSaleMultiplier
 						break
 					}
 				}

@@ -531,6 +531,10 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 			other.SetPublic("retail_sale_prices", relayInfo.RetailQuote.Sale)
 			if settlementErr == nil {
 				other.SetPublic("retail_actual_cny", ctx.GetString("retail_actual_cny"))
+				// 钱包结算成功才把计算过程作为收据公开，待复核的预留不等于已扣款。
+				if receipt, ok := ctx.Get("retail_charge_breakdown"); ok {
+					other.SetPublic("retail_charge_breakdown", receipt)
+				}
 			}
 		}
 	}

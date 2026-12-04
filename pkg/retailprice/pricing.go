@@ -119,17 +119,19 @@ type Route struct {
 
 // Product defines independently authorized sales access and equivalent procurement routes.
 type Product struct {
-	FixedSaleMultiplier string   `json:"fixed_sale_multiplier,omitempty"` // 留空沿用已有定价规则，采购倍率仍逐线路校验。
-	Withdrawn           bool     `json:"withdrawn,omitempty"`             // 只控制该商品的新请求，不改变共享线路或账号分组。
-	RateSourceKeyID     int      `json:"rate_source_key_id,omitempty"`
-	RateSourceChannelID int      `json:"rate_source_channel_id,omitempty"` // 旧组为 0，继续按原有报价规则。
-	MarginBPS           *int     `json:"margin_bps,omitempty"`             // Nil products inherit the site margin, including every historical product.
-	ID                  string   `json:"id"`
-	Name                string   `json:"name"`
-	Public              bool     `json:"public,omitempty"`
-	BindingGroup        string   `json:"binding_group,omitempty"`
-	UserGroups          []string `json:"user_groups"`
-	Routes              []Route  `json:"routes"`
+	// 跟随定价时保存本版客户倍率；采购成本仍使用原始精度。旧版本缺少此字段时按旧规则读。
+	FollowSaleMultiplier string   `json:"follow_sale_multiplier,omitempty"`
+	FixedSaleMultiplier  string   `json:"fixed_sale_multiplier,omitempty"` // 留空沿用已有定价规则，采购倍率仍逐线路校验。
+	Withdrawn            bool     `json:"withdrawn,omitempty"`             // 只控制该商品的新请求，不改变共享线路或账号分组。
+	RateSourceKeyID      int      `json:"rate_source_key_id,omitempty"`
+	RateSourceChannelID  int      `json:"rate_source_channel_id,omitempty"` // 旧组为 0，继续按原有报价规则。
+	MarginBPS            *int     `json:"margin_bps,omitempty"`             // Nil products inherit the site margin, including every historical product.
+	ID                   string   `json:"id"`
+	Name                 string   `json:"name"`
+	Public               bool     `json:"public,omitempty"`
+	BindingGroup         string   `json:"binding_group,omitempty"`
+	UserGroups           []string `json:"user_groups"`
+	Routes               []Route  `json:"routes"`
 }
 
 // AllowsGroup checks sales access only; procurement uses BindingGroup, not the customer's account group.
@@ -205,24 +207,28 @@ type Quote struct {
 	VideoUnitCNY string        `json:"video_unit_cny,omitempty"`
 	// VideoModel 固定首选线路的上游名称，后台恢复不再读取可能已修改的模型映射。
 	VideoModel string `json:"video_model,omitempty"`
-	// SaleFactor retains the unrounded group multiplier until optional tool fees are frozen.
+	// SaleFactor carries the quoted customer multiplier into optional tool fees without rounding it again.
 	SaleFactor decimal.Decimal `json:"-"`
-	// GroupMultiplier is the group rate before margin and fees. Search freezes this at quotation time.
+	// GroupMultiplier is the group rate before margin and fees; tool prices use SaleFactor instead.
 	GroupMultiplier string `json:"group_multiplier,omitempty"`
 	// ClientOutputLimit distinguishes an explicit request from a model or budget bound on new quotes.
-	ClientOutputLimit int                `json:"client_output_limit,omitempty"`
-	SearchUnitCNY     string             `json:"search_unit_cny,omitempty"`
-	SearchLimit       int                `json:"search_limit,omitempty"`
-	ImageToolUnitCNY  string             `json:"image_tool_unit_cny,omitempty"`
-	ImageToolLimit    int                `json:"image_tool_limit,omitempty"`
-	Version           int64              `json:"version"`
-	ProductID         string             `json:"product_id"`
-	Model             Model              `json:"model"`
-	Sale              []Tier             `json:"sale"`
-	ImageInputSale    []ImageInputPrices `json:"image_input_sale,omitempty"`
-	WalletCNYPerUnit  string             `json:"wallet_cny_per_unit"`
-	ValidUntil        int64              `json:"valid_until"`
-	OutputLimit       int                `json:"output_limit"`
+	ClientOutputLimit int `json:"client_output_limit,omitempty"`
+	// 仅新搜索报价保存基础单价和销售倍率；旧报价不得从当前价表补算。
+	SearchBaseCNY    string             `json:"search_base_cny,omitempty"`
+	SearchSaleFactor string             `json:"search_sale_factor,omitempty"`
+	SearchUnitCNY    string             `json:"search_unit_cny,omitempty"`
+	SearchLimit      int                `json:"search_limit,omitempty"`
+	ImageToolBaseCNY string             `json:"image_tool_base_cny,omitempty"` // 工具请求报价时的原价；旧报价不从现价补算。
+	ImageToolUnitCNY string             `json:"image_tool_unit_cny,omitempty"`
+	ImageToolLimit   int                `json:"image_tool_limit,omitempty"`
+	Version          int64              `json:"version"`
+	ProductID        string             `json:"product_id"`
+	Model            Model              `json:"model"`
+	Sale             []Tier             `json:"sale"`
+	ImageInputSale   []ImageInputPrices `json:"image_input_sale,omitempty"`
+	WalletCNYPerUnit string             `json:"wallet_cny_per_unit"`
+	ValidUntil       int64              `json:"valid_until"`
+	OutputLimit      int                `json:"output_limit"`
 	// ActualTextUsage freezes the settlement contract; older orders keep the contract they accepted.
 	ActualTextUsage     bool   `json:"actual_text_usage,omitempty"`
 	RequestCapCNY       string `json:"request_cap_cny,omitempty"`
@@ -253,6 +259,33 @@ func FixedFactor(raw string) (decimal.Decimal, error) {
 		return decimal.Zero, ErrConfig
 	}
 	return factor, nil
+}
+
+// SaleFactorText 返回冻结倍率的有效数字；不补尾零，也不重新舍入历史报价。
+func (q Quote) SaleFactorText() string {
+	return q.SaleFactor.String()
+}
+
+// SavedGroupFactor 接受已核实的销售倍率并四舍五入到千分位。拒绝舍入为零的售价。
+func SavedGroupFactor(factor decimal.Decimal) (string, error) {
+	rounded := factor.Round(3)
+	value := rounded.String()
+	if !rounded.IsPositive() || !amountPattern.MatchString(value) {
+		return "", ErrConfig
+	}
+	return value, nil
+}
+
+// NormalizeFixedGroupFactor 在分组写入口统一处理输入；历史快照仍可使用原始精度读取。
+func NormalizeFixedGroupFactor(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	factor, err := FixedFactor(raw)
+	if err != nil {
+		return "", err
+	}
+	return SavedGroupFactor(factor)
 }
 
 // Values returns the stable ordering shared by pricing, comparison, and settlement.
@@ -338,6 +371,11 @@ func (b Book) Validate(now int64) error {
 		if p.FixedSaleMultiplier != "" {
 			if _, err := FixedFactor(p.FixedSaleMultiplier); err != nil || !p.Public {
 				return ConfigRule("product_fixed_multiplier")
+			}
+		}
+		if raw := p.FollowSaleMultiplier; raw != "" {
+			if _, err := parseSavedFollowFactor(raw); err != nil || !p.Public || p.FixedSaleMultiplier != "" || p.RateSourceChannelID == 0 {
+				return ConfigRule("product_follow_multiplier")
 			}
 		}
 		if p.MarginBPS != nil && (*p.MarginBPS < 0 || *p.MarginBPS > 9500) {
@@ -439,6 +477,15 @@ func (b Book) SaleFactor(multiplier string) (decimal.Decimal, error) {
 	return factor, nil
 }
 
+// parseSavedFollowFactor 只接受至多三位小数，兼容旧的补零快照；读取时不再舍入。
+func parseSavedFollowFactor(raw string) (decimal.Decimal, error) {
+	factor, err := Amount(raw)
+	if err != nil || !factor.IsPositive() || factor.Exponent() < -3 {
+		return decimal.Zero, ErrConfig
+	}
+	return factor, nil
+}
+
 // AnchoredSaleFactor 读取商品指定的定价来源，并将该商品的毛利覆盖应用于价表副本。
 // 管理列表与实际报价共用此入口。调用方应先核对渠道授权；来源缺失时不能用备用线路猜价。
 func (b Book) AnchoredSaleFactor(product Product) (PublicRate, decimal.Decimal, error) {
@@ -450,11 +497,33 @@ func (b Book) AnchoredSaleFactor(product Product) (PublicRate, decimal.Decimal, 
 	if err != nil {
 		return PublicRate{}, decimal.Zero, err
 	}
+	// 读取已发布的客户倍率前仍需校验来源，避免失效或撤销的 Key 继续报价。
+	if product.FollowSaleMultiplier != "" {
+		factor, err := parseSavedFollowFactor(product.FollowSaleMultiplier)
+		return rate, factor, err
+	}
 	if product.MarginBPS != nil {
 		b.MarginBPS = *product.MarginBPS
 	}
 	factor, err := b.SaleFactor(rate.Multiplier)
 	return rate, factor, err
+}
+
+// RefreshFollowSaleMultiplier 从已授权的来源生成本版销售倍率，只在价表写事务中调用。
+// 计算时必须忽略旧快照；失败时不覆盖原值，读取端仍须校验来源是否可用。
+func (b Book) RefreshFollowSaleMultiplier(product *Product) error {
+	basis := *product
+	basis.FollowSaleMultiplier = ""
+	_, factor, err := b.AnchoredSaleFactor(basis)
+	if err != nil {
+		return err
+	}
+	value, err := SavedGroupFactor(factor)
+	if err != nil {
+		return err
+	}
+	product.FollowSaleMultiplier = value
+	return nil
 }
 
 // MakeQuote freezes the selected group's tariff before routing. Anchored groups
@@ -569,7 +638,7 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 			return nil, err
 		}
 		saleFactor = factor
-		// 搜索工具仍按原始分组倍率单独计费。读不到来源时只拒绝搜索附加费，不影响普通模型报价。
+		// 保留采购倍率供核对；工具费与模型售价都使用上面已保存的销售倍率。
 		if binding := b.Binding(product.BindingGroup, product.RateSourceChannelID); binding != nil {
 			if rate, err := b.BoundRate(*binding); err == nil {
 				groupMultiplier = rate.Multiplier
@@ -635,7 +704,7 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 			}
 			if product.FixedSaleMultiplier != "" || product.RateSourceChannelID != 0 {
 				if factor.LessThanOrEqual(saleFactor) {
-					// 无锚点的历史组沿用可用线路中最低的原始倍率计算搜索附加费。
+					// 无锚点的历史组保留可用线路中最低的原始倍率供诊断。
 					if product.FixedSaleMultiplier != "" && product.RateSourceChannelID == 0 {
 						prior, _ := Amount(groupMultiplier)
 						current, _ := Amount(r.Multiplier)

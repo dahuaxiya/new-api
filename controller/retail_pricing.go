@@ -301,7 +301,7 @@ func GetRetailCatalog(c *gin.Context) {
 			// the underlying route multiplier, fees and procurement data stay private.
 			models = append(models, gin.H{
 				"id": official.ID, "kind": official.Kind, "official_model": official.OfficialModel,
-				"currency": "CNY", "tiers": sale, "video": video, "sale_factor": quote.SaleFactor.String(),
+				"currency": "CNY", "tiers": sale, "video": video, "sale_factor": quote.SaleFactorText(),
 				"base_price":  gin.H{"currency": quote.Model.Currency, "tiers": base, "official": quote.Model.PriceMode == "official", "video": quote.Model.Video},
 				"valid_until": quote.ValidUntil, "max_output": official.MaxOutput,
 				"reference_image": official.Kind == "image" && service.RetailReferenceModel(official.ID),

@@ -152,6 +152,9 @@ func RetailGroupSaleMultipliers(book retailprice.Book) (map[string]string, error
 		} else if product.RateSourceChannelID > 0 {
 			if _, factor, err := book.AnchoredSaleFactor(product); err == nil {
 				factors[product.ID] = factor.String()
+				if product.FollowSaleMultiplier != "" {
+					factors[product.ID] = product.FollowSaleMultiplier
+				}
 			}
 		}
 	}

@@ -576,10 +576,10 @@ test('shows recorded retail CNY prices and cache prices in the preview and detai
     cache_tokens: 300,
     usage_semantic: 'anthropic',
   })
-  expect(button).toHaveTextContent('Input ¥2.6/M · Output ¥15.6/M')
+  expect(button).toHaveTextContent('Input ¥2.600/M · Output ¥15.600/M')
   fireEvent.click(button)
   const dialog = await screen.findByRole('dialog')
-  expect(within(dialog).getByText('¥0.13/M')).toBeVisible()
+  expect(within(dialog).getByText('¥0.130/M')).toBeVisible()
   expect(within(dialog).queryByText('Group Ratio')).not.toBeInTheDocument()
 })
 

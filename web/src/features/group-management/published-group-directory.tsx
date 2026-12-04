@@ -240,12 +240,12 @@ function ProductRows(props: {
   const pricingOnly =
     !product.fixed_sale_multiplier && !!anchor && !routes.some((route) => route.channelId === anchor);
   const exact = props.factor;
-  // 循环小数可有 24 位。列表只缩短显示，精确值原样保留在可点击的详情里。
+  // 列表倍率最多三位小数；详情仍可核对历史报价的原值。
   const short =
     exact &&
     new Intl.NumberFormat(
       toIntlLocale(i18n.resolvedLanguage || i18n.language),
-      { maximumSignificantDigits: 6, useGrouping: false },
+      { maximumFractionDigits: 3, useGrouping: false },
     ).format(Number(exact));
   const lines = routes.length ? routes : [undefined];
   let listingLabel = product.public ? null : t("Restricted access");
