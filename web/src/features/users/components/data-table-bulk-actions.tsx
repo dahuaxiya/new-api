@@ -1,4 +1,4 @@
-import { type Table } from '@tanstack/react-table'
+import type { Table } from '@tanstack/react-table'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -17,14 +17,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTableBulkActions as Toolbar } from '@/components/data-table'
 import { Button } from '@/components/ui/button'
+import { BatchVerificationFrame } from '@/features/auth/components/batch-verification-frame'
+import { retailOrigin } from '@/features/auth/lib/embedded-login'
+import type { SecurityProof } from '@/features/auth/secure-verification/types'
 import { handleServerError } from '@/lib/handle-server-error'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { deleteSelectedUsers } from '../api'
 import type { User } from '../types'
@@ -36,21 +40,25 @@ export function DataTableBulkActions({ table }: { table: Table<User> }) {
   const { requestVerification, verificationActive, triggerRefresh } = useUsers()
   const [targets, setTargets] = useState<User[] | null>(null)
   const [busy, setBusy] = useState(false)
+  const ids = useMemo(() => targets?.map((user) => user.id) ?? [], [targets])
+  const method = useAuthStore((state) => state.auth.session?.login_method)
+  const inline = method === 'site-sso' && location.origin === retailOrigin
   const selected = table.getFilteredSelectedRowModel().rows
   /** 用户取消或验证失败时保留名单，成功提交后才清除勾选。 */
-  async function remove() {
+  async function remove(verified?: SecurityProof) {
     if (!targets || busy) return
     setBusy(true)
-    const ids = targets.map((user) => user.id)
     try {
-      const proof = await requestVerification({
-        scope: 'admin.user.batch_delete',
-        context: { user_ids: ids },
-        title: t('Delete selected users'),
-        description: t('Permanently delete {{count}} selected accounts?', {
-          count: ids.length,
-        }),
-      })
+      const proof =
+        verified ??
+        (await requestVerification({
+          scope: 'admin.user.batch_delete',
+          context: { user_ids: ids },
+          title: t('Delete selected users'),
+          description: t('Permanently delete {{count}} selected accounts?', {
+            count: ids.length,
+          }),
+        }))
       if (!proof) return
       const result = await deleteSelectedUsers(ids, proof.proof_token)
       if (!result.success) {
@@ -89,7 +97,10 @@ export function DataTableBulkActions({ table }: { table: Table<User> }) {
         })}
         desc={t('This action cannot be undone.')}
         confirmText={t('Delete')}
-        handleConfirm={remove}
+        handleConfirm={() => {
+          if (!inline) void remove()
+        }}
+        hideConfirm={inline}
         isLoading={busy}
         destructive
       >
@@ -100,6 +111,10 @@ export function DataTableBulkActions({ table }: { table: Table<User> }) {
             </li>
           ))}
         </ul>
+        {targets && inline && !busy && (
+          <BatchVerificationFrame ids={ids} onVerified={remove} />
+        )}
+        {inline && busy && <p role='status'>{t('Loading...')}</p>}
       </ConfirmDialog>
     </>
   )

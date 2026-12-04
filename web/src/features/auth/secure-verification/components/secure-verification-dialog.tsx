@@ -35,6 +35,7 @@ import type {
 } from '../types'
 
 interface SecureVerificationDialogProps {
+  inlineSubmitLabel?: string
   state: SecureVerificationState
   passkeyDomains?: PasskeyDomains | null
   onVerify: (input?: VerificationInput) => void | Promise<void>
@@ -51,6 +52,7 @@ const methodLabels: Record<VerificationMethod, string> = {
   session: 'Login session',
 }
 
+/** Render the same policy-driven fields in a dialog or an already confirmed issuer frame. */
 export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
   const { t } = useTranslation()
   const inputId = useId()
@@ -95,47 +97,33 @@ export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
     }
   }
 
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) props.onCancel()
-      }}
-      title={
-        <>
-          <ShieldCheck className='size-5' />
-          {state.request.title ??
-            (login ? t('Complete sign-in') : t('Security verification'))}
-        </>
-      }
-      description={
-        state.request.description ??
-        (login
-          ? t('Verify your identity to finish signing in.')
-          : t('Confirm your identity before accessing this sensitive action.'))
-      }
-      contentClassName='sm:max-w-md'
-      contentHeight='auto'
-      titleClassName='flex items-center gap-2'
-      footer={
-        <>
-          <Button type='button' variant='outline' onClick={props.onCancel}>
-            {t('Cancel')}
-          </Button>
-          {state.phase === 'error' && (
-            <Button type='button' onClick={props.onRetry}>
-              {t('Retry')}
-            </Button>
-          )}
-          {showSubmit && (
-            <Button type='submit' form={formId} disabled={!canVerify}>
-              {verifying && <Loader2 className='size-4 animate-spin' />}
-              {t('Verify')}
-            </Button>
-          )}
-        </>
-      }
-    >
+  const footer = (
+    <>
+      {!props.inlineSubmitLabel && (
+        <Button type='button' variant='outline' onClick={props.onCancel}>
+          {t('Cancel')}
+        </Button>
+      )}
+      {state.phase === 'error' && (
+        <Button type='button' onClick={props.onRetry}>
+          {t('Retry')}
+        </Button>
+      )}
+      {showSubmit && (
+        <Button
+          type='submit'
+          form={formId}
+          disabled={!canVerify}
+          variant={props.inlineSubmitLabel ? 'destructive' : 'default'}
+        >
+          {verifying && <Loader2 className='size-4 animate-spin' />}
+          {props.inlineSubmitLabel ?? t('Verify')}
+        </Button>
+      )}
+    </>
+  )
+  const fields = (
+    <>
       {state.phase === 'loading' && (
         <div role='status' className='flex items-center gap-2 py-4'>
           <Loader2 className='size-4 animate-spin' />
@@ -170,17 +158,20 @@ export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
             </div>
           ) : (
             <Tabs value={input.method} onValueChange={selectMethod}>
-              <TabsList>
-                {ready.requirements.methods.map((option) => (
-                  <TabsTrigger
-                    key={option.method}
-                    value={option.method}
-                    disabled={!option.available || verifying}
-                  >
-                    {t(methodLabels[option.method])}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
+              {(!props.inlineSubmitLabel ||
+                ready.requirements.methods.length > 1) && (
+                <TabsList>
+                  {ready.requirements.methods.map((option) => (
+                    <TabsTrigger
+                      key={option.method}
+                      value={option.method}
+                      disabled={!option.available || verifying}
+                    >
+                      {t(methodLabels[option.method])}
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+              )}
               <TabsContent value='password' className='space-y-2'>
                 <Label htmlFor={inputId}>{t('Password')}</Label>
                 <Input
@@ -275,6 +266,41 @@ export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
           )}
         </form>
       )}
+    </>
+  )
+  if (props.inlineSubmitLabel) {
+    return (
+      <>
+        {fields}
+        {footer}
+      </>
+    )
+  }
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) props.onCancel()
+      }}
+      title={
+        <>
+          <ShieldCheck className='size-5' />
+          {state.request.title ??
+            (login ? t('Complete sign-in') : t('Security verification'))}
+        </>
+      }
+      description={
+        state.request.description ??
+        (login
+          ? t('Verify your identity to finish signing in.')
+          : t('Confirm your identity before accessing this sensitive action.'))
+      }
+      contentClassName='sm:max-w-md'
+      contentHeight='auto'
+      titleClassName='flex items-center gap-2'
+      footer={footer}
+    >
+      {fields}
     </Dialog>
   )
 }
