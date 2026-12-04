@@ -72,6 +72,8 @@ export function useSidebarView(): ResolvedSidebarView {
           ...group,
           items: group.items.filter(
             (item) =>
+              (item.url !== '/failure-logs' ||
+                status?.site_mode === 'retail') &&
               !isRetiredPortalPage(
                 item.url ?? '',
                 userRole ?? ROLE.GUEST,

@@ -83,3 +83,6 @@ func GetJsonType(data RawMessage) string {
 func JsonRawMessageToString(data RawMessage) string {
 	return kitutil.JsonRawMessageToString(data)
 }
+
+// JSONTokenReader preserves number literals when diagnostics must redact JSON larger than the memory preview.
+func JSONTokenReader(r io.Reader) *json.Decoder { d := json.NewDecoder(r); d.UseNumber(); return d }

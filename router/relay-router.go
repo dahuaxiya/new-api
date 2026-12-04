@@ -1,6 +1,7 @@
 package router
 
 import (
+	"github.com/QuantumNous/new-api/pkg/relaycapture"
 	"strings"
 
 	"github.com/QuantumNous/new-api/constant"
@@ -88,7 +89,7 @@ func SetRelayRouter(router *gin.Engine) {
 		// response.create event; each event runs the ordinary request limiter.
 		relayV1Router.GET("/responses", controller.ResponsesWebSocket)
 	}
-	relayV1Router.Use(middleware.ModelRequestRateLimit())
+	relayV1Router.Use(relaycapture.HTTP, middleware.ModelRequestRateLimit())
 	// token 统计在本机运行，只需校验凭据与限流，不选择供货渠道。
 	relayV1Router.POST("/messages/count_tokens", func(c *gin.Context) {
 		if !c.GetBool("retail_request") {
@@ -219,7 +220,7 @@ func SetRelayRouter(router *gin.Engine) {
 	relayGeminiRouter.Use(middleware.RouteTag("relay"))
 	relayGeminiRouter.Use(middleware.SystemPerformanceCheck())
 	relayGeminiRouter.Use(middleware.TokenAuth())
-	relayGeminiRouter.Use(middleware.ModelRequestRateLimit())
+	relayGeminiRouter.Use(relaycapture.HTTP, middleware.ModelRequestRateLimit())
 	relayGeminiRouter.Use(middleware.Distribute())
 	{
 		// Gemini API 路径格式: /v1beta/models/{model_name}:{action}

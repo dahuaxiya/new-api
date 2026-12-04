@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/QuantumNous/new-api/pkg/relaycapture"
 	"io"
 	"net/http"
 	"strings"
@@ -40,7 +41,7 @@ func (s *responsesWSSession) runRetailCall(c *gin.Context, state *responsesWSCal
 		case <-ctx.Done():
 		}
 	}()
-	writer := &retailWSWriter{ResponseWriter: c.Writer, session: s, streamID: create.StreamID}
+	writer := &retailWSWriter{ResponseWriter: c.Writer, session: s, capture: relaycapture.Current(c), streamID: create.StreamID}
 	c.Writer = writer
 	s.retailRelay(c)
 	state.terminal = writer.terminal
@@ -62,6 +63,7 @@ func (s *responsesWSSession) runRetailCall(c *gin.Context, state *responsesWSCal
 // retailWSWriter 将 HTTP 响应转换成逐个 WebSocket 事件，不缓存完整流。
 type retailWSWriter struct {
 	gin.ResponseWriter
+	capture  *relaycapture.Trace
 	mu       sync.Mutex
 	session  *responsesWSSession
 	streamID string
@@ -111,6 +113,7 @@ func (w *retailWSWriter) Write(data []byte) (int, error) {
 		case "response.completed", "response.done", "response.incomplete", "response.failed", "response.cancelled", "response.canceled", "error":
 			w.terminal = &responsesWSMessage{kind: websocket.TextMessage, body: bytes.Clone(payload)}
 		default:
+			w.capture.Frame(payload)
 			if err := w.session.writeClient(websocket.TextMessage, payload); err != nil {
 				return 0, err
 			}

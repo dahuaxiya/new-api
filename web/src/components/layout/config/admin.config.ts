@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import {
   Box,
   ClipboardList,
+  FileWarning,
   CreditCard,
   FileText,
   Layers3,
@@ -39,13 +40,14 @@ import type { SidebarView } from '../types'
 export const ADMIN_VIEW: SidebarView = {
   id: 'administration',
   pathPattern:
-    /^\/(?:user-usage|users|channels|upstream-keys|models|groups|redemption-codes|subscriptions|system-info|task-plugins|usage-logs|dashboard\/(?:models|flow|users))(?:\/|$)/,
+    /^\/(?:failure-logs|user-usage|users|channels|upstream-keys|models|groups|redemption-codes|subscriptions|system-info|task-plugins|usage-logs|dashboard\/(?:models|flow|users))(?:\/|$)/,
   parent: { to: '/dashboard/overview', label: 'Back to user center' },
   getNavGroups: (t) => [
     {
       id: 'admin',
       title: t('Administration'),
       items: [
+        { title: t('Request and response logs'), url: '/failure-logs', icon: FileWarning },
         { title: t('Usage Logs'), url: '/usage-logs/common', icon: FileText },
         {
           title: t('Audit Logs'),

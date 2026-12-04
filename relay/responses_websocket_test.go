@@ -16,6 +16,7 @@ import (
 	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/relaycapture"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -690,4 +691,52 @@ func TestResponsesWSErrorAttribution(t *testing.T) {
 			assert.Equal(t, tc.controlError, controlError)
 		})
 	}
+}
+
+// TestRetailCaptureOnLiveWebSocket toggles capture between turns of one upgraded connection.
+func TestRetailCaptureOnLiveWebSocket(t *testing.T) {
+	old := relaycapture.Default
+	store := relaycapture.NewStore(t.TempDir())
+	relaycapture.Default = store
+	defer func() { relaycapture.Default = old }()
+	client, server, cleanup := newTestWebSocketPair(t)
+	defer cleanup()
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ResponsesWebSocketHelper(c, server, func(r *http.Request, id string, handle func(*gin.Context) *types.NewAPIError) *types.NewAPIError {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = r
+			ctx.Set("token_id", 17)
+			ctx.Set("retail_request", true)
+			ctx.Set(common.RequestIdKey, id)
+			return handle(ctx)
+		}, func(ctx *gin.Context) {
+			_, _ = ctx.Writer.WriteString("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_x\"}}\n\n")
+		})
+	}()
+	defer func() { client.Close(); <-done }()
+	turn := func() {
+		require.NoError(t, client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"demo","prompt_cache_key":"example","input":"hello"}`)))
+		require.NoError(t, client.SetReadDeadline(time.Now().Add(3*time.Second)))
+		_, body, err := client.ReadMessage()
+		require.NoError(t, err)
+		require.Contains(t, string(body), "response.completed")
+	}
+	turn()
+	require.NoError(t, store.Configure(relaycapture.Policy{Session: "example", SessionKey: 17}))
+	turn()
+	require.Eventually(t, func() bool { r, _ := store.Records("sessions", ""); return len(r.([]relaycapture.Meta)) == 1 }, time.Second, 10*time.Millisecond)
+	require.NoError(t, store.Configure(relaycapture.Policy{}))
+	turn()
+	r, err := store.Records("sessions", "")
+	require.NoError(t, err)
+	rows := r.([]relaycapture.Meta)
+	require.Len(t, rows, 1)
+	data, err := store.Records("sessions", rows[0].ID)
+	require.NoError(t, err)
+	require.Contains(t, string(data.(common.RawMessage)), "hello")
+	require.Contains(t, string(data.(common.RawMessage)), "response.completed")
 }

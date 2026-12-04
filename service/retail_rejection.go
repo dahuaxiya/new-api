@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/pkg/relaycapture"
 	"github.com/QuantumNous/new-api/pkg/retailprice"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
@@ -117,6 +118,7 @@ func retailRejection(c *gin.Context, stage, rule string, err error) *types.NewAP
 		}
 	}
 	// The logger prefixes the request ID. Do not pass err.Error(), upstream URLs, key material or body values.
+	relaycapture.Current(c).Rejection(stage, rule, param)
 	logger.LogWarn(c, "retail_rejection stage=%s rule=%s field=%q status=%d code=%s channel_id=%d price_version=%d", stage, rule, param, api.StatusCode, api.GetErrorCode(), common.GetContextKeyInt(c, constant.ContextKeyChannelId), c.GetInt64("retail_diagnostic_price_version"))
 	return api
 }

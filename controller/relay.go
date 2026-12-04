@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"github.com/QuantumNous/new-api/pkg/relaycapture"
 	"io"
 	"log"
 	"net/http"
@@ -94,6 +95,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	defer func() {
 		if newAPIError != nil {
+			relaycapture.Current(c).Failed()
 			service.RecordRequestPolicyTermination(c, newAPIError)
 			logger.LogError(c, common.LogText("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
 			newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
@@ -136,6 +138,14 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		resultErr := newAPIError
 		if recovered != nil {
 			resultErr = types.NewError(fmt.Errorf("relay panic: %v", recovered), types.ErrorCodeBadResponse)
+		}
+		// Record the final attempt only: an upstream retry may recover the request.
+		if trace := relaycapture.Current(c); trace != nil && relayInfo.StreamStatus != nil {
+			ss := relayInfo.StreamStatus
+			outcome := ss.OutcomeSnapshot()
+			if outcome.HasErrors || !ss.IsNormalEnd() || outcome.Response == relaycommon.ResponseOutcomeFailed || outcome.Response == relaycommon.ResponseOutcomeIncomplete || outcome.Response == relaycommon.ResponseOutcomeCancelled || outcome.ExpectsTerminal && outcome.Response == relaycommon.ResponseOutcomeUnknown {
+				trace.Failed()
+			}
 		}
 		if relayFormat != types.RelayFormatOpenAIRealtime {
 			perfmetrics.RecordRelayResult(c.Request.Context(), relayInfo, resultErr)

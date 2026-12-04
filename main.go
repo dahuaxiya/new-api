@@ -6,6 +6,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"github.com/QuantumNous/new-api/pkg/relaycapture"
 	"log"
 	"net"
 	"net/http"
@@ -164,6 +165,7 @@ func main() {
 	if common.IsRetailSite() {
 		go controller.RunStudioHistoryCleanup(taskContext)
 		go logger.RunFileRetention(taskContext)
+		go relaycapture.Default.Maintain(taskContext)
 	}
 
 	if os.Getenv("BATCH_UPDATE_ENABLED") == "true" {

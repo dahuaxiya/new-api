@@ -429,6 +429,12 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/audit/self", middleware.DisableCache(), middleware.UserAuth(), controller.GetAuditLogs)
 		logRoute := apiRouter.Group("/log")
 		logRoute.GET("/", middleware.AdminAuth(), controller.GetAllLogs)
+		// Captured bodies are available only to authenticated administrators and must never be cached.
+		captureRoute := logRoute.Group("/capture", middleware.DisableCache(), middleware.AdminAuth())
+		captureRoute.GET("", controller.CapturePolicy)
+		captureRoute.PUT("", controller.CapturePolicy)
+		captureRoute.GET("/:group", controller.CaptureSamples)
+		captureRoute.GET("/:group/:id", controller.CaptureSamples)
 		logRoute.GET("/stat", middleware.AdminAuth(), controller.GetLogsStat)
 		logRoute.GET("/self/stat", middleware.UserAuth(), controller.GetLogsSelfStat)
 		logRoute.GET("/channel_affinity_usage_cache", middleware.AdminAuth(), controller.GetChannelAffinityUsageCacheStats)

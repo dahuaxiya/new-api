@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/QuantumNous/new-api/pkg/relaycapture"
 	"io"
 	"net/http"
 	"reflect"
@@ -186,6 +187,8 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 	create, parseErr := normalizeResponsesWSCreateEvent(message, envelope, streamID)
 	var apiErr *types.NewAPIError
 	var upstreamURLs []string
+	var capture *relaycapture.Trace
+	var session string
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			apiErr = types.NewError(fmt.Errorf("responses websocket request panic: %v", recovered), types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
@@ -218,12 +221,30 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 		close(state.done)
 		s.stateMu.Unlock()
 		s.clientWriteMu.Unlock()
+		if capture != nil {
+			status := http.StatusOK
+			if apiErr != nil {
+				status = apiErr.StatusCode
+				capture.Failed()
+			}
+			if state.closeCode != 0 {
+				capture.Failed()
+			}
+			if outgoing != nil {
+				capture.Frame(outgoing.body)
+			}
+			capture.Finish(session, status)
+		}
 	}()
 	request := s.request.Clone(s.ctx)
 	request.Body = io.NopCloser(bytes.NewReader(message))
 	request.ContentLength = int64(len(message))
 	request.Header.Set("Content-Type", "application/json")
 	apiErr = s.runner(request, requestID, func(c *gin.Context) *types.NewAPIError {
+		if c.GetBool("retail_request") {
+			capture = relaycapture.Default.Begin(c)
+			capture.Input(message)
+		}
 		if parseErr != nil {
 			return newResponsesWSInvalidRequestError(parseErr)
 		}
@@ -231,6 +252,7 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 		c.Request.ContentLength = int64(len(create.Body))
 		// 每轮使用解包后的请求；连接上的上一轮不能决定本轮日志归属。
 		common.CaptureUsageSession(c, gjson.ParseBytes(create.Request.PromptCacheKey))
+		session = c.GetString(common.UsageSessionKey)
 		var callErr *types.NewAPIError
 		if c.GetBool("retail_request") {
 			callErr = s.runRetailCall(c, state, create)
