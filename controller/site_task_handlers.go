@@ -14,6 +14,7 @@ import (
 const (
 	siteTaskHosting        = "hosting_maintenance"
 	siteTaskHostingPayment = "hosting_payment_reconcile"
+	siteTaskRelayRecovery  = "retail_relay_recovery"
 	siteTaskWalletPayment  = "wallet_payment_reconcile"
 )
 
@@ -34,6 +35,7 @@ func registerSiteTasks() {
 		service.RegisterSystemTaskHandler(retailOfficialPricesHandler{})
 		service.RegisterSystemTaskHandler(retailModelsHandler{})
 		service.RegisterSystemTaskHandler(siteTaskHandler{kind: siteTaskWalletPayment})
+		service.RegisterSystemTaskHandler(siteTaskHandler{kind: siteTaskRelayRecovery})
 		return
 	}
 	service.RegisterSystemTaskHandler(siteTaskHandler{kind: siteTaskHosting})
@@ -46,6 +48,9 @@ func (h siteTaskHandler) Type() string { return h.kind }
 
 // Enabled 在每次调度和执行时复核站点与私有配置；停售后仍补查已产生的订单。
 func (h siteTaskHandler) Enabled() bool {
+	if h.kind == siteTaskRelayRecovery {
+		return common.IsRetailSite() && model.DB != nil && model.DB == model.LOG_DB
+	}
 	if h.kind == siteTaskWalletPayment {
 		if !common.IsRetailSite() {
 			return false
@@ -68,7 +73,7 @@ func (h siteTaskHandler) Enabled() bool {
 
 // Interval 保留原有扫描节奏；一次任务完成后至少等待此间隔再调度。
 func (h siteTaskHandler) Interval() time.Duration {
-	if h.kind == siteTaskWalletPayment {
+	if h.kind == siteTaskWalletPayment || h.kind == siteTaskRelayRecovery {
 		return time.Minute
 	}
 	return 30 * time.Second
@@ -102,6 +107,7 @@ func (h siteTaskHandler) Run(parent context.Context, task *model.SystemTask, run
 		return
 	}
 	processed, failed := 0, 0
+	counts := map[string]int{}
 	// 同步检查租约再发起下一条外部操作，不能只依赖后台心跳最终发现锁丢失。
 	process := func(cursor string, action func(context.Context) error) error {
 		if err := ctx.Err(); err != nil {
@@ -128,6 +134,20 @@ func (h siteTaskHandler) Run(parent context.Context, task *model.SystemTask, run
 	var runErr error
 	var count int
 	switch h.kind {
+	case siteTaskRelayRecovery:
+		var ids []string
+		ids, runErr = model.RetailRecoveryPage(ctx, state.Cursor)
+		count = len(ids)
+		for _, id := range ids {
+			if runErr != nil {
+				break
+			}
+			runErr = process(id, func(ctx context.Context) error {
+				result, err := model.RecoverRetailRelay(ctx, id)
+				counts[result]++
+				return err
+			})
+		}
 	case siteTaskHosting:
 		var rows []model.GPTHostingBinding
 		runErr = model.DB.WithContext(ctx).Where("state <> ? AND seat_id > ?", "unbound", state.Cursor).Order("seat_id").Limit(50).Find(&rows).Error
@@ -182,5 +202,6 @@ func (h siteTaskHandler) Run(parent context.Context, task *model.SystemTask, run
 		// DB 与供应商错误不进入系统任务页面，那里只记录固定失败原因及处理数量。
 		status, message = model.SystemTaskStatusFailed, "site task interrupted or some records require retry"
 	}
-	_ = model.FinishSystemTask(task.TaskID, runnerID, status, map[string]int{"processed": processed, "failed": failed}, message)
+	counts["processed"], counts["failed"] = processed, failed
+	_ = model.FinishSystemTask(task.TaskID, runnerID, status, counts, message)
 }

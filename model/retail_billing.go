@@ -111,6 +111,7 @@ func ChangeRetailCharge(id string, userID, tokenID, target int, finalStatus stri
 		return ErrRetailSettlement
 	}
 	var pricing RetailCharge
+	// 版本不可变。在事务外读取，避免 MySQL 在取得预算锁之前建立旧的一致性快照。
 	if err := DB.Select("pricing_version").First(&pricing, "id = ? AND user_id = ? AND token_id = ?", id, userID, tokenID).Error; err != nil {
 		return err
 	}
@@ -120,61 +121,66 @@ func ChangeRetailCharge(id string, userID, tokenID, target int, finalStatus stri
 				return err
 			}
 		}
-		var charge RetailCharge
-		if err := lockForUpdate(tx).First(&charge, "id = ? AND user_id = ? AND token_id = ?", id, userID, tokenID).Error; err != nil {
-			return err
-		}
-		if charge.Status != "reserved" {
-			if charge.Status == finalStatus && charge.Actual == target {
-				return nil
-			}
-			return ErrRetailSettlement
-		}
-		if finalStatus == "" && target <= charge.Reserved {
-			return nil
-		}
-		actualCNY := ""
-		if charge.PricingVersion > 0 {
-			// A frozen quote never silently expands its monetary reservation after execution.
-			if finalStatus == "" {
-				return ErrRetailSettlement
-			}
-			var err error
-			actualCNY, err = settleRetailPriceBudget(tx, charge, target)
-			if err != nil {
-				return err
-			}
-		}
-		if err := applyRetailDelta(tx, userID, tokenID, target-charge.Reserved, finalStatus == "settled"); err != nil {
-			return err
-		}
-		updates := map[string]any{"updated_at": time.Now().Unix()}
-		// 余额写入与结算同一事务；后续请求不能改变这笔凭据上的余额。
-		var owner User
-		if err := lockForUpdate(tx).Select("quota").First(&owner, userID).Error; err != nil {
-			return err
-		}
-		if finalStatus == "" {
-			// 升级前的累计预留仍按旧凭据展示；从首次追加起冻结该基数，后续差额各自入账。
-			if charge.InitialHold == nil {
-				updates["initial_hold"] = charge.Reserved
-			}
-			if err := recordRetailMovement(tx, userID, "extra_hold", id, charge.Reserved-target, owner.Quota); err != nil {
-				return err
-			}
-			updates["reserved"] = target
-		} else {
-			updates["status"] = finalStatus
-			updates["final_balance"] = owner.Quota
-			updates["actual"] = target
-			if charge.PricingVersion > 0 {
-				updates["actual_cny"] = actualCNY
-			}
-		}
-		return tx.Model(&charge).Updates(updates).Error
+		return changeRetailChargeTx(tx, id, userID, tokenID, target, finalStatus)
 	})
 	invalidateRetailCaches(userID, tokenID)
 	return err
+}
+
+// changeRetailChargeTx 在调用者取得报价锁并验证目标金额后，原子更新钱包、密钥和预算；恢复任务可在同一事务修正消费日志。
+func changeRetailChargeTx(tx *gorm.DB, id string, userID, tokenID, target int, finalStatus string) error {
+	var charge RetailCharge
+	if err := lockForUpdate(tx).First(&charge, "id = ? AND user_id = ? AND token_id = ?", id, userID, tokenID).Error; err != nil {
+		return err
+	}
+	if charge.Status != "reserved" {
+		if charge.Status == finalStatus && charge.Actual == target {
+			return nil
+		}
+		return ErrRetailSettlement
+	}
+	if finalStatus == "" && target <= charge.Reserved {
+		return nil
+	}
+	actualCNY := ""
+	if charge.PricingVersion > 0 {
+		// A frozen quote never silently expands its monetary reservation after execution.
+		if finalStatus == "" {
+			return ErrRetailSettlement
+		}
+		var err error
+		actualCNY, err = settleRetailPriceBudget(tx, charge, target)
+		if err != nil {
+			return err
+		}
+	}
+	if err := applyRetailDelta(tx, userID, tokenID, target-charge.Reserved, finalStatus == "settled"); err != nil {
+		return err
+	}
+	updates := map[string]any{"updated_at": time.Now().Unix()}
+	// 余额写入与结算同一事务；后续请求不能改变这笔凭据上的余额。
+	var owner User
+	if err := lockForUpdate(tx).Select("quota").First(&owner, userID).Error; err != nil {
+		return err
+	}
+	if finalStatus == "" {
+		// 升级前的累计预留仍按旧凭据展示；从首次追加起冻结该基数，后续差额各自入账。
+		if charge.InitialHold == nil {
+			updates["initial_hold"] = charge.Reserved
+		}
+		if err := recordRetailMovement(tx, userID, "extra_hold", id, charge.Reserved-target, owner.Quota); err != nil {
+			return err
+		}
+		updates["reserved"] = target
+	} else {
+		updates["status"] = finalStatus
+		updates["final_balance"] = owner.Quota
+		updates["actual"] = target
+		if charge.PricingVersion > 0 {
+			updates["actual_cny"] = actualCNY
+		}
+	}
+	return tx.Model(&charge).Updates(updates).Error
 }
 
 // invalidateRetailCaches 金额以数据库事务为准；删除缓存让后续读者重新载入，不向缓存重复加减金额。

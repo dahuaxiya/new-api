@@ -1,0 +1,124 @@
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/retailprice"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+)
+
+// TestRetailRecoveryDatabases 验证三种真实数据库上，终态凭据只能入账一次，旧日志、进行中请求与异步任务不会被错退。
+func TestRetailRecoveryDatabases(t *testing.T) {
+	dir := t.TempDir()
+	prev := common.LogDir
+	common.LogDir = &dir
+	t.Cleanup(func() { common.LogDir = prev })
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := useVM2APIEnrollmentDatabase(t, dialect)
+			require.NoError(t, migrateDB())
+			u := User{Username: "recover", AffCode: "recover", Quota: 10000}
+			require.NoError(t, db.Create(&u).Error)
+			token := Token{UserId: u.Id, Key: "recover", RemainQuota: 10000}
+			require.NoError(t, db.Create(&token).Error)
+			ch := Channel{Name: "recover"}
+			require.NoError(t, db.Create(&ch).Error)
+			for _, tc := range []struct {
+				name, state, intent, tools, want string
+				live, video                      bool
+				cost                             int
+			}{
+				{name: "active", state: "started", live: true, want: "skipped"}, {name: "abandoned", state: "started", want: "released"}, {name: "async", state: "started", video: true, want: "skipped"}, {name: "unknown", state: "completed", want: "skipped"}, {name: "legacy-zero", state: "interrupted", want: "settled"}, {name: "legacy-confirmed", state: "interrupted", tools: `[{"name":"web_search","count":2}]`, cost: 1500, want: "settled"}, {name: "legacy-tool", state: "interrupted", tools: `[{"name":"web_search","count":2}]`, want: "skipped"}, {name: "retry", state: "completed", intent: `{"quota":250,"receipt":{"before_rounding_cny":"0.0005"},"actual_cny":"0.0005","count_request":true}`, want: "settled", cost: 250},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					id := uuid.NewString()
+					owner, done := TrackRetailRelay(id)
+					defer done()
+					require.NotEmpty(t, owner)
+					if !tc.live {
+						done()
+					}
+					if tc.name == "legacy-tool" || tc.name == "legacy-zero" || tc.name == "legacy-confirmed" {
+						owner = ""
+						t.Setenv("RETAIL_RETIRED_RELAYS", id)
+					}
+					q := retailprice.Quote{Version: 1, ActualTextUsage: true, RelayOwner: owner, WalletCNYPerUnit: "1", Model: retailprice.Model{Kind: "text"}}
+					if tc.name == "legacy-confirmed" {
+						q.SearchLimit = 1
+						q.SearchUnitCNY = "0.0015"
+						t.Setenv("RETAIL_RETIRED_SEARCH_PROOFS", `{"`+id+`":2}`)
+					}
+					if tc.video {
+						q.Model.Kind = "video"
+					}
+					raw, err := json.Marshal(q)
+					require.NoError(t, err)
+					a := RetailAttempt{RequestID: id, ChannelID: ch.Id, State: tc.state}
+					if tc.state != "started" {
+						a.CompletedAt = time.Now().Add(-time.Hour).Unix()
+					}
+					require.NoError(t, db.Create(&a).Error)
+					require.NoError(t, db.Create(&RetailPriceBudget{ID: id, Reserved: "0.0002", Spent: "0"}).Error)
+					charge := RetailCharge{ID: id, UserID: u.Id, TokenID: token.Id, PriceSnapshot: string(raw), Reserved: 100, ReservedCNY: "0.0002", Status: "reserved", PricingVersion: 1, WalletCNYPerUnit: "1", BudgetID: id, UpdatedAt: time.Now().Add(-time.Hour).Unix()}
+					require.NoError(t, db.Create(&charge).Error)
+					if tc.state != "started" {
+						ad := map[string]any{"local_count_tokens": true, "usage_billing_path": "local", "retail_calculated_quota": tc.cost}
+						if tc.name == "legacy-confirmed" {
+							ad["retail_calculated_quota"] = 0
+						}
+						o := map[string]any{"admin_info": ad, "request_path": "/v1/responses", "retail_billing_status": "pending_review"}
+						if tc.tools != "" {
+							o["tool_surcharges"] = json.RawMessage(tc.tools)
+						}
+						if tc.intent != "" {
+							ad["retail_settlement_intent"] = json.RawMessage(tc.intent)
+						}
+						b, err := json.Marshal(o)
+						require.NoError(t, err)
+						require.NoError(t, db.Create(&Log{Type: LogTypeConsume, UserId: u.Id, TokenId: token.Id, ChannelId: ch.Id, RequestId: id, Other: string(b)}).Error)
+					}
+					// 余额已扣预留；后台只能记净差额，第二轮不改变钱包、预算或原消费日志。
+					require.NoError(t, db.First(&u, u.Id).Error)
+					before := u.Quota
+					ctx := context.Background()
+					out, err := RecoverRetailRelay(ctx, id)
+					require.NoError(t, err)
+					require.Equal(t, tc.want, out)
+					out, err = RecoverRetailRelay(ctx, id)
+					require.NoError(t, err)
+					require.Equal(t, "skipped", out)
+					require.NoError(t, db.First(&charge, "id = ?", id).Error)
+					require.NoError(t, db.First(&u, u.Id).Error)
+					if tc.want == "skipped" {
+						require.Equal(t, before, u.Quota)
+						require.Equal(t, "reserved", charge.Status)
+						return
+					}
+					require.Equal(t, before+100-tc.cost, u.Quota)
+					require.Equal(t, tc.cost, charge.Actual)
+					if tc.want == "settled" {
+						var l Log
+						require.NoError(t, db.Where("request_id = ?", id).First(&l).Error)
+						require.Equal(t, tc.cost, l.Quota)
+						require.Contains(t, l.Other, `"retail_billing_status":"settled"`)
+					}
+				})
+			}
+		})
+	}
+	owner := uuid.NewString()
+	path := retailOwnerMarker(owner)
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	require.True(t, tryRetailOwnerLock(f))
+	require.False(t, retailRelayStopped(owner, "remote"))
+	require.NoError(t, f.Close())
+	require.True(t, retailRelayStopped(owner, "remote"))
+	require.False(t, retailRelayStopped(uuid.NewString(), "unknown"))
+}

@@ -203,6 +203,8 @@ type ImageInputPrices struct {
 
 // Quote freezes customer prices and the wallet conversion before procurement.
 type Quote struct {
+	// RelayOwner 只标识执行同步请求的进程，用于识别已退出的请求，不参与定价。
+	RelayOwner   string        `json:"relay_owner,omitempty"`
 	Video        *VideoRequest `json:"video,omitempty"`
 	VideoUnitCNY string        `json:"video_unit_cny,omitempty"`
 	// VideoModel 固定首选线路的上游名称，后台恢复不再读取可能已修改的模型映射。

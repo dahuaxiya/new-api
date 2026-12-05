@@ -279,6 +279,7 @@ func PrepareRetailPricing(c *gin.Context, info *relaycommon.RelayInfo) (bool, *t
 		}
 	}
 	estimate := quote.ReservedCNY
+	quote.RelayOwner = c.GetString("retail_relay_owner")
 	quota, err := model.ReservePricedRetailChargeWithTrust(info.RequestId, info.UserId, info.TokenId, quote, !info.ForcePreConsume)
 	if err != nil {
 		return true, retailRejection(c, "wallet", "reserve_charge", err)
@@ -495,6 +496,7 @@ func GuardRetailUpstream(c *gin.Context, req *http.Request, info *relaycommon.Re
 		// 最终线路决定搜索计数语义。Messages、生图和历史固定预算都不能继承按实计费。
 		info.RetailSearchByUsage = setTool && quote.ActualTextUsage && quote.ImageToolLimit == 0 && searchLimit > 0 && info.RelayFormat == types.RelayFormatOpenAIResponses && strings.HasSuffix(req.URL.Path, "/responses")
 		info.RetailSearchUnverified = false
+		c.Set("retail_confirmed_partial_search", nil)
 		c.Set("retail_search_stream_limit", 0)
 		if info.RetailSearchByUsage {
 			// 一次搜索是钱包预留量，不是客户端参数。JSON 和 SSE 都保持上游默认行为。
@@ -924,10 +926,13 @@ func SettleRetailTextPrice(c *gin.Context, info *relaycommon.RelayInfo, usage *d
 	if info.RetailQuote.Model.Kind == "image" {
 		return settleRetailImagePrice(c, info, usage)
 	}
-	if c.GetBool("retail_metering_unverified") {
+	unmeteredFailure := unmeteredRetailTextFailure(c, info, usage)
+	partialValue, _ := c.Get("retail_confirmed_partial_search")
+	_, hasPartial := partialValue.(int)
+	partial := hasPartial && info.RetailSearchByUsage && info.RetailSearchUnverified && info.RetailQuote.ActualTextUsage && info.RetailQuote.ImageToolLimit == 0
+	if c.GetBool("retail_metering_unverified") && !(partial && unmeteredFailure) {
 		return 0, retailprice.ErrUsage
 	}
-	unmeteredFailure := unmeteredRetailTextFailure(c, info, usage)
 	if !unmeteredFailure && (usage == nil || common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens) || usage.BillingUsage != nil && usage.BillingUsage.Estimated) {
 		return 0, retailprice.ErrUsage
 	}
@@ -945,8 +950,11 @@ func SettleRetailTextPrice(c *gin.Context, info *relaycommon.RelayInfo, usage *d
 			return 0, retailprice.ErrUsage
 		}
 		searchCount = info.BuiltInTools[dto.BuildInToolWebSearch].CallCount
+		if partial {
+			searchCount = c.GetInt("retail_confirmed_partial_search")
+		}
 		price, err := retailprice.Amount(q.SearchUnitCNY)
-		if err != nil || !price.IsPositive() || info.RetailSearchUnverified || searchCount < 0 || searchCount > relaycommon.MaxBillableToolCallCount || !info.RetailSearchByUsage && searchCount > q.SearchLimit {
+		if err != nil || !price.IsPositive() || info.RetailSearchUnverified && !partial || searchCount < 0 || searchCount > relaycommon.MaxBillableToolCallCount || !info.RetailSearchByUsage && searchCount > q.SearchLimit {
 			return 0, retailprice.ErrUsage
 		}
 		searchFee = price.Mul(decimal.NewFromInt(int64(searchCount)))

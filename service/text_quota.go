@@ -524,6 +524,12 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		}
 
 		other.SetAdmin("retail_calculated_quota", calculatedQuota)
+		if relayInfo.RetailQuote != nil && retailPriceErr == nil && settlementErr != nil {
+			// 只有成功算出的冻结售价才能重试。算价出错返回的 0 不能作为免单指令。
+			if receipt, ok := ctx.Get("retail_charge_breakdown"); ok {
+				other.SetAdmin("retail_settlement_intent", map[string]any{"quota": calculatedQuota, "receipt": receipt, "actual_cny": ctx.GetString("retail_actual_cny"), "count_request": summary.hasBillableUsage()})
+			}
+		}
 		if relayInfo.RetailQuote != nil {
 			other.SetPublic("retail_currency", "CNY")
 			other.SetPublic("retail_price_version", relayInfo.RetailQuote.Version)

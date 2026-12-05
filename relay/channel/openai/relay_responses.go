@@ -242,10 +242,11 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	}
 	nextSequence := 0
 	var rejected bool
+	var partialSearch bool
 	serial := c.GetBool("retail_serial_client_tools")
 	var serialTurn retailSerialToolTurn
-	// 旧版文本报价的 Kind 为空；图片和工具另有交付、计数要求，不能用文本进度结算。
-	trackProgress := c.GetBool("retail_request") && q != nil && (q.Model.Kind == "text" || q.Model.Kind == "") && q.SearchLimit == 0 && q.ImageToolLimit == 0 && !service.HasStudioVision(c.Request)
+	// 文本进度和按次搜索各自计量；图片、硬上限工具及混合媒体仍需各自的完整凭据。
+	trackProgress := c.GetBool("retail_request") && q != nil && (q.Model.Kind == "text" || q.Model.Kind == "") && (q.SearchLimit == 0 || info.RetailSearchByUsage) && q.ImageToolLimit == 0 && !service.HasStudioVision(c.Request)
 	var progress retailProgressUsage
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
@@ -268,6 +269,11 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				return
 			}
 			issue = &retailSearchIssue{reason: "malformed_event"}
+		} else if search != nil && info.RetailSearchUnverified && partialSearch {
+			// 坏帧之前已确认的搜索可以独立使用；之后若又出现计量数据，不能跨越缺口把两段账单拼在一起。
+			if streamResponse.Item != nil || strings.HasPrefix(streamResponse.Type, "response.web_search_call.") || streamResponse.Response != nil && (streamResponse.Response.Usage != nil || len(streamResponse.Response.Output) > 0 || streamResponse.Response.ID != "" && streamResponse.Response.ID != search.responseID) {
+				partialSearch = false
+			}
 		} else if search != nil && !info.RetailSearchUnverified {
 			issue = search.inspect(&streamResponse, &data)
 			if streamResponse.SequenceNumber != nil {
@@ -275,6 +281,10 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			}
 		}
 		if issue != nil && info.RetailSearchByUsage {
+			// 仅缺终帧或无法解码的新帧不推翻此前的完成事件。身份冲突则不能使用这份计数。
+			if !info.RetailSearchUnverified {
+				partialSearch = issue.reason == "malformed_event" || issue.reason == "search_completion_missing"
+			}
 			// 身份无法确认时，不能借用旧槽位继续补 ID，也不能让账单问题截断一条有效回答。
 			if !info.RetailSearchUnverified {
 				logger.LogWarn(c, common.LogText("retail search metering unverified: reason=%s", issue.reason))
@@ -353,7 +363,8 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		usage.BillingUsage = dto.NewOpenAIResponsesBillingUsage(progress.usage)
 		c.Set("retail_progress_usage", true)
 	}
-	// 若上游只报告开始、未报告搜索结果，无法区分已计费和取消；保留预授权等待核对。
+	// 分开记录交付拒绝和计量不完整；已验证的搜索结果不能被尚未完成的其他搜索覆盖。
+	deliveryRejected := rejected
 	if search != nil && !rejected && !info.RetailSearchUnverified {
 		pending := search.hasPendingCalls()
 		rejected = pending || info.ResponsesUsageInfo == nil
@@ -364,6 +375,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		if rejected {
 			issue := retailSearchIssue{reason: "meter_count_mismatch", hasID: len(search.calls) > 0}
 			if pending {
+				partialSearch = true
 				issue.reason = "search_completion_missing"
 				// EOF 或 [DONE] 也可能只留下搜索开始帧。只在客户端仍连接且没有协议终帧时告知它用量待核。
 				outcome := info.StreamStatus.OutcomeSnapshot()
@@ -380,6 +392,20 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				logger.LogWarn(c, issue.diagnostic("stream_end", len(search.calls), limit).Error())
 			}
 		}
+	}
+	if !deliveryRejected && partialSearch && info.RetailSearchByUsage && info.RetailSearchUnverified && search != nil && (info.StreamStatus.ResponseOutcome() != string(relaycommon.ResponseOutcomeCompleted) || usage.BillingUsage != nil && !usage.BillingUsage.Estimated) {
+		// 只对已经结束的异常流使用逐 ID 完成数；预留上限和供应商汇总都不代表已完成。
+		count := 0
+		for _, call := range search.calls {
+			if call.completed {
+				count++
+			}
+		}
+		if info.ResponsesUsageInfo != nil && info.BuiltInTools[dto.BuildInToolWebSearch] != nil {
+			info.SetBillableToolCount(dto.BuildInToolWebSearch, count)
+		}
+		c.Set("retail_confirmed_partial_search", count)
+		rejected = false
 	}
 	// An unparseable meter or ambiguous tool count is not evidence of zero usage.
 	if rejected || progress.unusable && (usage.BillingUsage == nil || usage.BillingUsage.Estimated) {
