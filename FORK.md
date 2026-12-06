@@ -8,6 +8,7 @@
 - `origin`：https://github.com/dahuaxiya/new-api.git
 - `upstream`：https://github.com/QuantumNous/new-api.git
 - `main` 保留上游快照；升级时先在独立分支合并选定上游版本，验证后再合入 `vm2api`，不要覆盖定制分支。
+- 零售后端换版只使用 `deploy/retail/retail_cutover.py` 的单容器交接步骤；旧的一次性发布脚本不得裸跑 `docker compose up`。首次入口安装、排空超时和失败恢复见 [零售运行说明](docs/retail-launch.md#更换零售后端时保留入口)，不改变托管站的流程。
 
 ## 本机开发目录（2026-11-14）
 

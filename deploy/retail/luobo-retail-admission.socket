@@ -1,0 +1,10 @@
+[Unit]
+Description=Queue bodyless retail readiness probes during backend replacement
+
+[Socket]
+ListenStream=127.0.0.1:13002
+Backlog=256
+Accept=no
+
+[Install]
+WantedBy=sockets.target

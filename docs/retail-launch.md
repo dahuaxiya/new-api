@@ -41,3 +41,24 @@
 日志目录和 SQLite 数据位于独立持久化目录。备份使用 SQLite backup API 生成一致快照，不直接复制正在写入的 DB 主文件。升级保留前一版镜像和前端目录，先排空请求；代码回滚不得用旧数据库覆盖新写入。
 
 供货白名单配置通过只读目录挂载，修改前校验后原子替换 `retail.json`。不要把容器单文件挂载当作可热更新配置。所有发布包保留源码、revision 与 SHA-256；切换前核对现场版本并取得后端、前端发布锁。
+
+### 更换零售后端时保留入口
+
+正常运行时准入片段只有一行注释，请求仍由 Nginx 直接发给原来的 `127.0.0.1:3002`。只有换版时，新请求才等待一个**没有客户请求头和正文**的内部 `GET /health/ready`；排队的是探针，不是模型请求。旧连接仍能完成。旧 worker 或直连后端的连接在 8 秒内没有排空，就放弃本次换版、让排队请求继续走旧版，不强断 WebSocket 或 SSE。共用 Nginx 的其他站点有长连接时也可能延期。已有额外 `auth_request` 鉴权、`satisfy any` 或会强制关闭旧连接的 `worker_shutdown_timeout` 时，不启用这套流程；不要为了发布杀 worker 或删除访问控制。
+
+首次启用须单独授权安装，**不更换容器**：
+
+1. 从已推送 `release` 的确切提交安装 `deploy/retail/retail_cutover.py` 到 `/usr/local/libexec/luobo-retail-cutover.py`，两个 `luobo-retail-admission.{service,socket}` 到 `/etc/systemd/system/`，两个 `luobo-retail-*.conf` 到 `/etc/nginx/snippets/`。文件归 root、模式 `0644`。创建 root 所有的 `/var/lib/luobo-retail-admission`（`0755`）及空 `gate.lock`（`0644`）；版本标记由发布器写入。确认回环 `13002` 空闲、Nginx 有 `http_auth_request_module`、系统有 `/usr/lib/systemd/systemd-socket-proxyd`。
+2. 在**每个零售 server 块**引入 `luobo-retail-release-probe.conf`；每个 `proxy_pass http://127.0.0.1:3002;` **紧前**引入 `luobo-retail-admission.conf`。保留现有 WS Upgrade、SSE、请求体上限、静态文件和超时配置；托管站 `3001` 不变。不要拿示例覆盖现场 Nginx 配置。执行 `systemctl daemon-reload`，只启用并启动 `luobo-retail-admission.socket`；先 `nginx -t` 再平滑 reload。对域名和旧端口分别验证真实 `/health/ready`、原版本及内部路径从公网不可访问。
+3. 以后由原发布器在校验远端 `origin/release`、线上祖先、镜像/源码摘要、四把发布锁和批准的 Compose 差异之后，**用下面的调用替换原先的 `os.replace` + `docker compose up`**，不要再二次运行 Compose。把本次源码包内已核验的 `deploy/retail/retail_cutover.py` 按原名放在本次发布脚本旁供导入；不要改写上次发布回执里的脚本。`candidate` 为 `/opt/new-api-retail/.override-<VERSION>.yaml`。检查运行镜像、进程 SHA、前端指针、收据及公网流式请求的步骤照旧。
+
+```python
+from retail_cutover import switch_retail_backend
+switch_retail_backend(locks, old_version, version, candidate, expected_config)
+```
+
+切换失败时，先核对正在运行的镜像和站点版本。替换开始后闸门只允许记录的新版本，不自动切回旧镜像，也不恢复旧数据库；发布进程意外退出也遵守这条规则。如果新版随后恢复健康，已启用的闸门会放行就绪探针。操作员在发布锁内重新验证实际版本和 `/health/ready`，再将准入片段恢复为随版本交付的 `luobo-retail-admission.conf`、执行 `nginx -t` 和平滑 reload。不能通过直接关闭闸门跳过版本核对。
+
+这是单写部署。发布器从激活 socket 起给排空、换容器和验证新版共用 45 秒；入口探针的监听队列上限为 256，读取超时为 55 秒。客户端自己的超时可能更短，队列满或新版迟迟不就绪时仍可能报错。耗时迁移、持续不退出的连接或不能在这段时间内启动的版本，需要另约维护窗口。
+
+发布演练只在隔离的 Linux VM 运行。以 root 运行 `python3 deploy/retail/test_retail_cutover.py -v`，须设置 `RETAIL_HANDOFF_TEST_NGINX` 为测试 Nginx 可执行文件的绝对路径，`RETAIL_HANDOFF_TEST_IMAGE` 为 VM 内已有且含 Python 3 标准库的测试镜像，并安装 systemd、`ss` 和 Docker Compose。演练使用临时端口与合成请求，不读取客户钱包，也不调用模型供应商；少了镜像会跳过换容器用例，不能算完整通过。

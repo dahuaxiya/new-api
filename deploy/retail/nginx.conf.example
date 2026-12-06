@@ -14,6 +14,7 @@ server {
 
     # Install nginx-static.conf and nginx-proxy.conf from this release as the snippets below.
     include /etc/nginx/snippets/luobocode-retail-static.conf;
+    include /etc/nginx/snippets/luobo-retail-release-probe.conf;
 
     # The first regex also matches run reads/stops, whose application limits stay unchanged.
     location ~ ^/api/retail/studio/runs/[0-9a-f-]+$ {
