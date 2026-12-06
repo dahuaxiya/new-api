@@ -13,6 +13,7 @@ import (
 type StreamResult struct {
 	status  *relaycommon.StreamStatus
 	stopped bool
+	done    bool
 }
 
 func newStreamResult(status *relaycommon.StreamStatus) *StreamResult {
@@ -39,11 +40,12 @@ func (r *StreamResult) Stop(err error) {
 	r.stopped = true
 }
 
-// Done signals that the handler has finished processing normally
-// (e.g., Dify "message_end"). The stream stops after this chunk.
+// Done signals normal protocol completion. Only the handler sets done; a bare
+// EOF or [DONE] seen by the reader is not evidence of downstream delivery.
 func (r *StreamResult) Done() {
 	r.status.SetEndReason(relaycommon.StreamEndReasonDone, nil)
 	r.stopped = true
+	r.done = true
 }
 
 // IsStopped returns whether Stop() or Done() was called during this chunk.

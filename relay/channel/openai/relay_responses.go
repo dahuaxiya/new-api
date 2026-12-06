@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -218,7 +219,8 @@ func (p *retailProgressUsage) observe(event *dto.ResponsesStreamResponse, raw st
 	}
 }
 
-// OaiResponsesStreamHandler 转发原生 SSE。显式搜索上限约束交付；未设上限的搜索只核对用量，不截断回答。
+// OaiResponsesStreamHandler 转发原生 SSE，分别记录上游用量与终帧交付结果。
+// 显式搜索上限约束交付；未设上限的搜索只核对用量，不截断回答。
 func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	if resp == nil || resp.Body == nil {
 		logger.LogError(c, common.LogText("invalid response or response body"))
@@ -249,6 +251,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	trackProgress := c.GetBool("retail_request") && q != nil && (q.Model.Kind == "text" || q.Model.Kind == "") && (q.SearchLimit == 0 || info.RetailSearchByUsage) && q.ImageToolLimit == 0 && !service.HasStudioVision(c.Request)
 	var progress retailProgressUsage
 
+	helper.EnableResponsesWriteBudget(c)
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 
 		// 检查当前数据是否包含 completed 状态和 usage 信息
@@ -261,7 +264,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				if serial {
 					// 无法检查串行约束，不能释放已缓存的客户端工具；保持原线路的错误语义。
 					rejected = true
-					sendResponsesStreamData(c, dto.ResponsesStreamResponse{Type: "error"}, retailSerialToolErrorFrame)
+					sr.Error(helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "error"}, retailSerialToolErrorFrame))
 					sr.Stop(errRetailSerialTools)
 					return
 				}
@@ -308,13 +311,13 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			nextSequence++
 		}
 		deliver := true
+		var deliveryErr error
 		if serial {
-			var err error
-			deliver, err = serialTurn.release(c, streamResponse.Type, data)
-			if err != nil {
+			deliver, deliveryErr = serialTurn.release(c, streamResponse.Type, data)
+			if errors.Is(deliveryErr, errRetailSerialTools) {
 				rejected = true
-				sendResponsesStreamData(c, dto.ResponsesStreamResponse{Type: "error"}, retailSerialToolErrorFrame)
-				sr.Stop(err)
+				sr.Error(helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "error"}, retailSerialToolErrorFrame))
+				sr.Stop(deliveryErr)
 				return
 			}
 		}
@@ -322,10 +325,6 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			progress.observe(&streamResponse, data)
 		}
 		if streamResponse.Response != nil {
-			// 只绑定已完成的回复；断流或创建事件不能授权后续引用。
-			if streamResponse.Type == "response.completed" && !info.RetailSearchUnverified {
-				service.RememberRetailResponse(c, streamResponse.Response.ID, gjson.Get(data, "response"))
-			}
 			data = string(rewriteSGLangResponsesCreatedAt(info, []byte(data), "response.created_at", streamResponse.Response.CreatedAt))
 			if c.GetBool("retail_request") && streamResponse.Response.Usage != nil {
 				// 原始 Responses usage 不一定携带内部快照；在补算前保存，供 Finish 标记估算。
@@ -338,12 +337,26 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				}
 			}
 		}
-		if deliver {
-			sendResponsesStreamData(c, streamResponse, data)
-		}
+		// 已收到的供应商凭据独立于客户端写入是否成功。保留原有实报计量，
+		// 但不能把写失败记成成功交付，也不能让失败的回复获得续聊授权。
 		accumulator.Observe(&streamResponse, common.StringToByteSlice(data))
-		if search != nil && isRetailSearchTerminal(streamResponse.Type) {
-			// 已发送唯一的协议终帧，后续供应商数据不能再触发第二个终帧或更改本次搜索数。
+		if deliveryErr == nil && deliver {
+			deliveryErr = helper.ResponseChunkData(c, streamResponse, data)
+		}
+		if deliveryErr != nil {
+			sr.Stop(deliveryErr)
+			return
+		}
+		if !deliver {
+			return
+		}
+		completed := (streamResponse.Type == "response.completed" || streamResponse.Type == "response.done") &&
+			streamResponse.Response != nil && info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted)
+		if completed && streamResponse.Type == "response.completed" && !info.RetailSearchUnverified {
+			service.RememberRetailResponse(c, streamResponse.Response.ID, gjson.Get(data, "response"))
+		}
+		if completed || search != nil && isRetailSearchTerminal(streamResponse.Type) {
+			// 不等上游关 TCP。搜索仍只交付一次既有终帧，失败或不完整的结果不会改记为完成。
 			sr.Done()
 		}
 	})
@@ -351,7 +364,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	if serial && !rejected && len(serialTurn.pending) > 0 {
 		// 断流时没有机会证明只产生一个调用。不能把已缓冲的本机操作当成成功交付。
 		rejected = true
-		sendResponsesStreamData(c, dto.ResponsesStreamResponse{Type: "error"}, retailSerialToolErrorFrame)
+		if err := helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "error"}, retailSerialToolErrorFrame); err != nil {
+			info.StreamStatus.RecordError(err.Error())
+		}
 	}
 	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
 	info.StreamStatus.RequireTerminal()

@@ -84,14 +84,37 @@ func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) {
 	_ = FlushWriter(c)
 }
 
+// ResponseChunkData 写出完整的 Responses 事件并刷新；只有三段写入和刷新均成功才返回 nil。
 func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data string) error {
 	if requestContextDone(c) {
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
-	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
-	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("data: %s", data)})
-	return FlushWriter(c)
+	applyResponsesWriteDeadline(c, len(resp.Type)+len(data)+len("event: \ndata: \n\n"))
+	event := common.CustomEvent{Data: "event: " + resp.Type + "\n"}
+	if err := event.Render(c.Writer); err != nil {
+		return err
+	}
+	event.Data = "data: " + data
+	if err := event.Render(c.Writer); err != nil {
+		return err
+	}
+	if err := FlushWriter(c); err != nil {
+		return err
+	}
+	// Gin 的 Flush 没有错误返回值。先冲刷外层可能存在的缓冲，再检查底层
+	// HTTP 写端的粘性错误；不能因终帧已进本地缓冲区就记为交付成功。
+	for writer := http.ResponseWriter(c.Writer); writer != nil; {
+		if flusher, ok := writer.(interface{ FlushError() error }); ok {
+			return flusher.FlushError()
+		}
+		unwrapper, ok := writer.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			break
+		}
+		writer = unwrapper.Unwrap()
+	}
+	return nil
 }
 
 func StringData(c *gin.Context, str string) error {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -53,6 +54,43 @@ func buildSSEBody(n int) string {
 	}
 	b.WriteString("data: [DONE]\n")
 	return b.String()
+}
+
+type responsesDeadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+}
+
+// SetWriteDeadline 记录实际传到 HTTP 写端的期限，不依赖真实慢连接或休眠。
+func (recorder *responsesDeadlineRecorder) SetWriteDeadline(deadline time.Time) error {
+	recorder.deadline = deadline
+	return nil
+}
+
+// TestResponsesFrameDeadline 验证普通 scanner 限时不变；原生大帧按字节获准排空，
+// 后续心跳不会收短其期限，连续大量帧亦不能积攒无限的等待时间。
+func TestResponsesFrameDeadline(t *testing.T) {
+	recorder := &responsesDeadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	ExtendWriteDeadline(ctx)
+	assert.WithinDuration(t, time.Now().Add(30*time.Second), recorder.deadline, time.Second)
+
+	EnableResponsesWriteBudget(ctx)
+	before := time.Now()
+	payload := strings.Repeat("a", 3600<<10)
+	require.NoError(t, ResponseChunkData(ctx, dto.ResponsesStreamResponse{Type: "response.output_text.delta"}, payload))
+	assert.False(t, recorder.deadline.Before(before.Add(480*time.Second)))
+	frameDeadline := recorder.deadline
+	ExtendWriteDeadline(ctx)
+	assert.Equal(t, frameDeadline, recorder.deadline)
+
+	var budget responsesWriteBudget
+	start := time.Unix(1_800_000_000, 0)
+	assert.Equal(t, start.Add(1830*time.Second), budget.deadline(start, 128<<20))
+	assert.Equal(t, start.Add(1830*time.Second), budget.deadline(start, 128<<20))
+	later := start.Add(time.Hour)
+	assert.Equal(t, later.Add(31*time.Second), budget.deadline(later, 8<<10))
 }
 
 // ---------- Basic correctness ----------

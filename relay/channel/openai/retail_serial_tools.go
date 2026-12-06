@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -79,10 +80,14 @@ func (turn *retailSerialToolTurn) release(c *gin.Context, kind, data string) (bo
 		turn.pending = nil
 		return true, nil
 	case "response.completed", "response.done":
-		for _, frame := range turn.pending {
-			sendResponsesStreamData(c, dto.ResponsesStreamResponse{Type: gjson.Get(frame, "type").Str}, frame)
-		}
+		// 解绑后只交付一次。写到一半断开时不能重放之前的本地工具，也不应再发协议冲突帧。
+		pending := turn.pending
 		turn.pending = nil
+		for _, frame := range pending {
+			if err := helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: gjson.Get(frame, "type").Str}, frame); err != nil {
+				return false, err
+			}
+		}
 		return true, nil
 	}
 	if turn.callID == "" && turn.pending == nil && !strings.HasPrefix(kind, "response.function_call_arguments.") && !strings.HasPrefix(kind, "response.custom_tool_call_input.") && !strings.HasPrefix(kind, "response.tool_search_call.") {

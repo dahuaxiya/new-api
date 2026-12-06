@@ -61,10 +61,15 @@ func encode(writer io.Writer, event CustomEvent) error {
 	return writeData(w, event.Data)
 }
 
+// writeData 写入 SSE 内容；分隔空行也是数据帧的一部分，写失败不能算交付成功。
 func writeData(w stringWriter, data any) error {
-	dataReplacer.WriteString(w, fmt.Sprint(data))
-	if strings.HasPrefix(data.(string), "data") {
-		w.writeString("\n\n")
+	text := fmt.Sprint(data)
+	if _, err := dataReplacer.WriteString(w, text); err != nil {
+		return err
+	}
+	if strings.HasPrefix(text, "data") {
+		_, err := w.writeString("\n\n")
+		return err
 	}
 	return nil
 }

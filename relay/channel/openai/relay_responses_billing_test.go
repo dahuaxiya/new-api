@@ -2,15 +2,19 @@ package openai
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -20,6 +24,130 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// responsesOpenBody 在数据发完后保持上游连接开启，只有 handler 主动 Close 才结束读取。
+type responsesOpenBody struct {
+	*strings.Reader
+	closed chan struct{}
+	once   sync.Once
+}
+
+// Read 等待真实的关闭信号，让测试能区分协议完成和等到读超时。
+func (body *responsesOpenBody) Read(buffer []byte) (int, error) {
+	if body.Len() != 0 {
+		return body.Reader.Read(buffer)
+	}
+	<-body.closed
+	return 0, io.ErrClosedPipe
+}
+
+// Close 允许 scanner 和 handler 分别做清理，但只唤醒读端一次。
+func (body *responsesOpenBody) Close() error {
+	body.once.Do(func() { close(body.closed) })
+	return nil
+}
+
+type responsesDeliveryWriter struct {
+	*httptest.ResponseRecorder
+	failPart string
+	writeErr error
+	cancel   context.CancelFunc
+	closed   <-chan struct{}
+}
+
+// Write 在指定帧片段报错，或在分隔符已写但尚未刷新时同步模拟客户端取消。
+func (writer *responsesDeliveryWriter) Write(data []byte) (int, error) {
+	part := string(data)
+	if writer.failPart == "event" && strings.HasPrefix(part, "event:") ||
+		writer.failPart == "data" && strings.HasPrefix(part, "data:") ||
+		writer.failPart == "delimiter" && part == "\n\n" ||
+		writer.failPart == "buffered tool" && strings.Contains(part, `"call_id":"call_1"`) {
+		return 0, writer.writeErr
+	}
+	written, err := writer.ResponseRecorder.Write(data)
+	if writer.failPart == "cancel before flush" && part == "\n\n" {
+		writer.cancel()
+		<-writer.closed
+	}
+	return written, err
+}
+
+// Flush 模拟终帧已经刷出、客户端立即关闭；待 scanner 处理取消后才让回调返回。
+func (writer *responsesDeliveryWriter) Flush() {
+	writer.ResponseRecorder.Flush()
+	if writer.failPart == "cancel after flush" {
+		writer.cancel()
+		<-writer.closed
+	}
+}
+
+// FlushError 返回底层 HTTP 写端的结果；Gin 的无返回值 Flush 不应掩盖该错误。
+func (writer *responsesDeliveryWriter) FlushError() error {
+	if writer.failPart == "flush" {
+		return writer.writeErr
+	}
+	return nil
+}
+
+// TestResponsesTerminalDelivery 区分上游实报与客户端交付，涵盖终帧后不关连接、取消竞态及缓存工具写失败。
+func TestResponsesTerminalDelivery(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 2
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	for _, scenario := range []struct {
+		name     string
+		event    string
+		failPart string
+		reason   relaycommon.StreamEndReason
+	}{
+		{"completed with upstream open", "response.completed", "", relaycommon.StreamEndReasonDone},
+		{"done alias with upstream open", "response.done", "", relaycommon.StreamEndReasonDone},
+		{"disconnect after terminal flush", "response.completed", "cancel after flush", relaycommon.StreamEndReasonDone},
+		{"disconnect before terminal flush", "response.completed", "cancel before flush", relaycommon.StreamEndReasonClientGone},
+		{"event name write fails", "response.completed", "event", relaycommon.StreamEndReasonHandlerStop},
+		{"event payload write fails", "response.completed", "data", relaycommon.StreamEndReasonHandlerStop},
+		{"event delimiter write fails", "response.completed", "delimiter", relaycommon.StreamEndReasonHandlerStop},
+		{"terminal flush fails", "response.completed", "flush", relaycommon.StreamEndReasonHandlerStop},
+		{"buffered client tool write fails", "response.completed", "buffered tool", relaycommon.StreamEndReasonHandlerStop},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			stream := `data: {"type":"` + scenario.event + `","response":{"status":"completed","usage":{"input_tokens":7,"output_tokens":5,"total_tokens":12}}}` + "\n\n"
+			if scenario.failPart == "buffered tool" {
+				stream = `data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"call_1","name":"read"}}` + "\n\n" + stream
+			}
+			body := &responsesOpenBody{Reader: strings.NewReader(stream), closed: make(chan struct{})}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			writer := &responsesDeliveryWriter{ResponseRecorder: httptest.NewRecorder(), failPart: scenario.failPart, writeErr: errors.New("downstream write failed"), cancel: cancel, closed: body.closed}
+			request, _ := gin.CreateTestContext(writer)
+			request.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(ctx)
+			request.Set("retail_serial_client_tools", scenario.failPart == "buffered tool")
+			info := &relaycommon.RelayInfo{OriginModelName: "gpt-4o", IsStream: true, DisablePing: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"}}
+			usage, apiErr := OaiResponsesStreamHandler(request, info, &http.Response{StatusCode: http.StatusOK, Body: body})
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, 7, usage.PromptTokens)
+			assert.Equal(t, 5, usage.CompletionTokens)
+			assert.Equal(t, scenario.reason, info.StreamStatus.EndReason)
+			assert.Equal(t, scenario.reason != relaycommon.StreamEndReasonDone, info.StreamStatus.HasErrors())
+			health := perfmetrics.ClassifyRelayOutcome(ctx, info, apiErr)
+			switch scenario.reason {
+			case relaycommon.StreamEndReasonDone:
+				assert.Equal(t, perfmetrics.OutcomeSuccess, health)
+				assert.Equal(t, 1, strings.Count(writer.Body.String(), "event: "+scenario.event+"\n"))
+			case relaycommon.StreamEndReasonClientGone:
+				assert.Equal(t, perfmetrics.OutcomeIgnored, health)
+			case relaycommon.StreamEndReasonHandlerStop:
+				assert.Equal(t, perfmetrics.OutcomeFailure, health)
+				assert.ErrorIs(t, info.StreamStatus.EndError, writer.writeErr)
+			}
+			if scenario.failPart == "buffered tool" {
+				assert.NotContains(t, writer.Body.String(), "event: response.completed")
+				assert.NotContains(t, writer.Body.String(), "retail_serial_tool_conflict")
+			}
+		})
+	}
+}
 
 func TestOaiResponsesHandlerCountsOutputCallsNotDeclarations(t *testing.T) {
 	gin.SetMode(gin.TestMode)

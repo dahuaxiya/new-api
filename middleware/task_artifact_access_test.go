@@ -152,6 +152,52 @@ func TestSetUpLoggerNeverWritesTaskArtifactAccess(t *testing.T) {
 	assert.False(t, strings.Contains(output.String(), "never-log-this"))
 }
 
+// TestAccessLogUsesSanitizedFinalQuery 验证一般接口只遮蔽凭据，登录回调则不记录任何查询参数。
+// 处理器先读到原请求；主动取走的字段不能被 Gin 的访问日志重新拼回。
+func TestAccessLogUsesSanitizedFinalQuery(t *testing.T) {
+	previousWriter := gin.DefaultWriter
+	t.Cleanup(func() { gin.DefaultWriter = previousWriter })
+	for _, scenario := range []struct {
+		target    string
+		removeKey bool
+		wantPath  string
+	}{
+		{"/v1/models?api_key=fixture&keep=ok", false, "/v1/models?api_key=%2A%2A%2Amasked%2A%2A%2A&keep=ok"},
+		{"/v1/models?%6Bey=fixture&key=second&keep=ok", false, "/v1/models?keep=ok&key=%2A%2A%2Amasked%2A%2A%2A"},
+		{"/v1/models?key=fixture&keep=ok", true, "/v1/models?keep=ok"},
+		{"/v1/models?key=fixture", true, "/v1/models"},
+		{"/sso?code=fixture&keep=ok", false, "/sso"},
+		{"/api/oauth/callback?state=fixture&keep=ok", false, "/api/oauth/callback"},
+		{"/oauth/callback?code=fixture", false, "/oauth/callback"},
+	} {
+		t.Run(scenario.target, func(t *testing.T) {
+			var log bytes.Buffer
+			gin.DefaultWriter = &log
+			router := gin.New()
+			SetUpLogger(router)
+			request := httptest.NewRequest(http.MethodGet, scenario.target, nil)
+			original := *request.URL
+			router.GET(original.Path, func(c *gin.Context) {
+				assert.Equal(t, original, *c.Request.URL)
+				if scenario.removeKey {
+					query := c.Request.URL.Query()
+					query.Del("key")
+					c.Request.URL.RawQuery = query.Encode()
+				}
+				c.Status(http.StatusNoContent)
+			})
+			// Debug 模式还会向同一 Writer 输出路由注册信息；此处只核对这次访问。
+			log.Reset()
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			require.Equal(t, http.StatusNoContent, response.Code)
+			_, path, ok := strings.Cut(strings.TrimSuffix(log.String(), "\n"), "GET ")
+			require.True(t, ok)
+			assert.Equal(t, scenario.wantPath, path)
+		})
+	}
+}
+
 func urlQueryEscape(value string) string {
 	replacer := strings.NewReplacer("+", "%2B", "=", "%3D")
 	return replacer.Replace(value)

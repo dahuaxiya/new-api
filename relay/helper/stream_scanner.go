@@ -3,6 +3,7 @@ package helper
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,8 +31,50 @@ const (
 	// unconditional wg.Wait() in cleanup can always finish. Without it, a slow
 	// but connected client (full TCP buffer, no server WriteTimeout) could hang
 	// the handler forever.
-	streamWriteTimeout = 30 * time.Second
+	streamWriteTimeout      = 30 * time.Second
+	responsesMinClientRate  = 8 << 10
+	responsesMaxDrainTime   = 30 * time.Minute
+	responsesWriteBudgetKey = "native_responses_sse_write_budget"
 )
+
+// responsesWriteBudget 按一个原生 Responses 请求累计已交给 HTTP 写端的字节。
+// Scanner 的心跳、帧写入共用写锁；离开 scanner 后只有请求处理器可以继续写。
+type responsesWriteBudget struct {
+	drainBy time.Time
+}
+
+// deadline 给已写入内核缓冲区的字节留出排空时间。连续短帧不应清掉大帧的预算；
+// 最多允许再排空 30 分钟，以免一个已停止读取的客户端长期占住处理器。
+func (budget *responsesWriteBudget) deadline(now time.Time, frameBytes int) time.Time {
+	if budget.drainBy.Before(now) {
+		budget.drainBy = now
+	}
+	maxBytes := int(responsesMaxDrainTime/time.Second) * responsesMinClientRate
+	drainTime := time.Duration(min(frameBytes, maxBytes)) * time.Second / responsesMinClientRate
+	budget.drainBy = budget.drainBy.Add(drainTime)
+	if limit := now.Add(responsesMaxDrainTime); budget.drainBy.After(limit) {
+		budget.drainBy = limit
+	}
+	return budget.drainBy.Add(streamWriteTimeout)
+}
+
+// EnableResponsesWriteBudget 启用本轮原生 HTTP Responses 的按字节限时。
+// 在启动 scanner 前调用；Claude、独立图片接口和 WebSocket 保留原有超时策略。
+func EnableResponsesWriteBudget(c *gin.Context) {
+	c.Set(responsesWriteBudgetKey, &responsesWriteBudget{})
+}
+
+// applyResponsesWriteDeadline 只对已启用预算的流生效。字节只在实际发送时计入，
+// 不能在收到上游帧时提前计算，串行工具的帧可能被缓存后丢弃。
+func applyResponsesWriteDeadline(c *gin.Context, frameBytes int) bool {
+	value, ok := c.Get(responsesWriteBudgetKey)
+	if !ok {
+		return false
+	}
+	budget := value.(*responsesWriteBudget)
+	_ = http.NewResponseController(c.Writer).SetWriteDeadline(budget.deadline(time.Now(), frameBytes))
+	return true
+}
 
 func getScannerBufferSize() int {
 	if constant.StreamScannerMaxBufferMB > 0 {
@@ -77,9 +120,14 @@ func ExtendWriteDeadline(c *gin.Context) {
 	if c == nil || c.Writer == nil {
 		return
 	}
+	// Scanner 的心跳和写前检查不能把前一帧尚未用完的排空时间缩短到 30 秒。
+	if applyResponsesWriteDeadline(c, 0) {
+		return
+	}
 	_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(streamWriteTimeout))
 }
 
+// StreamScannerHandler 转发上游 SSE，并在所有读写协程退出后确定本次流结束的原因。
 func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(data string, sr *StreamResult)) {
 
 	if resp == nil || dataHandler == nil {
@@ -204,6 +252,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	}
 
 	dataChan := make(chan string, 10)
+	sr := newStreamResult(info.StreamStatus)
 
 	wg.Add(1)
 	gopool.Go(func() {
@@ -215,7 +264,6 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			stop()
 			wg.Done()
 		}()
-		sr := newStreamResult(info.StreamStatus)
 		for data := range dataChan {
 			sr.reset()
 			func() {
@@ -288,6 +336,10 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			}
 		}
 
+		// cleanup 会主动关闭上游 body 来唤醒读协程。这次关闭不是上游故障。
+		if ctx.Err() != nil {
+			return
+		}
 		if err := scanner.Err(); err != nil {
 			if err != io.EOF {
 				logger.LogError(c, common.LogText("scanner error: %s", err.Error()))
@@ -310,6 +362,14 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	}
 
 	cleanup()
+	// 客户端可能在收到终帧后立即取消，抢先写入 client_gone。只在所有协程退出、
+	// 终帧确实已刷出且没有其他错误时纠正；超时、真断流和写失败保留原结果。
+	if sr.done && info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted) &&
+		info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone &&
+		errors.Is(info.StreamStatus.EndError, context.Canceled) && !info.StreamStatus.HasErrors() {
+		info.StreamStatus.EndReason = relaycommon.StreamEndReasonDone
+		info.StreamStatus.EndError = nil
+	}
 	if info.StreamStatus.IsNormalEnd() && !info.StreamStatus.HasErrors() {
 		logger.LogInfo(c, common.LogText("stream ended: %s", info.StreamStatus.Summary()))
 	} else {
