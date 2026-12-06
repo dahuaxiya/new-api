@@ -13,10 +13,13 @@ import (
 	"gorm.io/gorm"
 )
 
-// RetailRecoveryPage 仅扫描已预留、至少五分钟未变的报价；按唯一订单号翻页，跳过的单据不堵塞后续队列。
+// RetailRecoveryPage 扫描至少五分钟未变的预留和待补记日志的视频订单；按唯一订单号翻页，跳过的单据不堵塞后续队列。
 func RetailRecoveryPage(ctx context.Context, cursor string) ([]string, error) {
 	var ids []string
-	err := DB.WithContext(ctx).Model(&RetailCharge{}).Where("status = ? AND pricing_version > 0 AND updated_at < ? AND id > ?", "reserved", time.Now().Add(-5*time.Minute).Unix(), cursor).Order("id").Limit(50).Pluck("id", &ids).Error
+	query := DB.WithContext(ctx).Model(&RetailCharge{}).Where("pricing_version > 0 AND updated_at < ? AND id > ?", time.Now().Add(-5*time.Minute).Unix(), cursor)
+	// 钱包事务留下的补记标记同时适用于同库和分库，不需要逐轮扫描全部历史消费。
+	query = query.Where("status = ? OR (status = ? AND video_log_pending = ?)", "reserved", "settled", true)
+	err := query.Order("id").Limit(50).Pluck("id", &ids).Error
 	return ids, err
 }
 
@@ -38,7 +41,7 @@ type recoveryFacts struct {
 	} `json:"admin_info"`
 }
 
-// RecoverRetailRelay 将一笔已退出的同步文本请求与原日志在同一事务收尾。日志分库时不跨库猜测或伪造原子性。
+// RecoverRetailRelay 将已退出的同步文本或图片请求与原日志在同一事务收尾。日志分库时不跨库猜测。
 func RecoverRetailRelay(ctx context.Context, id string) (string, error) {
 	if DB != LOG_DB {
 		return "skipped", nil
@@ -53,11 +56,15 @@ func RecoverRetailRelay(ctx context.Context, id string) (string, error) {
 		return outcome, nil
 	}
 	var q retailprice.Quote
-	if json.Unmarshal([]byte(charge.PriceSnapshot), &q) != nil || q.Version != charge.PricingVersion || !q.ActualTextUsage || q.Model.Kind != "text" || q.ImageToolLimit != 0 || q.Video != nil {
+	if json.Unmarshal([]byte(charge.PriceSnapshot), &q) != nil || q.Version != charge.PricingVersion || q.Video != nil {
+		return outcome, nil
+	}
+	image := q.Model.Kind == "image"
+	if !image && (q.Model.Kind != "text" || !q.ActualTextUsage && q.ImageToolLimit == 0) {
 		return outcome, nil
 	}
 	// 旧版本无进程标记，仅允许已查明执行进程退出的具名订单，不支持通配符。
-	retired := q.RelayOwner == "" && id != "" && slices.Contains(strings.Split(os.Getenv("RETAIL_RETIRED_RELAYS"), ","), id)
+	retired := !image && q.ImageToolLimit == 0 && q.RelayOwner == "" && id != "" && slices.Contains(strings.Split(os.Getenv("RETAIL_RETIRED_RELAYS"), ","), id)
 	if !retired && !retailRelayStopped(q.RelayOwner, id) {
 		return outcome, nil
 	}
@@ -80,15 +87,14 @@ func RecoverRetailRelay(ctx context.Context, id string) (string, error) {
 		if err := tx.Where("request_id = ?", id).Limit(2).Find(&attempts).Error; err != nil {
 			return err
 		}
-		if len(attempts) > 1 {
-			return nil
-		}
 		var logs []Log
 		if err := tx.Unscoped().Where("request_id = ? AND type = ?", id, LogTypeConsume).Limit(2).Find(&logs).Error; err != nil {
 			return err
 		}
-		if len(logs) == 0 && (len(attempts) == 0 && q.RelayOwner != "" || len(attempts) == 1 && attempts[0].State == "started" && attempts[0].CompletedAt == 0 && (attempts[0].Usage == "" || attempts[0].Usage == "null")) {
-			// 无用量、无消费日志且执行者已退出。异步图片、视频和仍在执行的请求无法到达此分支。
+		if len(logs) == 0 && (len(attempts) == 0 && q.RelayOwner != "" ||
+			!image && q.ImageToolLimit == 0 && len(attempts) == 1 && attempts[0].State == "started" && attempts[0].CompletedAt == 0 && (attempts[0].Usage == "" || attempts[0].Usage == "null") ||
+			image && len(attempts) == 1 && attempts[0].State == "failed" && attempts[0].CompletedAt > 0 && (attempts[0].Usage == "" || attempts[0].Usage == "null")) {
+			// 图片已发起但没有终态时无法判断是否交付。只回放从未派发或原流程明确失败的退款。
 			outcome = "released"
 			return changeRetailChargeTx(tx, id, charge.UserID, charge.TokenID, 0, "refunded")
 		}
@@ -100,7 +106,14 @@ func RecoverRetailRelay(ctx context.Context, id string) (string, error) {
 			return nil
 		}
 		var facts recoveryFacts
-		if json.Unmarshal([]byte(l.Other), &facts) != nil || facts.Status != "pending_review" || (facts.Path != "/v1/responses" && facts.Path != "/v1/chat/completions") {
+		if json.Unmarshal([]byte(l.Other), &facts) != nil || facts.Status != "pending_review" {
+			return nil
+		}
+		if image {
+			if (facts.Path != "/v1/images/generations" && facts.Path != "/v1/images/edits") || a.State != "completed" || facts.Admin.Local || a.Usage == "" || a.Usage == "null" {
+				return nil
+			}
+		} else if facts.Path != "/v1/responses" && facts.Path != "/v1/chat/completions" {
 			return nil
 		}
 		plan := facts.Admin.Intent
@@ -115,7 +128,13 @@ func RecoverRetailRelay(ctx context.Context, id string) (string, error) {
 			return nil
 		}
 		var receipt struct {
-			Before string `json:"before_rounding_cny"`
+			Before         string `json:"before_rounding_cny"`
+			Context        int    `json:"context"`
+			Input          int    `json:"input"`
+			Output         int    `json:"output"`
+			CacheRead      int    `json:"cache_read"`
+			ImageInput     int    `json:"image_input"`
+			ImageCacheRead int    `json:"image_cache_read"`
 		}
 		if json.Unmarshal(plan.Receipt, &receipt) != nil {
 			return nil
@@ -127,6 +146,13 @@ func RecoverRetailRelay(ctx context.Context, id string) (string, error) {
 		amount, err := decimal.NewFromString(receipt.Before)
 		if err != nil || amount.IsNegative() || amount.String() != receipt.Before {
 			return nil
+		}
+		if image {
+			// 校验图片日志保留的分类计量能按冻结单价复算，避免把零值或不同单价的凭据用于扣费。
+			verified, err := q.ChargeImage(receipt.Context, [5]int{receipt.Input, receipt.Output, receipt.CacheRead}, receipt.ImageInput, receipt.ImageCacheRead)
+			if err != nil || receipt.Context <= 0 || receipt.Output <= 0 || !verified.Equal(amount) {
+				return nil
+			}
 		}
 		target, actual, err := RetailCNYQuota(amount, q.WalletCNYPerUnit)
 		if err != nil || target != *plan.Quota || actual.String() != plan.Actual {
@@ -142,7 +168,10 @@ func RecoverRetailRelay(ctx context.Context, id string) (string, error) {
 		}
 		other["retail_billing_status"] = json.RawMessage(`"settled"`)
 		other["retail_actual_cny"], _ = json.Marshal(plan.Actual)
-		other["retail_charge_breakdown"] = plan.Receipt
+		if !image {
+			// 图片的参考图计量保留在后台恢复凭据，避免前台拿文本费率展示不完整的明细。
+			other["retail_charge_breakdown"] = plan.Receipt
+		}
 		other["retail_recovery"] = json.RawMessage(`"local_evidence"`)
 		encoded, err := json.Marshal(other)
 		if err != nil {

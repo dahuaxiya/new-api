@@ -1,6 +1,7 @@
 package model
 
 import (
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -13,6 +14,8 @@ var ErrRetailSettlement = common.NewMessage("Retail settlement requires review")
 // RetailCharge 是钱包和 Key 同事务的持久化凭据；进程退出后保留预留，供管理员核对。
 // 请求 ID 由服务器生成，只用于防重复结算，不承诺客户端请求重放去重。
 type RetailCharge struct {
+	// 与钱包结算同时设置，独立日志库恢复后可按订单号补记一次。
+	VideoLogPending  bool   `json:"-" gorm:"default:false;index"`
 	InitialHold      *int   `json:"-"`
 	HeldBalance      *int64 `json:"-"`
 	FinalBalance     *int64 `json:"-"`
@@ -173,6 +176,9 @@ func changeRetailChargeTx(tx *gorm.DB, id string, userID, tokenID, target int, f
 		}
 		updates["reserved"] = target
 	} else {
+		if finalStatus == "settled" && strings.HasPrefix(id, "studio-video/") && common.LogConsumeEnabled {
+			updates["video_log_pending"] = true
+		}
 		updates["status"] = finalStatus
 		updates["final_balance"] = owner.Quota
 		updates["actual"] = target

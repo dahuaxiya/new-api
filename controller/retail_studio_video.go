@@ -14,6 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,8 +33,10 @@ const videoUnavailable = "The video is complete, but its file is unavailable. Op
 const videoUncertain = "Video submission could not be confirmed. Check usage before trying again."
 const videoPending = "The video is still processing. Open this record later to continue checking."
 const videoReview = "The video could not be delivered. Funds remain reserved while the charge is checked."
+const videoRefunded = "The video failed. The reserved funds were released."
 
 var studioVideoTaskID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+var studioVideoSeconds = regexp.MustCompile(`^[0-9]{1,4}(\.[0-9]{1,12})?$`)
 var studioVideoClient = &http.Client{Timeout: 90 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 
 // openStudioVideoSource 只从当前账号的未过期完成记录读取原视频。调用方持有账号锁，
@@ -273,7 +277,7 @@ func resumeStudioVideo(owner int, key string, row *studioHistoryRecord) bool {
 	}
 	raw, err := os.ReadFile(key + ".video-state")
 	var state studioVideoState
-	if err != nil || common.Unmarshal(raw, &state) != nil || !studioVideoTaskID.MatchString(state.TaskID) || state.Phase == "failed" || state.Phase == "review" {
+	if err != nil || common.Unmarshal(raw, &state) != nil || !studioVideoTaskID.MatchString(state.TaskID) || state.Phase == "failed" || state.Phase == "review" || state.Phase == "conflict" || state.Phase == "expired" {
 		return false
 	}
 	if state.Phase == "finished" {
@@ -303,7 +307,7 @@ func resumeStudioVideo(owner int, key string, row *studioHistoryRecord) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	worker := &studioWorker{cancel: cancel, video: true}
 	studioRuns.Store(key, worker)
-	go worker.executeVideo(ctx, owner, filepath.Dir(key), key, lock, row, nil, nil, nil, "")
+	go worker.executeVideo(ctx, owner, filepath.Dir(key), key, lock, row, nil, nil, nil, "", false)
 	return true
 }
 
@@ -422,13 +426,112 @@ func submitStudioVideoEdit(ctx context.Context, channelID int, modelName, prompt
 	return response.StatusCode, nil
 }
 
-// executeVideo 将一次生成与一笔预留绑定。提交状态写盘后永不自动重发，网络结果不明确时保留预留供核对。
-func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key string, lock *sync.Mutex, row *studioHistoryRecord, video *retailprice.VideoRequest, imgs *studioVideoImages, source *os.File, operation string) {
+// recoverRetailRequest 将同一调度页里的视频订单交给持久化任务恢复，普通同步请求沿用日志恢复。
+func recoverRetailRequest(ctx context.Context, id string) (string, error) {
+	runID, video := strings.CutPrefix(id, "studio-video/")
+	if !video {
+		return model.RecoverRetailRelay(ctx, id)
+	}
+	if !historyID(runID) || runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		return "skipped", nil
+	}
+	var charge model.RetailCharge
+	if err := model.DB.WithContext(ctx).First(&charge, "id = ?", id).Error; err != nil {
+		return "failed", err
+	}
+	if charge.UserID <= 0 || charge.Status != "reserved" && charge.Status != "settled" {
+		return "skipped", nil
+	}
+	dir := filepath.Join(studioHistoryRoot(), strconv.Itoa(charge.UserID))
+	key := filepath.Join(dir, runID)
+	lock := &historyLocks[charge.UserID%len(historyLocks)]
+	lock.Lock()
+	if _, active := studioRuns.Load(key); active {
+		lock.Unlock()
+		return "skipped", nil
+	}
+	select {
+	case studioSlots <- struct{}{}:
+	default:
+		lock.Unlock()
+		return "skipped", nil
+	}
+	workerContext, cancel := context.WithCancel(ctx)
+	worker := &studioWorker{cancel: cancel, video: true}
+	studioRuns.Store(key, worker)
+	lock.Unlock()
+	worker.executeVideo(workerContext, charge.UserID, dir, key, lock, &studioHistoryRecord{ID: runID}, nil, nil, nil, "", true)
+	var current model.RetailCharge
+	if err := model.DB.WithContext(ctx).Select("status").First(&current, "id = ?", id).Error; err != nil {
+		return "failed", err
+	}
+	switch {
+	case current.Status == "refunded":
+		return "released", nil
+	case current.Status == "settled" && charge.Status == "reserved":
+		return "settled", nil
+	default:
+		return "skipped", nil
+	}
+}
+
+// executeVideo 将一次生成与一笔预留绑定。后台只查已受理的任务，单轮最多查一次，上游结果不明确时保留预留。
+func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key string, lock *sync.Mutex, row *studioHistoryRecord, video *retailprice.VideoRequest, imgs *studioVideoImages, source *os.File, operation string, background bool) {
 	if source != nil {
 		defer source.Close()
 	}
+	defer func() {
+		w.cancel()
+		lock.Lock()
+		studioRuns.Delete(key)
+		lock.Unlock()
+		<-studioSlots
+	}()
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+		// 页面、后台和使用同一存储的进程共用此执行锁。锁文件不得在待结算时删除。
+		f, err := os.OpenFile(key+".video-lock", os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		if !model.TryRetailExecutionLock(f) {
+			return
+		}
+	}
 	var state studioVideoState
+	if background {
+		// 持锁后再读状态，避免旧快照覆盖刚落盘的完成或退款结果。
+		raw, err := os.ReadFile(key + ".video-state")
+		if err != nil || common.Unmarshal(raw, &state) != nil || state.RetryAfter > time.Now().Unix() {
+			return
+		}
+		switch state.Phase {
+		case "prepared", "accepted", "review", "completed", "refund_pending":
+		case "settled":
+			if state.Logged {
+				return
+			}
+		default:
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		f, err := os.Open(key + ".record")
+		if err != nil {
+			return
+		}
+		reader := bufio.NewReader(f)
+		head, err := readStudioHistoryHead(reader)
+		id := row.ID
+		decodeErr := common.DecodeJson(reader, row)
+		_ = f.Close()
+		if err != nil || decodeErr != nil || head.ID != id || row.ID != id || row.Mode != "video" || len(row.Entries) == 0 {
+			return
+		}
+	}
 	var runErr error
+	saveHistory := true
 	last := &row.Entries[len(row.Entries)-1]
 	chargeID := "studio-video/" + row.ID
 	save := func() error { lock.Lock(); defer lock.Unlock(); return storeStudioVideoState(key, &state) }
@@ -436,7 +539,9 @@ func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key str
 		if recover() != nil {
 			runErr = errors.New(videoUncertain)
 		}
-		w.cancel()
+		if !saveHistory {
+			return
+		}
 		if runErr != nil {
 			last.Error = runErr.Error()
 			last.Complete = false
@@ -450,9 +555,7 @@ func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key str
 		if storeStudioRecord(dir, row) != nil {
 			common.SysError("Unable to finalize studio video")
 		}
-		studioRuns.Delete(key)
 		lock.Unlock()
-		<-studioSlots
 	}()
 	if video != nil {
 		token, err := model.RetailStudioToken(owner, true, row.Product)
@@ -525,6 +628,8 @@ func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key str
 		if err != nil || !studioVideoTaskID.MatchString(accepted.RequestID) {
 			// 仅明确拒绝的请求退预留，超时、5xx、无任务号的成功响应都可能已被上游受理。
 			if status == 400 || status == 401 || status == 403 || status == 404 || status == 422 {
+				state.Phase = "refund_pending"
+				_ = save()
 				if model.ChangeRetailCharge(chargeID, owner, state.TokenID, 0, "refunded") == nil {
 					state.Phase = "failed"
 					_ = save()
@@ -540,12 +645,36 @@ func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key str
 		}
 	} else {
 		raw, err := os.ReadFile(key + ".video-state")
-		if err != nil || common.Unmarshal(raw, &state) != nil || !studioVideoTaskID.MatchString(state.TaskID) {
+		if err != nil || common.Unmarshal(raw, &state) != nil || state.Phase != "prepared" && state.Phase != "refund_pending" && !studioVideoTaskID.MatchString(state.TaskID) {
 			runErr = errors.New(videoUncertain)
 			return
 		}
+		// 页面在后台执行期间可能拿到旧快照。终态在锁内复核，避免改写已经完成的历史。
+		if state.Phase == "finished" || state.Phase == "failed" || state.Phase == "expired" {
+			saveHistory = false
+			return
+		}
+		var charge model.RetailCharge
+		var frozen retailprice.Quote
+		if err := model.DB.WithContext(ctx).First(&charge, "id = ? AND user_id = ? AND token_id = ?", chargeID, owner, state.TokenID).Error; err != nil ||
+			common.UnmarshalJsonStr(charge.PriceSnapshot, &frozen) != nil || frozen.Video == nil || frozen.Model.Kind != "video" ||
+			frozen.Version != charge.PricingVersion || frozen.WalletCNYPerUnit != charge.WalletCNYPerUnit || frozen.Version != state.Quote.Version || frozen.VideoModel != state.Quote.VideoModel || !slices.Contains(frozen.Channels, state.ChannelID) {
+			runErr = errors.New(videoUncertain)
+			return
+		}
+		if charge.Status == "refunded" {
+			// 人工核账或上一次重试可能已释放钱包。终态优先，不允许同单再次产生消费。
+			state.Phase = "failed"
+			runErr = errors.New(videoRefunded)
+			_ = save()
+			return
+		}
+		if charge.Status != "reserved" && (charge.Status != "settled" || state.Phase != "completed" && state.Phase != "settled") {
+			saveHistory = false
+			return
+		}
+		state.Quote = frozen
 	}
-	last.Error = ""
 	state.RetryAfter = time.Now().Add(time.Minute).Unix()
 	if save() != nil {
 		runErr = errors.New(videoUncertain)
@@ -557,12 +686,23 @@ func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key str
 		var result struct {
 			Status string `json:"status"`
 			Video  struct {
-				Duration json.Number `json:"duration"`
-				URL      string      `json:"url"`
+				Duration          json.Number `json:"duration"`
+				URL               string      `json:"url"`
+				RespectModeration *bool       `json:"respect_moderation"`
 			} `json:"video"`
 		}
 		// 已完成任务可能从上游过期。使用落盘的完成事实恢复结算与下载，不能重新生成或退款。
-		if state.Phase == "settled" || state.Phase == "completed" {
+		if state.Phase == "refund_pending" || state.Phase == "prepared" {
+			// 已确认失败或尚未派发的任务可重复尝试退款。状态先落盘，重启后无需再次查询上游。
+			if err := model.ChangeRetailCharge(chargeID, owner, state.TokenID, 0, "refunded"); err != nil {
+				runErr = errors.New(videoReview)
+				return
+			}
+			state.Phase = "failed"
+			_ = save()
+			runErr = errors.New(videoRefunded)
+			return
+		} else if state.Phase == "settled" || state.Phase == "completed" {
 			result.Status = "done"
 			result.Video.Duration = json.Number(state.DurationExact)
 			if result.Video.Duration == "" {
@@ -577,6 +717,10 @@ func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key str
 		}
 		switch result.Status {
 		case "done":
+			if !studioVideoSeconds.MatchString(result.Video.Duration.String()) {
+				runErr = errors.New(videoUncertain)
+				return
+			}
 			duration, err := decimal.NewFromString(result.Video.Duration.String())
 			if err != nil || !duration.IsPositive() || state.Quote.Video == nil {
 				runErr = errors.New(videoUncertain)
@@ -623,11 +767,21 @@ func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key str
 					runErr = errors.New(videoUnavailable)
 					return
 				}
+				// 日志已写成功才清除钱包里的补记标记。若此处失败，下一轮按订单号查重。
+				if err := model.DB.WithContext(ctx).Model(&model.RetailCharge{}).Where("id = ? AND user_id = ? AND status = ? AND video_log_pending = ?", chargeID, owner, "settled", true).UpdateColumn("video_log_pending", false).Error; err != nil {
+					runErr = errors.New(videoUnavailable)
+					return
+				}
 				state.Logged = true
 				if save() != nil {
 					runErr = errors.New(videoUncertain)
 					return
 				}
+			}
+			if background {
+				// 结算只需完成凭据。制品由页面按需下载，后台扫描不占用下载带宽或重取付费任务。
+				saveHistory = false
+				return
 			}
 			if err = storeStudioVideoFile(ctx, key, state.ChannelID, state.TaskID); err != nil {
 				_ = save()
@@ -640,12 +794,32 @@ func (w *studioWorker) executeVideo(ctx context.Context, owner int, dir, key str
 				runErr = errors.New(videoUnavailable)
 			}
 			return
-		case "failed", "expired":
-			// 上游审核失败仍可能收费，过期也不能证明未生成。保留冻结凭据，
-			// 停止自动重试，等待确认真实费用后再结算或退款。
-			state.Phase = "review"
+		case "failed":
+			// 失败但已有制品、时长或审核拦截记录时不能据此免单。保留原始预留供对账。
+			duration := result.Video.Duration.String()
+			if result.Video.URL != "" || strings.Trim(duration, "0.") != "" || result.Video.RespectModeration != nil && !*result.Video.RespectModeration {
+				state.Phase = "conflict"
+				_ = save()
+				runErr = errors.New(videoReview)
+				return
+			}
+			// 明确失败、没有可计费结果的客户请求按零元结束，释放已冻结的预留。
+			state.Phase = "refund_pending"
+			if save() != nil {
+				runErr = errors.New(videoReview)
+				return
+			}
+			continue
+		case "expired":
+			// 上游已过期不能证明没有生成。保留冻结凭据供核对。
+			state.Phase = "expired"
 			_ = save()
 			runErr = errors.New(videoReview)
+			return
+		}
+		if background {
+			// 仍在执行时只更新查单时间，避免每轮扫描刷新工作台记录。
+			saveHistory = false
 			return
 		}
 		select {

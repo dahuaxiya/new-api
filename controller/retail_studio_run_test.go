@@ -205,6 +205,121 @@ func TestStudioVideoRecovery(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
+// TestStudioVideoBackgroundSettlement 验证关闭页面后仍按冻结售价结算；失败退款、无终态和日志故障均可安全重扫。
+func TestStudioVideoBackgroundSettlement(t *testing.T) {
+	user, _ := setupSecurityEnrollmentTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.GPTHostingBinding{}, &model.RetailCharge{}, &model.RetailPriceState{}, &model.RetailPriceBudget{}))
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
+	t.Setenv("STUDIO_HISTORY_DIR", t.TempDir())
+	previous, oldLogs, oldExport := studioVideoClient, common.LogConsumeEnabled, common.DataExportEnabled
+	common.LogConsumeEnabled, common.DataExportEnabled = true, false
+	t.Cleanup(func() {
+		studioVideoClient, common.LogConsumeEnabled, common.DataExportEnabled = previous, oldLogs, oldExport
+	})
+	base := "https://aixingxing.pro"
+	require.NoError(t, model.DB.Create(&model.Channel{Id: 101, Name: "video", Type: 1, BaseURL: &base, Key: "test-only", Status: common.ChannelStatusEnabled}).Error)
+	token := model.Token{UserId: user.Id, Key: "video-recovery-token", RemainQuota: 50000}
+	require.NoError(t, model.DB.Create(&token).Error)
+	dir := filepath.Join(studioHistoryRoot(), strconv.Itoa(user.Id))
+	require.NoError(t, os.MkdirAll(dir, 0700))
+	for _, tc := range []struct {
+		phase, result, want string
+		quota               int
+		logFailure          bool
+	}{
+		{"accepted", `{"status":"done","video":{"duration":2.5}}`, "settled", 1250, true},
+		{"accepted", `{"status":"failed"}`, "refunded", 0, false},
+		{"accepted", `{"status":"pending"}`, "reserved", 0, false},
+		{"accepted", `{"status":"failed","video":{"duration":2,"respect_moderation":false}}`, "reserved", 0, false},
+		{"prepared", "", "refunded", 0, false},
+		{"submitting", "", "reserved", 0, false},
+	} {
+		t.Run(tc.phase+"/"+tc.result, func(t *testing.T) {
+			id := uuid.NewString()
+			orderID := "studio-video/" + id
+			key := filepath.Join(dir, id)
+			row := studioHistoryRecord{ID: id, Mode: "video", Entries: []studioHistoryEntry{{ID: 1, Prompt: "test", Model: "grok-imagine-video"}}}
+			require.NoError(t, storeStudioRecord(dir, &row))
+			quote := retailprice.Quote{Version: 1, Model: retailprice.Model{ID: "grok-imagine-video", Kind: "video"}, VideoModel: "grok-imagine-video", VideoUnitCNY: "0.001", WalletCNYPerUnit: "1", Channels: []int{101}, Video: &retailprice.VideoRequest{Duration: 5, Resolution: "480p", AspectRatio: "16:9"}}
+			raw, err := common.Marshal(quote)
+			require.NoError(t, err)
+			state := studioVideoState{Phase: tc.phase, ChannelID: 101, TokenID: token.Id, Quote: quote}
+			if tc.result != "" {
+				state.TaskID = "task_recovery"
+			}
+			require.NoError(t, storeStudioVideoState(key, &state))
+			old := time.Now().Add(-time.Hour).Unix()
+			charge := model.RetailCharge{ID: orderID, UserID: user.Id, TokenID: token.Id, Status: "reserved", Reserved: 2500, ReservedCNY: "0.005", PricingVersion: 1, WalletCNYPerUnit: "1", PriceSnapshot: string(raw), BudgetID: id, UpdatedAt: old}
+			require.NoError(t, model.DB.Create(&charge).Error)
+			require.NoError(t, model.DB.Create(&model.RetailPriceBudget{ID: id, Reserved: "0.005", Spent: "0"}).Error)
+			require.NoError(t, model.DB.Model(user).Update("quota", 50000).Error)
+			calls := 0
+			studioVideoClient = &http.Client{Transport: retailPublicRatesTestTransport(func(r *http.Request) (*http.Response, error) {
+				calls++
+				require.Equal(t, http.MethodGet, r.Method)
+				require.Equal(t, "/xai/v1/videos/task_recovery", r.URL.Path)
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.result)), Header: make(http.Header)}, nil
+			})}
+			ctx := context.Background()
+			if tc.phase == "accepted" {
+				// 模拟另一个进程持有任务执行锁。后台必须跳过，不能并行查单或提交扣费。
+				active, err := os.OpenFile(key+".video-lock", os.O_CREATE|os.O_RDWR, 0600)
+				require.NoError(t, err)
+				defer active.Close()
+				require.True(t, model.TryRetailExecutionLock(active))
+				result, err := recoverRetailRequest(ctx, orderID)
+				require.NoError(t, err)
+				require.Equal(t, "skipped", result)
+				require.Zero(t, calls)
+				require.NoError(t, active.Close())
+			}
+			if tc.logFailure {
+				require.NoError(t, model.LOG_DB.Migrator().DropTable(&model.Log{}))
+			}
+			_, err = recoverRetailRequest(ctx, orderID)
+			require.NoError(t, err)
+			require.NoError(t, model.DB.First(&charge, "id = ?", orderID).Error)
+			require.Equal(t, tc.want, charge.Status)
+			require.Equal(t, tc.quota, charge.Actual)
+			if tc.logFailure {
+				require.True(t, charge.VideoLogPending)
+				require.NoError(t, model.DB.Model(&charge).UpdateColumn("updated_at", old).Error)
+				ids, err := model.RetailRecoveryPage(ctx, "")
+				require.NoError(t, err)
+				require.Contains(t, ids, orderID)
+				require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
+				raw, err := os.ReadFile(key + ".video-state")
+				require.NoError(t, err)
+				require.NoError(t, common.Unmarshal(raw, &state))
+				state.RetryAfter = 0
+				require.NoError(t, storeStudioVideoState(key, &state))
+			}
+			_, err = recoverRetailRequest(ctx, orderID)
+			require.NoError(t, err)
+			require.NoError(t, model.DB.First(&charge, "id = ?", orderID).Error)
+			require.False(t, charge.VideoLogPending)
+			require.NoError(t, model.DB.First(user, user.Id).Error)
+			wantBalance := 50000
+			if tc.want != "reserved" {
+				wantBalance += 2500 - tc.quota
+			}
+			require.Equal(t, wantBalance, user.Quota)
+			var logs int64
+			require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("request_id = ?", orderID).Count(&logs).Error)
+			if tc.want == "settled" {
+				require.EqualValues(t, 1, logs)
+			} else {
+				require.Zero(t, logs)
+			}
+			if tc.result == "" {
+				require.Zero(t, calls)
+			} else {
+				require.Equal(t, 1, calls)
+			}
+		})
+	}
+}
+
 // TestStudioVideoMedia 验证先查询制品列表，再携访问凭证下载同源 MP4，失败时保留已保存文件。
 func TestStudioVideoMedia(t *testing.T) {
 	setupSecurityEnrollmentTest(t)

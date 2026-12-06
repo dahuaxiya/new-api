@@ -445,7 +445,7 @@ func StartStudioRun(relay http.Handler) gin.HandlerFunc {
 		worker := &studioWorker{cancel: cancel, video: in.Record.Mode == "video"}
 		studioRuns.Store(key, worker)
 		if in.Record.Mode == "video" {
-			go worker.executeVideo(ctx, owner, dir, key, lock, &in.Record, in.Video, in.VideoImages, videoSource, in.VideoOperation)
+			go worker.executeVideo(ctx, owner, dir, key, lock, &in.Record, in.Video, in.VideoImages, videoSource, in.VideoOperation, false)
 			c.JSON(202, gin.H{"success": true})
 			return
 		}

@@ -224,6 +224,14 @@ func settleRetailImagePrice(c *gin.Context, info *relaycommon.RelayInfo, usage *
 	if err != nil || parseErr != nil || charged.GreaterThan(reserve) {
 		return 0, retailprice.ErrBudget
 	}
+	// 保存通过校验的真实计量和冻结报价结果，钱包暂时写不进去时才能安全重试。
+	// 展示用的总输入包含缓存和参考图，不能直接拿来重新算账。
+	c.Set("retail_charge_breakdown", map[string]any{
+		"context": usage.InputTokens, "input": details.TextTokens - cachedText,
+		"output": usage.OutputTokens, "cache_read": cachedText, "cache_write": 0, "cache_write_1h": 0,
+		"image_input": details.ImageTokens - cachedImage, "image_cache_read": cachedImage,
+		"token_cny": amount.String(), "before_rounding_cny": amount.String(),
+	})
 	c.Set("retail_actual_cny", charged.String())
 	return quota, nil
 }

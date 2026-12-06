@@ -15,6 +15,9 @@ var retailOwnerID string
 var retailLiveRelays sync.Map
 var retailOwnerHandle atomic.Pointer[os.File]
 
+// TryRetailExecutionLock 试取磁盘上的执行锁。调用方必须保持文件句柄打开，且在持锁时保留该文件。
+func TryRetailExecutionLock(f *os.File) bool { return tryRetailOwnerLock(f) }
+
 // retailOwnerMarker 只接受服务生成的 UUID。不同节点没挂载同一目录时看不到对方凭据，必须保留预留。
 func retailOwnerMarker(owner string) string {
 	id, err := uuid.Parse(owner)

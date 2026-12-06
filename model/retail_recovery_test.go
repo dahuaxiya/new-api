@@ -31,10 +31,15 @@ func TestRetailRecoveryDatabases(t *testing.T) {
 			require.NoError(t, db.Create(&ch).Error)
 			for _, tc := range []struct {
 				name, state, intent, tools, want string
-				live, video                      bool
+				live, video, image               bool
 				cost                             int
 			}{
 				{name: "active", state: "started", live: true, want: "skipped"}, {name: "abandoned", state: "started", want: "released"}, {name: "async", state: "started", video: true, want: "skipped"}, {name: "unknown", state: "completed", want: "skipped"}, {name: "legacy-zero", state: "interrupted", want: "settled"}, {name: "legacy-confirmed", state: "interrupted", tools: `[{"name":"web_search","count":2}]`, cost: 1500, want: "settled"}, {name: "legacy-tool", state: "interrupted", tools: `[{"name":"web_search","count":2}]`, want: "skipped"}, {name: "retry", state: "completed", intent: `{"quota":250,"receipt":{"before_rounding_cny":"0.0005"},"actual_cny":"0.0005","count_request":true}`, want: "settled", cost: 250},
+				{name: "image-active", state: "started", live: true, image: true, want: "skipped"},
+				{name: "image-no-terminal", state: "started", image: true, want: "skipped"},
+				{name: "image-explicit-failure", state: "failed", image: true, want: "released"},
+				{name: "image-measured", state: "completed", image: true, intent: `{"quota":50,"receipt":{"context":50,"input":50,"output":50,"before_rounding_cny":"0.0001"},"actual_cny":"0.0001","count_request":true}`, want: "settled", cost: 50},
+				{name: "image-price-conflict", state: "completed", image: true, intent: `{"quota":50,"receipt":{"context":50,"input":51,"output":50,"before_rounding_cny":"0.0001"},"actual_cny":"0.0001","count_request":true}`, want: "skipped", cost: 50},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					id := uuid.NewString()
@@ -54,12 +59,19 @@ func TestRetailRecoveryDatabases(t *testing.T) {
 						q.SearchUnitCNY = "0.0015"
 						t.Setenv("RETAIL_RETIRED_SEARCH_PROOFS", `{"`+id+`":2}`)
 					}
+					if tc.image {
+						q.Model.Kind, q.ActualTextUsage, q.OutputLimit = "image", false, 1000
+						q.Sale = []retailprice.Tier{{UpTo: 1000, Prices: retailprice.Prices{Input: "1", Output: "1", CacheRead: "1", CacheWrite: "1", CacheWrite1h: "1"}}}
+					}
 					if tc.video {
 						q.Model.Kind = "video"
 					}
 					raw, err := json.Marshal(q)
 					require.NoError(t, err)
 					a := RetailAttempt{RequestID: id, ChannelID: ch.Id, State: tc.state}
+					if tc.image && tc.state == "completed" {
+						a.Usage = `{"input_tokens":50,"output_tokens":50}`
+					}
 					if tc.state != "started" {
 						a.CompletedAt = time.Now().Add(-time.Hour).Unix()
 					}
@@ -67,12 +79,16 @@ func TestRetailRecoveryDatabases(t *testing.T) {
 					require.NoError(t, db.Create(&RetailPriceBudget{ID: id, Reserved: "0.0002", Spent: "0"}).Error)
 					charge := RetailCharge{ID: id, UserID: u.Id, TokenID: token.Id, PriceSnapshot: string(raw), Reserved: 100, ReservedCNY: "0.0002", Status: "reserved", PricingVersion: 1, WalletCNYPerUnit: "1", BudgetID: id, UpdatedAt: time.Now().Add(-time.Hour).Unix()}
 					require.NoError(t, db.Create(&charge).Error)
-					if tc.state != "started" {
+					if tc.state != "started" && (!tc.image || tc.state == "completed") {
 						ad := map[string]any{"local_count_tokens": true, "usage_billing_path": "local", "retail_calculated_quota": tc.cost}
 						if tc.name == "legacy-confirmed" {
 							ad["retail_calculated_quota"] = 0
 						}
 						o := map[string]any{"admin_info": ad, "request_path": "/v1/responses", "retail_billing_status": "pending_review"}
+						if tc.image {
+							ad["local_count_tokens"] = false
+							o["request_path"] = "/v1/images/generations"
+						}
 						if tc.tools != "" {
 							o["tool_surcharges"] = json.RawMessage(tc.tools)
 						}

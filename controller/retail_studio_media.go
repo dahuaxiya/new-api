@@ -131,7 +131,7 @@ func deleteStudioRecord(key string) error {
 	if err := os.Remove(key + ".record"); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	err := errors.Join(removeStudioMedia(key+".reference"), removeStudioMedia(key+".result"), removeStudioMedia(key+".video"), removeStudioMedia(key+".video-state"))
+	err := errors.Join(removeStudioMedia(key+".reference"), removeStudioMedia(key+".result"), removeStudioMedia(key+".video"), removeStudioMedia(key+".video-state"), removeStudioMedia(key+".video-lock"))
 	// Enumerate this UUID's attachment names even after a partially committed run.
 	for _, prefix := range []string{"chat", "result", "reference"} {
 		matches, globErr := filepath.Glob(key + "." + prefix + "-*")

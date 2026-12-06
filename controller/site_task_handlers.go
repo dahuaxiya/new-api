@@ -49,7 +49,8 @@ func (h siteTaskHandler) Type() string { return h.kind }
 // Enabled 在每次调度和执行时复核站点与私有配置；停售后仍补查已产生的订单。
 func (h siteTaskHandler) Enabled() bool {
 	if h.kind == siteTaskRelayRecovery {
-		return common.IsRetailSite() && model.DB != nil && model.DB == model.LOG_DB
+		// 视频钱包与日志按稳定订单号分别恢复；同步请求仍由模型层判断能否跨库处理。
+		return common.IsRetailSite() && model.DB != nil && model.LOG_DB != nil
 	}
 	if h.kind == siteTaskWalletPayment {
 		if !common.IsRetailSite() {
@@ -143,7 +144,7 @@ func (h siteTaskHandler) Run(parent context.Context, task *model.SystemTask, run
 				break
 			}
 			runErr = process(id, func(ctx context.Context) error {
-				result, err := model.RecoverRetailRelay(ctx, id)
+				result, err := recoverRetailRequest(ctx, id)
 				counts[result]++
 				return err
 			})

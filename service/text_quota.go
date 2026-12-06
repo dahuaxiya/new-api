@@ -538,7 +538,8 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 			if settlementErr == nil {
 				other.SetPublic("retail_actual_cny", ctx.GetString("retail_actual_cny"))
 				// 钱包结算成功才把计算过程作为收据公开，待复核的预留不等于已扣款。
-				if receipt, ok := ctx.Get("retail_charge_breakdown"); ok {
+				// 图片恢复凭据单独记录参考图 token，现有文本收据不能完整展示这部分费用。
+				if receipt, ok := ctx.Get("retail_charge_breakdown"); ok && relayInfo.RetailQuote.Model.Kind != "image" {
 					other.SetPublic("retail_charge_breakdown", receipt)
 				}
 			}

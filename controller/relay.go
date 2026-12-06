@@ -155,8 +155,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 	}()
 
-	// 在预留之前登记同步 HTTP 请求，所有重试共用同一存活标记；异步任务不进入此范围。
-	if c.GetBool("retail_request") && (c.Request.URL.Path == "/v1/responses" || c.Request.URL.Path == "/v1/chat/completions") {
+	// 在预留之前登记同步 HTTP 请求，所有重试共用同一存活标记；异步视频单独恢复。
+	if c.GetBool("retail_request") && (c.Request.URL.Path == "/v1/responses" || c.Request.URL.Path == "/v1/chat/completions" || c.Request.URL.Path == "/v1/images/generations" || c.Request.URL.Path == "/v1/images/edits") {
 		owner, finish := model.TrackRetailRelay(requestId)
 		defer finish()
 		c.Set("retail_relay_owner", owner)
