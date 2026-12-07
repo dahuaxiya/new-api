@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/retailprice"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -23,7 +25,8 @@ func RetailRecoveryPage(ctx context.Context, cursor string) ([]string, error) {
 	return ids, err
 }
 
-type recoveryIntent struct {
+// RetailRecoveryIntent 保存已计价金额和收据，最终金额由钱包事务重新校验。
+type RetailRecoveryIntent struct {
 	Quota   *int            `json:"quota"`
 	Receipt json.RawMessage `json:"receipt"`
 	Actual  string          `json:"actual_cny"`
@@ -34,15 +37,16 @@ type recoveryFacts struct {
 	Path   string            `json:"request_path"`
 	Tools  []json.RawMessage `json:"tool_surcharges"`
 	Admin  struct {
-		Local      bool            `json:"local_count_tokens"`
-		Basis      string          `json:"usage_billing_path"`
-		Calculated *int            `json:"retail_calculated_quota"`
-		Intent     *recoveryIntent `json:"retail_settlement_intent"`
+		Local      bool                  `json:"local_count_tokens"`
+		Basis      string                `json:"usage_billing_path"`
+		Calculated *int                  `json:"retail_calculated_quota"`
+		Intent     *RetailRecoveryIntent `json:"retail_settlement_intent"`
 	} `json:"admin_info"`
 }
 
-// RecoverRetailRelay 将已退出的同步文本或图片请求与原日志在同一事务收尾。日志分库时不跨库猜测。
-func RecoverRetailRelay(ctx context.Context, id string) (string, error) {
+// RecoverRetailRelay 在同一事务收尾已退出的同步请求。priceBill 只接收已核对身份的历史账单，
+// 调用方用原报价复算；缺少计价器时有账单的订单保持待核，不能退回本地估算。
+func RecoverRetailRelay(ctx context.Context, id string, priceBill RetailBillPricer) (string, error) {
 	if DB != LOG_DB {
 		return "skipped", nil
 	}
@@ -56,15 +60,19 @@ func RecoverRetailRelay(ctx context.Context, id string) (string, error) {
 		return outcome, nil
 	}
 	var q retailprice.Quote
-	if json.Unmarshal([]byte(charge.PriceSnapshot), &q) != nil || q.Version != charge.PricingVersion || q.Video != nil {
+	if common.Unmarshal([]byte(charge.PriceSnapshot), &q) != nil || q.Version != charge.PricingVersion || q.Video != nil {
 		return outcome, nil
 	}
 	image := q.Model.Kind == "image"
-	if !image && (q.Model.Kind != "text" || !q.ActualTextUsage && q.ImageToolLimit == 0) {
+	legacyText := q.Model.Kind == "text" && q.ImageToolLimit == 0 && q.RelayOwner == ""
+	listed := legacyText && id != "" && slices.Contains(strings.Split(os.Getenv("RETAIL_RETIRED_RELAYS"), ","), id)
+	// 时间边界由部署者在核实所有旧实例退出后固定设置，不能用本机启动时间或订单年龄推断集群已停。
+	cutoff, _ := strconv.ParseInt(os.Getenv("RETAIL_LEGACY_TEXT_RETIRED_BEFORE"), 10, 64)
+	beforeCutoff := legacyText && cutoff > 0 && cutoff <= common.StartTime && charge.CreatedAt > 0 && charge.CreatedAt < cutoff && charge.UpdatedAt < cutoff
+	retired := listed || beforeCutoff
+	if !image && (q.Model.Kind != "text" || !q.ActualTextUsage && q.ImageToolLimit == 0 && !retired) {
 		return outcome, nil
 	}
-	// 旧版本无进程标记，仅允许已查明执行进程退出的具名订单，不支持通配符。
-	retired := !image && q.ImageToolLimit == 0 && q.RelayOwner == "" && id != "" && slices.Contains(strings.Split(os.Getenv("RETAIL_RETIRED_RELAYS"), ","), id)
 	if !retired && !retailRelayStopped(q.RelayOwner, id) {
 		return outcome, nil
 	}
@@ -80,6 +88,9 @@ func RecoverRetailRelay(ctx context.Context, id string) (string, error) {
 		if charge.Status != "reserved" || charge.UpdatedAt >= time.Now().Add(-5*time.Minute).Unix() || charge.Actual != 0 || charge.FinalBalance != nil {
 			return nil
 		}
+		if beforeCutoff && !listed && charge.UpdatedAt >= cutoff {
+			return nil
+		}
 		if charge.PriceSnapshot != frozen || charge.WalletCNYPerUnit != q.WalletCNYPerUnit {
 			return nil
 		}
@@ -91,12 +102,32 @@ func RecoverRetailRelay(ctx context.Context, id string) (string, error) {
 		if err := tx.Unscoped().Where("request_id = ? AND type = ?", id, LogTypeConsume).Limit(2).Find(&logs).Error; err != nil {
 			return err
 		}
+		// 旧实例退出后若出现新的上游尝试，原退出证明已不再适用。
+		if beforeCutoff && !listed && slices.ContainsFunc(attempts, func(a RetailAttempt) bool {
+			return a.CreatedAt <= 0 || a.CreatedAt >= cutoff || a.CompletedAt >= cutoff
+		}) {
+			return nil
+		}
 		if len(logs) == 0 && (len(attempts) == 0 && q.RelayOwner != "" ||
 			!image && q.ImageToolLimit == 0 && len(attempts) == 1 && attempts[0].State == "started" && attempts[0].CompletedAt == 0 && (attempts[0].Usage == "" || attempts[0].Usage == "null") ||
 			image && len(attempts) == 1 && attempts[0].State == "failed" && attempts[0].CompletedAt > 0 && (attempts[0].Usage == "" || attempts[0].Usage == "null")) {
-			// 图片已发起但没有终态时无法判断是否交付。只回放从未派发或原流程明确失败的退款。
+			// 已结束的旧文本没有消费日志时按零收尾，仍保留上游尝试记录。
+			// 图片可能在上游继续生成，已派发的图片必须有明确的失败终态。
+			if retired {
+				var linked int64
+				if err := tx.Unscoped().Model(&Log{}).Where("request_id = ? AND upstream_request_id <> ?", id, "").Count(&linked).Error; err != nil {
+					return err
+				}
+				if linked > 0 {
+					return nil
+				}
+			}
 			outcome = "released"
 			return changeRetailChargeTx(tx, id, charge.UserID, charge.TokenID, 0, "refunded")
+		}
+		// 无按实协议的老报价只允许走上方无用量释放分支，不改变原订单的收费约定。
+		if !image && !q.ActualTextUsage && q.ImageToolLimit == 0 {
+			return nil
 		}
 		if len(attempts) != 1 || len(logs) != 1 {
 			return nil
@@ -106,7 +137,7 @@ func RecoverRetailRelay(ctx context.Context, id string) (string, error) {
 			return nil
 		}
 		var facts recoveryFacts
-		if json.Unmarshal([]byte(l.Other), &facts) != nil || facts.Status != "pending_review" {
+		if common.Unmarshal([]byte(l.Other), &facts) != nil || facts.Status != "pending_review" {
 			return nil
 		}
 		if image {
@@ -116,13 +147,40 @@ func RecoverRetailRelay(ctx context.Context, id string) (string, error) {
 		} else if facts.Path != "/v1/responses" && facts.Path != "/v1/chat/completions" {
 			return nil
 		}
+		source := "local_evidence"
 		plan := facts.Admin.Intent
 		if plan == nil {
 			// 旧日志只保留工具汇总，不足以证明单次完成。非零工具汇总留待核对，绝不换算成收费或直接抹掉。
 			if !retired || (a.State != "interrupted" && a.State != "failed") || !facts.Admin.Local || facts.Admin.Basis != "local" || facts.Admin.Calculated == nil || *facts.Admin.Calculated != 0 {
 				return nil
 			}
-			plan = retiredRelayIntent(id, q, facts.Tools)
+			var bills map[string]RetailHistoricalBill
+			if raw := os.Getenv("RETAIL_RETIRED_TEXT_BILLS"); raw != "" && common.UnmarshalJsonStr(raw, &bills) != nil {
+				return nil
+			}
+			if bill, ok := bills[id]; ok {
+				// 同一供应商请求只能用于一笔订单；重复配置或原日志身份冲突均留待核实。
+				for otherID, other := range bills {
+					if otherID != id && bill.UpstreamID == other.UpstreamID {
+						return nil
+					}
+				}
+				if priceBill == nil || (bill.SearchByUsage && facts.Path != "/v1/responses") || !bill.matches(l, q, facts.Tools) {
+					return nil
+				}
+				var duplicates int64
+				if err := tx.Unscoped().Model(&Log{}).Where("upstream_request_id = ? AND request_id <> ?", bill.UpstreamID, id).Count(&duplicates).Error; err != nil {
+					return err
+				}
+				if duplicates > 0 {
+					return nil
+				}
+				plan = priceBill(q, bill)
+				source = "upstream_bill"
+			} else if listed || l.UpstreamRequestId == "" && len(facts.Tools) == 0 {
+				// 已核过的原名单沿用旧规则。有上游 ID 的其他旧单不能因尚未导入账单而先按零元关闭。
+				plan = retiredRelayIntent(id, q, facts.Tools)
+			}
 		}
 		if plan == nil || plan.Quota == nil || facts.Admin.Calculated == nil || facts.Admin.Intent != nil && *plan.Quota != *facts.Admin.Calculated || len(plan.Receipt) == 0 {
 			return nil
@@ -136,7 +194,7 @@ func RecoverRetailRelay(ctx context.Context, id string) (string, error) {
 			ImageInput     int    `json:"image_input"`
 			ImageCacheRead int    `json:"image_cache_read"`
 		}
-		if json.Unmarshal(plan.Receipt, &receipt) != nil {
+		if common.Unmarshal(plan.Receipt, &receipt) != nil {
 			return nil
 		}
 		// 逐项费用相加可超过八位小数，须先以完整精度计算，再按钱包单位取整。
@@ -163,17 +221,17 @@ func RecoverRetailRelay(ctx context.Context, id string) (string, error) {
 		}
 		// 修改原消费凭据；用 RawMessage 保留与本次结算无关字段的数值精度及权限分层。
 		var other map[string]json.RawMessage
-		if err = json.Unmarshal([]byte(l.Other), &other); err != nil {
+		if err = common.Unmarshal([]byte(l.Other), &other); err != nil {
 			return err
 		}
 		other["retail_billing_status"] = json.RawMessage(`"settled"`)
-		other["retail_actual_cny"], _ = json.Marshal(plan.Actual)
+		other["retail_actual_cny"], _ = common.Marshal(plan.Actual)
 		if !image {
 			// 图片的参考图计量保留在后台恢复凭据，避免前台拿文本费率展示不完整的明细。
 			other["retail_charge_breakdown"] = plan.Receipt
 		}
-		other["retail_recovery"] = json.RawMessage(`"local_evidence"`)
-		encoded, err := json.Marshal(other)
+		other["retail_recovery"], _ = common.Marshal(source)
+		encoded, err := common.Marshal(other)
 		if err != nil {
 			return err
 		}
@@ -205,7 +263,7 @@ func RecoverRetailRelay(ctx context.Context, id string) (string, error) {
 }
 
 // retiredRelayIntent 回放已退出的旧版本请求。收费必须同时有原消费日志和发布时逐个核对的完成帧；没有凭据不采信日志汇总数。
-func retiredRelayIntent(id string, q retailprice.Quote, tools []json.RawMessage) *recoveryIntent {
+func retiredRelayIntent(id string, q retailprice.Quote, tools []json.RawMessage) *RetailRecoveryIntent {
 	receipt := map[string]any{"context": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cache_write_1h": 0, "token_cny": "0"}
 	amount := decimal.Zero
 	if len(tools) > 0 {
@@ -214,7 +272,7 @@ func retiredRelayIntent(id string, q retailprice.Quote, tools []json.RawMessage)
 			Name  string `json:"name"`
 			Count int    `json:"count"`
 		}
-		if len(tools) != 1 || q.SearchLimit <= 0 || json.Unmarshal(tools[0], &tool) != nil || tool.Name != "web_search" || tool.Count <= 0 || tool.Count > 10000 || json.Unmarshal([]byte(os.Getenv("RETAIL_RETIRED_SEARCH_PROOFS")), &evidence) != nil || evidence[id] != tool.Count {
+		if len(tools) != 1 || q.SearchLimit <= 0 || common.Unmarshal(tools[0], &tool) != nil || tool.Name != "web_search" || tool.Count <= 0 || tool.Count > 10000 || common.Unmarshal([]byte(os.Getenv("RETAIL_RETIRED_SEARCH_PROOFS")), &evidence) != nil || evidence[id] != tool.Count {
 			return nil
 		}
 		unit, err := retailprice.Amount(q.SearchUnitCNY)
@@ -240,9 +298,9 @@ func retiredRelayIntent(id string, q retailprice.Quote, tools []json.RawMessage)
 	if err != nil {
 		return nil
 	}
-	raw, err := json.Marshal(receipt)
+	raw, err := common.Marshal(receipt)
 	if err != nil {
 		return nil
 	}
-	return &recoveryIntent{Quota: &quota, Actual: actual.String(), Receipt: raw, Count: quota > 0}
+	return &RetailRecoveryIntent{Quota: &quota, Actual: actual.String(), Receipt: raw, Count: quota > 0}
 }

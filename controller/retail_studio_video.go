@@ -24,6 +24,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/retailprice"
+	"github.com/QuantumNous/new-api/service"
 	mp4 "github.com/abema/go-mp4"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
@@ -430,7 +431,7 @@ func submitStudioVideoEdit(ctx context.Context, channelID int, modelName, prompt
 func recoverRetailRequest(ctx context.Context, id string) (string, error) {
 	runID, video := strings.CutPrefix(id, "studio-video/")
 	if !video {
-		return model.RecoverRetailRelay(ctx, id)
+		return model.RecoverRetailRelay(ctx, id, service.PriceHistoricalRetailBill)
 	}
 	if !historyID(runID) || runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		return "skipped", nil
