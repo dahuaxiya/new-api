@@ -17,8 +17,6 @@ import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
-import { getCurrencyFractionDigits } from '@/lib/currency'
-import { usageCostPrecision } from '@/lib/format'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { BalanceTrend } from './components/balance-trend'
@@ -47,6 +45,7 @@ interface Entry {
   delta: number
   actual: number | null
   held?: number
+  wallet_delta?: number
   after: number | null
   source: number
   key: string
@@ -58,6 +57,7 @@ interface History {
   quota_per_unit: number
   events: Entry[]
   more: boolean
+  trend?: { from: number; to: number; points: { at: number; after: number }[] }
 }
 const filters = {
   All: Object.keys(names),
@@ -180,9 +180,10 @@ export function WalletLedger({
   }
   /** 单笔请求按使用日志精度显示，直接使用人民币账本单位，避免再次做汇率换算。
    * @param quota 带方向的整数额度，缺失时显示占位。
+   * @param signed 是否给非零金额标明正负方向。
    * @return 去掉末尾无意义零的人民币金额。
    */
-  const requestMoney = (quota: number | null | undefined) => {
+  const requestMoney = (quota: number | null | undefined, signed = false) => {
     if (quota == null || !summary) return '—'
     const amount = quota / summary.quota_per_unit
     return new Intl.NumberFormat(toIntlLocale(i18n.language), {
@@ -190,21 +191,12 @@ export function WalletLedger({
       currency: 'CNY',
       currencyDisplay: 'narrowSymbol',
       minimumFractionDigits: 0,
-      maximumFractionDigits: getCurrencyFractionDigits(
-        amount,
-        usageCostPrecision
-      ),
+      signDisplay: signed ? 'exceptZero' : 'auto',
+      maximumFractionDigits: 8,
     }).format(amount)
   }
-  // 同一秒内不同来源没有可靠先后顺序，不用假定的顺序连线。趋势只绘制可以确定的余额点。
-  const counts = new Map<number, number>()
-  for (const e of all) counts.set(e.at, (counts.get(e.at) ?? 0) + 1)
-  const points = all
-    .filter(
-      (e): e is Entry & { after: number } =>
-        e.after !== null && counts.get(e.at) === 1
-    )
-    .reverse()
+  // 首页返回整个周期的独立采样。旧版服务没有趋势数据时，不用截断的流水冒充全周期快照。
+  const trend = activity.data?.pages[0]?.trend
   const snapshotTime = new Intl.DateTimeFormat(toIntlLocale(i18n.language), {
     timeZone: 'Asia/Shanghai',
     month: '2-digit',
@@ -230,16 +222,16 @@ export function WalletLedger({
       ? '—'
       : balanceFormat.format(quota / summary.quota_per_unit)
   const after = (e: Entry) =>
-    e.after === null ? t('Not recorded') : balance(e.after)
-  /** 预留只表示占用，结算显示净支出，其余收支显示带方向的余额变动。
+    e.after === null ? t('Not recorded') : requestMoney(e.after)
+  /** 求各类流水在该时刻对可用余额的影响，兼容尚未返回独立差额的服务端。
    * @param entry 服务端按请求汇总的流水项。
-   * @return 列表中展示的人民币金额。
+   * @return 有方向的账本额度。
    */
-  const rowAmount = (entry: Entry) => {
-    if (entry.kind === 'pending') return requestMoney(entry.held)
-    if (entry.kind === 'settle') return requestMoney(entry.delta)
-    return money(entry.delta, true)
-  }
+  const walletDelta = (entry: Entry) =>
+    entry.wallet_delta ??
+    (entry.held != null && entry.actual != null
+      ? entry.held - entry.actual
+      : entry.delta)
   // 预留和结算的关联记录就是请求 ID（retail_charges.id = RequestId），可以直接定位使用日志；
   // 充值、调整等余额变动没有对应的请求，只提供复制。
   const requestSources = new Set([1, 5])
@@ -321,20 +313,18 @@ export function WalletLedger({
                 ))}
               </div>
             </header>
-            {points.length && summary ? (
+            {trend?.points.length && summary ? (
               <>
                 <BalanceTrend
                   key={days}
-                  points={points}
+                  points={trend.points}
+                  from={trend.from}
+                  to={trend.to}
                   formatTime={(at) => snapshotTime.format(at * 1000)}
-                  formatBalance={balance}
+                  formatBalance={requestMoney}
                 />
-                {/* 曲线只由已加载的余额快照构成；还有更早的页时明确说明，避免把首尾差当成整段时间的消费。 */}
                 <p className='wl-coverage'>
-                  {t('{{count}} balance records', { count: points.length })}
-                  {activity.hasNextPage
-                    ? ` · ${t('Older records not loaded yet')}`
-                    : ''}
+                  {t('Sampled balance snapshots across the selected period')}
                 </p>
               </>
             ) : (
@@ -364,7 +354,7 @@ export function WalletLedger({
           {showingPending && <p>{t('Outstanding holds across all dates')}</p>}
           <div className='wl-labels'>
             <span>{t('Transaction')}</span>
-            <span>{t('Amount')}</span>
+            <span>{t('Balance change')}</span>
             <span>{t('Balance after')}</span>
           </div>
           {rows.map((e) => (
@@ -380,9 +370,14 @@ export function WalletLedger({
               </span>
               <strong
                 data-pending={e.kind === 'pending'}
-                data-credit={e.delta > 0}
+                data-credit={walletDelta(e) > 0}
               >
-                <AlignedAmount value={rowAmount(e)} />
+                <AlignedAmount value={requestMoney(walletDelta(e), true)} />
+                {e.kind === 'settle' && e.actual != null && (
+                  <small className='wl-actual'>
+                    {t('Actual charge')} {requestMoney(e.actual)}
+                  </small>
+                )}
               </strong>
               <span className='wl-after'>
                 <span className='wl-mobile-label'>{t('Balance after')} </span>
@@ -504,6 +499,12 @@ export function WalletLedger({
                   </div>
                 )}
                 <dl className='wl-facts'>
+                  {settled && (
+                    <div>
+                      <dt>{t('Balance change at settlement')}</dt>
+                      <dd>{requestMoney(walletDelta(detail), true)}</dd>
+                    </div>
+                  )}
                   <div>
                     <dt>{t('Balance after')}</dt>
                     <dd>{after(detail)}</dd>

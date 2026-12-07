@@ -247,6 +247,34 @@ func TestRetailDatabases(t *testing.T) {
 			require.Equal(t, pending.ID, open.Events[0].Reference)
 			require.EqualValues(t, open.Pending, *open.Events[0].Held)
 
+			require.EqualValues(t, 7, *activity.Events[0].WalletDelta)
+			// 最近 100 行都会落在今天。切换周期仍应能看到 3 天和 12 天前的真实余额。
+			pivot := time.Date(2026, 12, 20, 12, 0, 0, 0, time.FixedZone("CST", 8*3600))
+			var snapshots []RetailWalletMovement
+			for _, age := range []int{12, 3} {
+				snapshots = append(snapshots, RetailWalletMovement{UserID: outsider.Id, Kind: "adjustment", CreatedAt: pivot.AddDate(0, 0, -age).Unix(), Balance: int64(age)})
+			}
+			for i := range 105 {
+				snapshots = append(snapshots, RetailWalletMovement{UserID: outsider.Id, Kind: "adjustment", CreatedAt: pivot.Unix() - int64(i+1), Balance: int64(i)})
+			}
+			require.NoError(t, db.Create(&snapshots).Error)
+			for _, days := range []int{1, 7, 30} {
+				page, err := ReadRetailWalletView(t.Context(), outsider.Id, days, pivot, 0, 0, "", "activity")
+				require.NoError(t, err)
+				require.Len(t, page.Events, 100)
+				require.True(t, page.More)
+				require.NotNil(t, page.Trend)
+				for _, age := range []int{3, 12} {
+					point := RetailBalancePoint{At: pivot.AddDate(0, 0, -age).Unix(), After: int64(age)}
+					if age < days {
+						require.Contains(t, page.Trend.Points, point)
+					} else {
+						require.NotContains(t, page.Trend.Points, point)
+					}
+				}
+				require.Equal(t, RetailBalancePoint{At: pivot.Unix(), After: 37}, page.Trend.Points[len(page.Trend.Points)-1])
+			}
+
 			other, err := CreateWalletPayment(user.Id, "merchant-a", 1234, 500, 1)
 			require.NoError(t, err)
 			require.Error(t, ApplyWalletPayment(other.OrderID, "merchant-a", "trade-a", 1234, false))

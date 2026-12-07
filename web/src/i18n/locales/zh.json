@@ -160,6 +160,8 @@
     "Adjustments": "调整",
     "Transaction": "变动类型",
     "Balance change": "变动金额",
+    "Balance change at settlement": "余额变动（结算时）",
+    "Sampled balance snapshots across the selected period": "所选日期范围内的余额快照（采样）",
     "Balance after": "变动后余额",
     "Actual charge": "实扣",
     "Wallet records could not be loaded": "余额流水加载失败，请重试",

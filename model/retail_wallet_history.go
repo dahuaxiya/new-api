@@ -32,17 +32,32 @@ func reserveRetailWithBalance(tx *gorm.DB, charge *RetailCharge) error {
 
 // RetailWalletEvent 只暴露账务凭据与数额，历史余额未知时保持 nil。
 type RetailWalletEvent struct {
-	Reference string `json:"reference"`
-	Kind      string `json:"kind"`
-	At        int64  `json:"at"`
-	Delta     int64  `json:"delta"`
-	Actual    *int64 `json:"actual"`
-	Held      *int64 `json:"held,omitempty"`
-	After     *int64 `json:"after" gorm:"column:balance_after"`
-	Source    int    `json:"source"`
-	EventKey  string `json:"key"`
+	Reference   string `json:"reference"`
+	Kind        string `json:"kind"`
+	At          int64  `json:"at"`
+	Delta       int64  `json:"delta"`
+	Actual      *int64 `json:"actual"`
+	Held        *int64 `json:"held,omitempty"`
+	WalletDelta *int64 `json:"wallet_delta,omitempty"`
+	After       *int64 `json:"after" gorm:"column:balance_after"`
+	Source      int    `json:"source"`
+	EventKey    string `json:"key"`
 }
+
+// RetailBalancePoint 是已有余额快照，每个采样时段保留最后一个能确定的值。
+type RetailBalancePoint struct {
+	At    int64 `json:"at"`
+	After int64 `json:"after" gorm:"column:balance_value"`
+}
+
+type RetailWalletTrend struct {
+	From   int64                `json:"from"`
+	To     int64                `json:"to"`
+	Points []RetailBalancePoint `json:"points"`
+}
+
 type RetailWalletHistory struct {
+	Trend        *RetailWalletTrend  `json:"trend,omitempty"`
 	Available    int                 `json:"available"`
 	Pending      int64               `json:"pending"`
 	Today        int64               `json:"today"`
@@ -76,6 +91,14 @@ func ReadRetailWalletView(ctx context.Context, userID, days int, now time.Time, 
 			return err
 		}
 		result.Available = user.Quota
+		// 趋势覆盖整个选择周期，只在活动首页读取。翻页只加载流水，不能改变曲线。
+		if view == "activity" && before == 0 {
+			trend, err := readRetailWalletTrend(db, userID, since, now.Unix(), days, user.Quota)
+			if err != nil {
+				return err
+			}
+			result.Trend = trend
+		}
 		if err := db.Model(&RetailCharge{}).Where("user_id = ? AND status = ?", userID, "reserved").Select("COALESCE(SUM(reserved),0)").Scan(&result.Pending).Error; err != nil {
 			return err
 		}
@@ -123,6 +146,16 @@ func ReadRetailWalletView(ctx context.Context, userID, days int, now time.Time, 
 		if err := db.Raw(query+" ORDER BY at DESC, source DESC, event_key DESC LIMIT 101", args...).Scan(&result.Events).Error; err != nil {
 			return err
 		}
+		// activity 的 delta 保留旧版客户端使用的整笔消费金额。新版单独显示本次结算实际引起的余额变化。
+		if view == "activity" {
+			for i := range result.Events {
+				event := &result.Events[i]
+				if event.Held != nil && event.Actual != nil {
+					delta := *event.Held - *event.Actual
+					event.WalletDelta = &delta
+				}
+			}
+		}
 		if len(result.Events) > limit {
 			result.More = true
 			result.Events = result.Events[:limit]
@@ -130,4 +163,29 @@ func ReadRetailWalletView(ctx context.Context, userID, days int, now time.Time, 
 		return nil
 	}, opts)
 	return result, err
+}
+
+// readRetailWalletTrend 在同一只读事务里汇总账户的历史快照和当前余额。图表按最多约 144 个时段采样，
+// 交易时间精度只有秒，同秒出现多个不同余额时不能凭订单号猜测最终余额。
+func readRetailWalletTrend(db *gorm.DB, userID int, since, now int64, days, available int) (*RetailWalletTrend, error) {
+	const query = `WITH snapshots AS (
+  SELECT created_at AS at, held_balance AS amount FROM retail_charges WHERE user_id=? AND created_at>=? AND held_balance IS NOT NULL
+  UNION ALL SELECT updated_at,final_balance FROM retail_charges WHERE user_id=? AND updated_at>=? AND status IN ('settled','refunded') AND final_balance IS NOT NULL
+  UNION ALL SELECT tu.complete_time,wp.balance_after FROM wallet_payments wp JOIN top_ups tu ON tu.trade_no=wp.order_id AND tu.user_id=wp.user_id WHERE wp.user_id=? AND tu.complete_time>=? AND tu.payment_provider=? AND wp.balance_after IS NOT NULL
+  UNION ALL SELECT redeemed_time,balance_after FROM redemptions WHERE used_user_id=? AND redeemed_time>=? AND status=? AND balance_after IS NOT NULL
+  UNION ALL SELECT created_at,balance FROM retail_wallet_movements WHERE user_id=? AND created_at>=? AND balance IS NOT NULL
+ ), instants AS (
+  SELECT at, MIN(amount) AS amount FROM snapshots WHERE at < ? GROUP BY at HAVING MIN(amount)=MAX(amount)
+ ), sampled AS (
+  SELECT at,amount,ROW_NUMBER() OVER (PARTITION BY at - (at % ?) ORDER BY at DESC) AS rn FROM instants
+ ) SELECT at,amount AS balance_value FROM sampled WHERE rn=1 ORDER BY at`
+	var samples []RetailBalancePoint
+	// 10 分钟、70 分钟及 5 小时分别对应三个日期范围，取该时段的一笔真实快照而非平均余额。
+	if err := db.Raw(query, userID, since, userID, since, userID, since, PaymentProviderAlipayOfficial, userID, since, common.RedemptionCodeStatusUsed, userID, since, now, days*600).Scan(&samples).Error; err != nil {
+		return nil, err
+	}
+	trend := &RetailWalletTrend{From: since, To: now, Points: samples}
+	// 最后一点来自本事务实际读取的可用余额，包含历史补结算的影响。
+	trend.Points = append(trend.Points, RetailBalancePoint{At: now, After: int64(available)})
+	return trend, nil
 }

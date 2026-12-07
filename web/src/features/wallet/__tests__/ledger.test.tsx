@@ -38,7 +38,12 @@ it('shows the final charge once and opens all outstanding holds from the balance
         today: 9350,
         pending: 73050000,
         quota_per_unit: 500000,
-        more: false,
+        more: config?.params.days !== 1,
+        trend: {
+          from: 1795570000 - ((config?.params.days ?? 1) - 1) * 86400,
+          to: common.at,
+          points: [{ at: common.at, after: common.after }],
+        },
         events: [
           config?.params.view === 'pending'
             ? {
@@ -71,7 +76,9 @@ it('shows the final charge once and opens all outstanding holds from the balance
   const user = userEvent.setup()
   try {
     await user.click(
-      await screen.findByRole('button', { name: /Spending.*-¥0\.0187/ })
+      await screen.findByRole('button', {
+        name: /Spending.*\+¥0\.131876.*Actual charge ¥0\.0187/,
+      })
     )
     const sheet = await screen.findByRole('dialog')
     // 详情按「预留 − 退回 = 实扣」排列，运算符和金额要一起出现，用户才能直接对上账。
@@ -79,7 +86,17 @@ it('shows the final charge once and opens all outstanding holds from the balance
     expect(within(sheet).getByText('− ¥0.131876')).toBeVisible()
     expect(within(sheet).getByText('= ¥0.0187')).toBeVisible()
     expect(within(sheet).getByText('¥0.0187')).toBeVisible()
+    expect(within(sheet).getByText('+¥0.131876')).toBeVisible()
     await user.keyboard('{Escape}')
+    const chart = screen.getByRole('slider').closest('.wl-chart')!
+    const start = chart.querySelector('footer time')?.textContent
+    await user.click(screen.getByRole('button', { name: '7 days' }))
+    expect(
+      (await screen.findByRole('slider'))
+        .closest('.wl-chart')
+        ?.querySelector('footer time')?.textContent
+    ).not.toBe(start)
+    expect(screen.queryByText('Older records not loaded yet')).toBeNull()
     await user.click(
       screen.getByRole('button', { name: 'Awaiting settlement ¥146.10' })
     )
@@ -88,11 +105,13 @@ it('shows the final charge once and opens all outstanding holds from the balance
     ).toBeVisible()
     expect(
       await screen.findByRole('button', {
-        name: /Awaiting settlement.*¥146\.1.*¥187\.22/,
+        name: /Awaiting settlement.*¥146\.1.*¥187\.222788/,
       })
     ).toBeVisible()
     expect(
-      screen.queryByRole('button', { name: /Spending.*-¥0\.0187/ })
+      screen.queryByRole('button', {
+        name: /Spending.*\+¥0\.131876.*Actual charge ¥0\.0187/,
+      })
     ).toBeNull()
   } finally {
     page.unmount()

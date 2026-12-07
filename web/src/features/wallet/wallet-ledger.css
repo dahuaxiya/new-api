@@ -261,6 +261,11 @@
   font-size: 1rem;
   white-space: nowrap;
 }
+.wl-row .wl-actual {
+  margin-top: 0.15rem;
+  color: var(--sub);
+  font-weight: 400;
+}
 /* 整数部分靠右、小数部分靠左，不同精度的实扣也能按小数点对齐，不补零。 */
 .wl-num {
   display: inline-grid;
