@@ -61,7 +61,13 @@ export function ProfileDropdown() {
     <>
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger
-          render={<Button variant='ghost' className='relative size-6 p-0' />}
+          aria-label={t('My account')}
+          render={
+            <Button
+              variant='ghost'
+              className='phone-header:size-11 relative size-6 p-0'
+            />
+          }
         >
           <Avatar className='size-6'>
             <AvatarFallback

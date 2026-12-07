@@ -201,6 +201,17 @@ For commercial licensing, please contact support@quantumnous.com
     display: none;
   }
 }
+/* 手机顶栏已合并导航。只要容得下小字标就保留站名，比单独的小图更易辨认。 */
+@container system-brand (min-width: 104px) and (max-width: 155px) {
+  [data-phone-header] [role='img']:has(.luobo-brand-wordmark) {
+    height: 28px;
+    gap: 3px;
+  }
+  [data-phone-header] .luobo-brand-wordmark {
+    display: inline;
+    font-size: 16px;
+  }
+}
 /* 概览只保留短促的按钮反馈，切换视图不让数字跳动或整块位移。 */
 .luobo-overview [data-slot='button'],
 .luobo-overview [data-slot='tabs-trigger'] {

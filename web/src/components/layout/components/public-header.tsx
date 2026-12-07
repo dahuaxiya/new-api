@@ -30,6 +30,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { SiteSwitcher } from '@/features/auth/components/unified-account'
 import { useHomeLogin } from '@/features/home/lib/use-home-login'
 import { useNotifications } from '@/hooks/use-notifications'
+import { usePhoneHeader } from '@/hooks/use-phone-header'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { useTopNavLinks } from '@/hooks/use-top-nav-links'
 import { cn } from '@/lib/utils'
@@ -39,6 +40,7 @@ import { defaultTopNavLinks } from '../config/top-nav.config'
 import type { TopNavLink } from '../types'
 import { BrandArtwork } from './brand-artwork'
 import { HeaderLogo } from './header-logo'
+import { MobilePreferences } from './mobile-preferences'
 
 const AUTH_PROMPT_SECONDS = 5
 
@@ -99,6 +101,7 @@ export function PublicHeader(props: PublicHeaderProps) {
   } = useSystemConfig()
   const dynamicLinks = useTopNavLinks()
   const notifications = useNotifications()
+  const phoneHeader = usePhoneHeader()
   const routerState = useRouterState()
   const pathname = routerState.location.pathname
 
@@ -208,10 +211,13 @@ export function PublicHeader(props: PublicHeaderProps) {
 
   return (
     <>
-      <header className='pointer-events-none fixed inset-x-0 top-0 z-50'>
+      <header
+        data-phone-header={phoneHeader || undefined}
+        className='pointer-events-none fixed inset-x-0 top-0 z-50'
+      >
         <div
           className={cn(
-            'pointer-events-auto mx-auto transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)]',
+            'pointer-events-auto mx-auto transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] phone-header:px-0 phone-header:pt-0',
             scrolled
               ? 'max-w-5xl px-3 pt-3'
               : 'max-w-[1240px] px-5 pt-0 sm:px-10'
@@ -219,7 +225,7 @@ export function PublicHeader(props: PublicHeaderProps) {
         >
           <nav
             className={cn(
-              'flex items-center justify-between gap-2 transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)]',
+              'flex items-center justify-between gap-2 transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] phone-header:h-14 phone-header:rounded-none phone-header:border-b phone-header:bg-background phone-header:px-3 phone-header:shadow-none phone-header:ring-0',
               scrolled
                 ? 'bg-background/60 ring-border/50 h-12 rounded-2xl pr-1.5 pl-4 shadow-[0_2px_16px_-6px_rgba(0,0,0,0.08),0_0_0_0.5px_rgba(0,0,0,0.02)] ring-[0.5px] backdrop-blur-2xl dark:shadow-[0_2px_16px_-6px_rgba(0,0,0,0.4)]'
                 : 'luobo-public-nav h-20 px-2'
@@ -331,7 +337,8 @@ export function PublicHeader(props: PublicHeaderProps) {
 
             {/* Mobile: compact actions + hamburger */}
             <div className='flex shrink-0 items-center gap-2 lg:hidden'>
-              {showThemeSwitch && <ThemeSwitch />}
+              {/* 平板也使用折叠菜单，但主题入口保留在顶栏；仅手机把它移入菜单。 */}
+              {showThemeSwitch && !phoneHeader && <ThemeSwitch />}
               {showAuthButtons && !loading && isAuthenticated && (
                 <ProfileDropdown />
               )}
@@ -339,7 +346,7 @@ export function PublicHeader(props: PublicHeaderProps) {
                 type='button'
                 variant='ghost'
                 size='icon'
-                className='size-9'
+                className='phone-header:size-11 size-9'
                 onClick={() => setMobileOpen((v) => !v)}
                 aria-label={t('Toggle navigation menu')}
                 aria-expanded={mobileOpen}
@@ -374,6 +381,7 @@ export function PublicHeader(props: PublicHeaderProps) {
       {/* 隐藏菜单同时退出焦点顺序，避免键盘用户进入不可见链接。 */}
       <div
         id='public-mobile-menu'
+        data-phone-header={phoneHeader || undefined}
         inert={!mobileOpen}
         className={cn(
           'bg-background/98 fixed inset-0 z-40 backdrop-blur-2xl transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] lg:pointer-events-none lg:hidden',
@@ -382,7 +390,7 @@ export function PublicHeader(props: PublicHeaderProps) {
             : 'pointer-events-none opacity-0'
         )}
       >
-        <div className='flex h-full flex-col justify-between px-8 pt-20 pb-10'>
+        <div className='phone-header:gap-4 phone-header:overflow-y-auto phone-header:overscroll-contain phone-header:px-6 phone-header:pb-[max(1rem,env(safe-area-inset-bottom))] flex h-full flex-col justify-between px-8 pt-20 pb-10'>
           <nav className='flex flex-col gap-1'>
             {links.map((link, i) => {
               const isActive = pathname === link.href
@@ -438,6 +446,14 @@ export function PublicHeader(props: PublicHeaderProps) {
             )}
             style={{ transitionDelay: mobileOpen ? '250ms' : '0ms' }}
           >
+            {phoneHeader && (showLanguageSwitcher || showThemeSwitch) && (
+              <div>
+                <MobilePreferences
+                  language={showLanguageSwitcher}
+                  theme={showThemeSwitch}
+                />
+              </div>
+            )}
             {/* The mobile footer only needs a shortcut if the navigation has no dashboard link. */}
             {showAuthButtons && (!isAuthenticated || !hasDashboardLink) && (
               <Link

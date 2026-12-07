@@ -27,6 +27,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import {
   INTERFACE_LANGUAGE_OPTIONS,
   normalizeInterfaceLanguage,
@@ -35,7 +36,11 @@ import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
-export function LanguageSwitcher() {
+/** 共用同一语言保存逻辑；抽屉使用原生选择器，避免再打开一层浮窗。
+ * @param props native 用于手机菜单。
+ * @return 当前语言及可选界面语言。
+ */
+export function LanguageSwitcher(props: { native?: boolean } = {}) {
   const { i18n, t } = useTranslation()
   const user = useAuthStore((s) => s.auth.user)
   const currentLanguage = normalizeInterfaceLanguage(i18n.language)
@@ -53,6 +58,22 @@ export function LanguageSwitcher() {
     [i18n, user]
   )
 
+  if (props.native) {
+    return (
+      <NativeSelect
+        aria-label={t('Change language')}
+        value={currentLanguage}
+        onChange={(e) => void handleChangeLanguage(e.target.value)}
+        className='w-full [&_select]:h-11'
+      >
+        {INTERFACE_LANGUAGE_OPTIONS.map((lang) => (
+          <NativeSelectOption key={lang.code} value={lang.code}>
+            {lang.label}
+          </NativeSelectOption>
+        ))}
+      </NativeSelect>
+    )
+  }
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger

@@ -27,10 +27,15 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { useTheme } from '@/context/theme-provider'
 import { cn } from '@/lib/utils'
 
-export function ThemeSwitch() {
+/** 桌面菜单和手机原生选项共用主题偏好，切换布局不重置已选主题。
+ * @param props native 用于手机菜单。
+ * @return 浅色、深色或跟随系统的主题选择器。
+ */
+export function ThemeSwitch(props: { native?: boolean } = {}) {
   const { t } = useTranslation()
   const { theme, setTheme } = useTheme()
 
@@ -42,6 +47,25 @@ export function ThemeSwitch() {
     if (metaThemeColor) metaThemeColor.setAttribute('content', themeColor)
   }, [theme])
 
+  if (props.native) {
+    return (
+      <NativeSelect
+        aria-label={t('Theme')}
+        value={theme}
+        onChange={(e) => {
+          const next = e.target.value
+          if (next === 'dark' || next === 'light' || next === 'system') {
+            setTheme(next)
+          }
+        }}
+        className='w-full [&_select]:h-11'
+      >
+        <NativeSelectOption value='light'>{t('Light')}</NativeSelectOption>
+        <NativeSelectOption value='dark'>{t('Dark')}</NativeSelectOption>
+        <NativeSelectOption value='system'>{t('System')}</NativeSelectOption>
+      </NativeSelect>
+    )
+  }
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger

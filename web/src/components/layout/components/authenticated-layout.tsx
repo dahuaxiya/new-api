@@ -24,6 +24,7 @@ import { SkipToMain } from '@/components/skip-to-main'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import { LayoutProvider } from '@/context/layout-provider'
 import { SearchProvider } from '@/context/search-provider'
+import { usePhoneHeader } from '@/hooks/use-phone-header'
 import { useStatus } from '@/hooks/use-status'
 import { getCookie } from '@/lib/cookies'
 import { isRetiredPortalPage } from '@/lib/portal-navigation'
@@ -47,13 +48,18 @@ export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
   const pathname = useLocation({ select: (location) => location.pathname })
   const role = useAuthStore((state) => state.auth.user?.role ?? 0)
   const { status } = useStatus()
+  const phoneHeader = usePhoneHeader()
   const retired = isRetiredPortalPage(pathname, role, status?.site_mode)
   const defaultOpen = getCookie('sidebar_state') !== 'false'
 
   return (
     <LayoutProvider>
       <SearchProvider>
-        <SidebarProvider defaultOpen={defaultOpen} className='flex-col'>
+        <SidebarProvider
+          defaultOpen={defaultOpen}
+          phoneHeader={phoneHeader && status?.site_mode === 'retail'}
+          className='flex-col'
+        >
           <SkipToMain />
           <AppHeader />
           <div className='flex min-h-0 w-full flex-1'>

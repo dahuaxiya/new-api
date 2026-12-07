@@ -120,7 +120,13 @@ export function AppHeader({
   const notifications = useNotifications()
 
   return (
-    <Header>
+    <Header
+      className={
+        status?.site_mode === 'retail'
+          ? 'phone-header:bg-background phone-header:border-b'
+          : undefined
+      }
+    >
       <div className='@container/system-brand flex min-w-0 flex-1 items-center gap-1'>
         <SystemBrand variant='inline' />
       </div>
@@ -134,7 +140,9 @@ export function AppHeader({
           {showTopNav && (
             <div
               className={
-                status?.site_mode === 'retail' ? 'me-1' : 'me-1 hidden lg:block'
+                status?.site_mode === 'retail'
+                  ? 'phone-header:hidden me-1'
+                  : 'me-1 hidden lg:block'
               }
             >
               <TopNav links={links} />
@@ -143,7 +151,7 @@ export function AppHeader({
           {status?.site_mode === 'retail' && (
             <Button
               size='sm'
-              className='h-9 shrink-0 rounded-full bg-[#bf4819] px-4 text-sm font-semibold text-white shadow-none hover:bg-[#a73c12] focus-visible:ring-[#bf4819]/55 active:bg-[#91330f]'
+              className='phone-header:hover:bg-accent phone-header:h-11 phone-header:rounded-lg phone-header:bg-transparent phone-header:px-2 phone-header:text-[#a73c12] dark:phone-header:text-orange-300 h-9 shrink-0 rounded-full bg-[#bf4819] px-4 text-sm font-semibold text-white shadow-none hover:bg-[#a73c12] focus-visible:ring-[#bf4819]/55 active:bg-[#91330f]'
               render={<Link to='/wallet/recharge' />}
             >
               {t('Recharge')}
@@ -154,6 +162,7 @@ export function AppHeader({
           )}
           {showNotifications && (
             <NotificationPopover
+              className='phone-header:size-11'
               open={notifications.popoverOpen}
               onOpenChange={notifications.setPopoverOpen}
               unreadCount={notifications.unreadCount}
@@ -164,8 +173,16 @@ export function AppHeader({
               loading={notifications.loading}
             />
           )}
-          <LanguageSwitcher />
-          <ThemeSwitch />
+          <div
+            className={
+              status?.site_mode === 'retail'
+                ? 'phone-header:hidden contents'
+                : 'contents'
+            }
+          >
+            <LanguageSwitcher />
+            <ThemeSwitch />
+          </div>
           {showConfigDrawer && <ConfigDrawer />}
           {showProfileDropdown && <ProfileDropdown />}
         </div>

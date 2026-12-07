@@ -59,6 +59,7 @@ type SidebarContextProps = {
   openMobile: boolean
   setOpenMobile: (open: boolean) => void
   isMobile: boolean
+  phoneHeader: boolean
   toggleSidebar: () => void
 }
 
@@ -73,8 +74,10 @@ function useSidebar() {
   return context
 }
 
+/** 维护侧栏展开状态；启用手机顶栏的页面在横屏时也必须打开抽屉。 */
 function SidebarProvider({
   defaultOpen = true,
+  phoneHeader = false,
   open: openProp,
   onOpenChange: setOpenProp,
   className,
@@ -83,10 +86,13 @@ function SidebarProvider({
   ...props
 }: React.ComponentProps<'div'> & {
   defaultOpen?: boolean
+  phoneHeader?: boolean
   open?: boolean
   onOpenChange?: (open: boolean) => void
 }) {
-  const isMobile = useIsMobile()
+  const narrowViewport = useIsMobile()
+  // 保留已有窄窗口侧栏；手机菜单还需要在横屏超过原侧栏断点时打开同一个抽屉。
+  const isMobile = narrowViewport || phoneHeader
   const [openMobile, setOpenMobile] = React.useState(false)
 
   // This is the internal state of the sidebar.
@@ -139,11 +145,21 @@ function SidebarProvider({
       open,
       setOpen,
       isMobile,
+      phoneHeader,
       openMobile,
       setOpenMobile,
       toggleSidebar,
     }),
-    [state, open, setOpen, isMobile, openMobile, setOpenMobile, toggleSidebar]
+    [
+      state,
+      open,
+      setOpen,
+      isMobile,
+      phoneHeader,
+      openMobile,
+      setOpenMobile,
+      toggleSidebar,
+    ]
   )
 
   return (
