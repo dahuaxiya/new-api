@@ -211,6 +211,9 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     data: logs as Record<string, unknown>[],
     columns: columns as ColumnDef<Record<string, unknown>>[],
     columnFilters,
+    // 通用日志默认在时间后展示分组；管理员仍可在列设置中打开渠道和重试链。
+    initialColumnVisibility:
+      logCategory === 'common' ? { channel: false } : undefined,
     columnVisibilityStorageKey: getColumnVisibilityStorageKey(
       logCategory,
       viewAccess

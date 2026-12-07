@@ -209,7 +209,7 @@ it('hides sensitive names and disables full-text inspection when privacy is enab
 it('respects hidden columns and omits admin fields in the self view', () => {
   renderLogs({
     admin: false,
-    visibility: { token_name: false, model_name: false },
+    visibility: { token_name: false, model_name: false, group: false },
   })
   expect(
     screen.queryByRole('button', {
@@ -339,7 +339,7 @@ it('shows loading placeholders without displaying stale log fields', () => {
   ).not.toBeInTheDocument()
 })
 
-it('shows the cache hit rate and hides retail group and ratio in mobile logs', () => {
+it('shows the cache hit rate and filterable retail group without a multiplier', () => {
   renderLogs({
     logs: [
       {
@@ -354,6 +354,8 @@ it('shows the cache hit rate and hides retail group and ratio in mobile logs', (
     ],
   })
   expect(screen.getByText('Cache hit rate 25%')).toBeVisible()
-  expect(screen.queryByText('retail')).not.toBeInTheDocument()
+  expect(
+    screen.getByRole('button', { name: 'Filter: Group: retail' })
+  ).toBeVisible()
   expect(screen.queryByText(/Group Ratio/)).not.toBeInTheDocument()
 })

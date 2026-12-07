@@ -21,7 +21,6 @@ import { GitBranch, Sparkles, KeyRound } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import {
@@ -86,6 +85,7 @@ import type { LogOtherData } from '../../types'
 import { DetailsDialog } from '../dialogs/details-dialog'
 import { LogBreakdown } from '../log-breakdown'
 import { LogCostDisplay } from '../log-cost-display'
+import { LogFilterValue, LogMetadataFilter } from '../log-filter-value'
 import { ModelBadge } from '../model-badge'
 import { StudioLogArtifact } from '../studio-log-artifact'
 import { TimingMetricsCell, StreamTpsCell } from '../timing-metrics-cell'
@@ -428,6 +428,44 @@ export function useCommonLogsColumns(
       },
     ]
 
+    columns.push({
+      accessorKey: 'group',
+      header: t('Group'),
+      size: 140,
+      /**
+       * 桌面和手机共用此单元格，只有列表接口能精确查询的分组才可点击。
+       * @param row 当前记录，分组优先取日志主字段。
+       * @return 分组筛选入口、旧分组文本或空值占位。
+       */
+      cell: function GroupCell({ row }) {
+        const { sensitiveVisible } = useUsageLogsContext()
+        const log = row.original
+        if (!isDisplayableLogType(log.type)) return null
+        if (log.group) {
+          return (
+            <LogMetadataFilter
+              field='group'
+              value={log.group}
+              createdAt={log.created_at}
+              visible={sensitiveVisible}
+              inlineLabel
+            />
+          )
+        }
+        // 历史备注中的分组不参与接口筛选，也不能用来推断零售日志的分组。
+        const other = parseLogOther(log.other)
+        const legacyGroup = !isRetailLog(other) && other?.group
+        if (!legacyGroup) {
+          return <span className='text-muted-foreground'>—</span>
+        }
+        return (
+          <span className='text-muted-foreground block truncate text-xs'>
+            {sensitiveVisible ? legacyGroup : '••••'}
+          </span>
+        )
+      },
+    })
+
     if (isAdmin) {
       columns.push(
         {
@@ -594,6 +632,11 @@ export function useCommonLogsColumns(
           id: 'user',
           header: t('User'),
           accessorFn: (row) => row.display_name,
+          /**
+           * 管理员可按日志中记录的登录名筛选；头像独立保留按用户 ID 打开资料的入口。
+           * @param row 当前行包含历史登录名和仅用于展示的昵称。
+           * @return 用户操作；脱敏模式只显示遮罩。
+           */
           cell: function UserCell({ row }) {
             const {
               sensitiveVisible,
@@ -601,48 +644,47 @@ export function useCommonLogsColumns(
               setUserInfoDialogOpen,
             } = useUsageLogsContext()
             const log = row.original
-
             if (!log.user_id) return null
+            if (!sensitiveVisible) return <span>••••</span>
             const nick = log.display_name?.trim() || t('No nickname')
-
+            // 百分号会被现有查询接口当成通配符，不能用它代表单个账号。
+            const canFilter =
+              !!log.username.trim() && !log.username.includes('%')
             return (
-              <button
-                type='button'
-                className='flex items-center gap-1.5 text-left'
-                onClick={(e) => {
-                  e.stopPropagation()
-                  setSelectedUserId(log.user_id)
-                  setUserInfoDialogOpen(true)
-                }}
-              >
-                <Avatar className='ring-border/60 size-6 ring-1 max-sm:hidden'>
-                  <AvatarFallback
-                    className={cn(
-                      'text-[11px] font-semibold',
-                      !sensitiveVisible && 'bg-muted text-muted-foreground'
-                    )}
-                    style={
-                      sensitiveVisible ? getUserAvatarStyle(nick) : undefined
-                    }
-                  >
-                    {sensitiveVisible ? getUserAvatarFallback(nick) : '•'}
-                  </AvatarFallback>
-                </Avatar>
-                <TooltipProvider delay={300}>
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <span className='text-muted-foreground max-w-[100px] truncate text-sm hover:underline' />
-                      }
+              <div className='flex min-w-0 items-center gap-1.5'>
+                <button
+                  type='button'
+                  aria-label={`${t('User Information')}: ${nick}`}
+                  title={t('User Information')}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    setSelectedUserId(log.user_id)
+                    setUserInfoDialogOpen(true)
+                  }}
+                >
+                  <Avatar className='ring-border/60 size-6 ring-1'>
+                    <AvatarFallback
+                      className='text-[11px] font-semibold'
+                      style={getUserAvatarStyle(nick)}
                     >
-                      {sensitiveVisible ? nick : '••••'}
-                    </TooltipTrigger>
-                    {sensitiveVisible && nick.length > 12 && (
-                      <TooltipContent side='top'>{nick}</TooltipContent>
-                    )}
-                  </Tooltip>
-                </TooltipProvider>
-              </button>
+                      {getUserAvatarFallback(nick)}
+                    </AvatarFallback>
+                  </Avatar>
+                </button>
+                {canFilter ? (
+                  <LogFilterValue
+                    field='username'
+                    value={log.username}
+                    createdAt={log.created_at}
+                    label={`${t('View usage logs')}: ${nick}`}
+                    className='text-sm max-sm:min-h-9 sm:max-w-[100px]'
+                  >
+                    {nick}
+                  </LogFilterValue>
+                ) : (
+                  <span className='truncate text-sm'>{nick}</span>
+                )}
+              </div>
             )
           },
         }
@@ -658,52 +700,37 @@ export function useCommonLogsColumns(
         if (!isDisplayableLogType(log.type)) return null
 
         const tokenName = logTokenName(log, t)
-        if (!tokenName) return null
 
         const other = parseLogOther(log.other)
         const displayName = sensitiveVisible ? tokenName : '••••'
-        let group = log.group
-        if (!group) group = other?.group || ''
-        const groupRatio = getGroupRatio(other)
+        const groupRatio = isRetailLog(other) ? null : getGroupRatio(other)
 
         return (
           <div className='flex max-w-[200px] flex-col gap-0.5'>
-            <TooltipProvider delay={300}>
-              <Tooltip>
-                <TooltipTrigger render={<div className='max-w-full' />}>
-                  <StatusBadge
-                    label={displayName}
-                    icon={KeyRound}
-                    copyText={sensitiveVisible ? log.token_name : undefined}
-                    size='sm'
-                    showDot={false}
-                    className='border-border/60 bg-muted/30 text-foreground h-6 max-w-full gap-1.5 overflow-hidden rounded-md border px-2 py-0.5 [font-family:var(--font-body)]'
-                  />
-                </TooltipTrigger>
-                {sensitiveVisible && tokenName.length > 16 && (
-                  <TooltipContent side='top' className='max-w-xs break-all'>
-                    {tokenName}
-                  </TooltipContent>
-                )}
-              </Tooltip>
-            </TooltipProvider>
-            {!isRetailLog(other) && (group || groupRatio != null) && (
-              <span className='block max-w-full truncate text-xs leading-none'>
-                {group ? (
-                  <GroupBadge
-                    group={group}
-                    label={sensitiveVisible ? undefined : '••••'}
-                    type='text'
-                    size='sm'
-                    className='inline align-baseline text-xs leading-none [&>span]:leading-none'
-                  />
-                ) : null}
-                {group && groupRatio != null ? ' ' : null}
-                {groupRatio != null ? (
-                  <span className='text-muted-foreground/60 relative top-px align-baseline tabular-nums'>
-                    {formatRatioCompact(groupRatio)}x
-                  </span>
-                ) : null}
+            {tokenName && (
+              <TooltipProvider delay={300}>
+                <Tooltip>
+                  <TooltipTrigger render={<div className='max-w-full' />}>
+                    <StatusBadge
+                      label={displayName}
+                      icon={KeyRound}
+                      copyText={sensitiveVisible ? log.token_name : undefined}
+                      size='sm'
+                      showDot={false}
+                      className='border-border/60 bg-muted/30 text-foreground h-6 max-w-full gap-1.5 overflow-hidden rounded-md border px-2 py-0.5 [font-family:var(--font-body)]'
+                    />
+                  </TooltipTrigger>
+                  {sensitiveVisible && tokenName.length > 16 && (
+                    <TooltipContent side='top' className='max-w-xs break-all'>
+                      {tokenName}
+                    </TooltipContent>
+                  )}
+                </Tooltip>
+              </TooltipProvider>
+            )}
+            {groupRatio != null && (
+              <span className='text-muted-foreground text-xs tabular-nums'>
+                {formatRatioCompact(groupRatio)}x
               </span>
             )}
           </div>

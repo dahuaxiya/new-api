@@ -47,6 +47,7 @@ interface LogsFilterToolbarProps<TData> {
   compactMobile?: boolean
   mobilePinnedFilters?: ReactNode
   mobileFilters?: ReactNode
+  mobileDrawer?: { open: boolean; onOpenChange: (open: boolean) => void }
   mobileFilterCount?: number
   stats?: ReactNode
   actionStart?: ReactNode
@@ -90,10 +91,18 @@ export function LogsFilterInput(props: ComponentProps<typeof Input>) {
   )
 }
 
+/**
+ * 桌面展开高级条件，窄屏把条件放入抽屉。允许调用方在键盘提交后关闭同一个抽屉。
+ * @param props 各日志页面的筛选字段、动作和可选的受控抽屉状态。
+ * @return 桌面工具栏或带快捷操作的移动面板。
+ */
 export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
   const { t } = useTranslation()
   const [advancedOpen, setAdvancedOpen] = useState(false)
-  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false)
+  const [localDrawerOpen, setLocalDrawerOpen] = useState(false)
+  const mobileFiltersOpen = props.mobileDrawer?.open ?? localDrawerOpen
+  const setMobileFiltersOpen =
+    props.mobileDrawer?.onOpenChange ?? setLocalDrawerOpen
   const isMobile = useMediaQuery('(max-width: 640px)')
 
   const hasAdvancedFilters = props.advancedFilters != null

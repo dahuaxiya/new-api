@@ -48,13 +48,19 @@ function StatBadge(props: {
   )
 }
 
+/** 显示支持当前筛选条件的用量汇总；无法按请求 ID 汇总时不展示其他请求的费用。 */
 export function CommonLogsStats() {
   const { t } = useTranslation()
   const { isAdminView: isAdmin } = useLogsViewScope()
   const searchParams = route.useSearch()
   const { sensitiveVisible } = useUsageLogsContext()
 
+  // 汇总接口不按请求 ID 筛选；精确定位时不能发起无日期限制的全站汇总。
+  const exactRequest = !!(
+    searchParams.requestId || searchParams.upstreamRequestId
+  )
   const { data: stats, isLoading } = useQuery({
+    enabled: !exactRequest,
     queryKey: ['usage-logs-stats', isAdmin, searchParams],
     queryFn: async () => {
       const params = buildApiParams({
@@ -76,6 +82,7 @@ export function CommonLogsStats() {
     placeholderData: (previousData) => previousData,
   })
 
+  if (exactRequest) return null
   if (isLoading) {
     return (
       <div className='flex items-center gap-2'>

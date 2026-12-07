@@ -19,13 +19,12 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQueryClient, useIsFetching, useQuery } from '@tanstack/react-query'
 import { useNavigate, getRouteApi } from '@tanstack/react-router'
 import type { Table } from '@tanstack/react-table'
-import { Eye, EyeOff, Fingerprint } from 'lucide-react'
+import { Eye, EyeOff, Fingerprint, ListFilter, X } from 'lucide-react'
 import { useState, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Combobox } from '@/components/ui/combobox'
 import {
   Select,
   SelectContent,
@@ -46,11 +45,12 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { LOG_TYPE_ALL_VALUE, LOG_TYPE_FILTERS } from '../constants'
 import { buildSearchParams } from '../lib/filter'
-import { getDefaultTimeRange } from '../lib/utils'
+import { commonLogTimeRange, getDefaultTimeRange } from '../lib/utils'
 import type { CommonLogFilters } from '../types'
 import { CommonLogsStats } from './common-logs-stats'
 import { CompactDateTimeRangePicker } from './compact-date-time-range-picker'
 import { ExportLogsDialog } from './dialogs/export-logs-dialog'
+import { LogsFilterCombobox } from './logs-filter-combobox'
 import {
   LogsFilterField,
   LogsFilterInput,
@@ -133,17 +133,17 @@ export function CommonLogsFilterBar<TData>(
   const { isAdminView: isAdmin } = useLogsViewScope()
   const { sensitiveVisible, setSensitiveVisible } = useUsageLogsContext()
   const fetchingLogs = useIsFetching({ queryKey: ['logs'] })
-  const { data: adminGroups } = useQuery({
+  const { data: adminGroups, isFetching: loadingAdminGroups } = useQuery({
     queryKey: ['groups'],
     queryFn: async () => requireServerSuccess(await getGroups()),
     enabled: isAdmin,
   })
-  const { data: userGroups } = useQuery({
+  const { data: userGroups, isFetching: loadingUserGroups } = useQuery({
     queryKey: ['user-groups'],
     queryFn: async () => requireServerSuccess(await getUserGroups()),
     enabled: !isAdmin,
   })
-  const { data: models } = useQuery({
+  const { data: models, isFetching: loadingModels } = useQuery({
     queryKey: ['usage-log-model-options'],
     queryFn: async () => requireServerSuccess(await getUserModels()),
     staleTime: 60_000,
@@ -158,24 +158,19 @@ export function CommonLogsFilterBar<TData>(
       )
     return [
       ...new Set([
-        ...(Array.isArray(models?.data) ? models.data : []),
-        ...modelNames,
+        ...modelNames.sort(),
+        ...(Array.isArray(models?.data) ? [...models.data].sort() : []),
       ]),
     ]
-      .sort()
-      .map((model) => ({ label: model, value: model }))
   }, [models, modelRows])
   const groupOptions = useMemo(() => {
     const groups = isAdmin
       ? (adminGroups?.data ?? [])
       : Object.keys(userGroups?.data ?? {})
-    return groups
-      .filter((group) => group !== 'auto')
-      .map((group) => ({ label: group, value: group }))
+    return groups.filter((group) => group !== 'auto').sort()
   }, [isAdmin, adminGroups, userGroups])
 
   const searchState = useMemo<CommonLogDraft>(() => {
-    const { start, end } = getDefaultTimeRange()
     const sourceValues = {
       startTime: searchParams.startTime,
       endTime: searchParams.endTime,
@@ -189,11 +184,10 @@ export function CommonLogsFilterBar<TData>(
       upstreamRequestId: searchParams.upstreamRequestId,
       type: searchParams.type,
     }
+    const { start, end } = commonLogTimeRange(sourceValues)
     const filters: CommonLogFilters = {
-      startTime: searchParams.startTime
-        ? new Date(searchParams.startTime)
-        : start,
-      endTime: searchParams.endTime ? new Date(searchParams.endTime) : end,
+      startTime: start,
+      endTime: end,
       channel: searchParams.channel || undefined,
       model: searchParams.model || undefined,
       token: searchParams.token || undefined,
@@ -221,6 +215,7 @@ export function CommonLogsFilterBar<TData>(
     searchParams.upstreamRequestId,
     searchParams.type,
   ])
+  const [drawerOpen, setDrawerOpen] = useState(false)
   const [draft, setDraft] = useState<CommonLogDraft>(() => searchState)
   const activeDraft =
     draft.sourceKey === searchState.sourceKey ? draft : searchState
@@ -244,6 +239,7 @@ export function CommonLogsFilterBar<TData>(
 
   const handleApply = useCallback(
     (nextFilters: CommonLogFilters = filters) => {
+      setDrawerOpen(false)
       const filterParams = buildSearchParams(nextFilters, 'common')
       navigate({
         to: '/usage-logs/$section',
@@ -288,7 +284,13 @@ export function CommonLogsFilterBar<TData>(
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
-      if (e.key === 'Enter') handleApply()
+      if (
+        e.key === 'Enter' &&
+        !e.nativeEvent.isComposing &&
+        e.keyCode !== 229
+      ) {
+        handleApply()
+      }
     },
     [handleApply]
   )
@@ -371,34 +373,30 @@ export function CommonLogsFilterBar<TData>(
   )
   const modelFilter = (
     <LogsFilterField>
-      <Combobox
+      <LogsFilterCombobox
         options={modelOptions}
-        allowCustomValue
-        aria-label={t('Model Name')}
-        placeholder={t('Model Name')}
+        label={t('Model Name')}
         emptyText={t(
           'No model found. Enter a model name to search historical logs.'
         )}
-        className='h-8 min-w-0 text-sm leading-5'
-        value={filters.model || ''}
-        onValueChange={(value) => handleChange('model', value ?? '')}
-        onKeyDown={handleKeyDown}
+        value={filters.model ?? ''}
+        loading={loadingModels}
+        onChange={(value) => handleChange('model', value)}
+        onSearch={(model) => handleApply({ ...filters, model })}
       />
     </LogsFilterField>
   )
   const groupFilter = (
-    <LogsFilterField className={sensitiveInputClass}>
-      <Combobox
+    <LogsFilterField>
+      <LogsFilterCombobox
         options={groupOptions}
-        allowCustomValue
-        aria-label={t('Group')}
+        label={t('Group')}
         emptyText={t('No group found.')}
-        placeholder={t('Group')}
-        className='h-8 min-w-0 text-sm leading-5'
-        popupClassName={sensitiveInputClass}
-        value={filters.group || ''}
-        onValueChange={(value) => handleChange('group', value ?? '')}
-        onKeyDown={handleKeyDown}
+        value={filters.group ?? ''}
+        loading={isAdmin ? loadingAdminGroups : loadingUserGroups}
+        masked={!sensitiveVisible}
+        onChange={(value) => handleChange('group', value)}
+        onSearch={(group) => handleApply({ ...filters, group })}
       />
     </LogsFilterField>
   )
@@ -485,7 +483,7 @@ export function CommonLogsFilterBar<TData>(
         <LogsFilterInput
           aria-label={t('Session ID')}
           placeholder={t('Session ID')}
-          className='pl-8'
+          className={`pl-8 ${sensitiveInputClass ?? ''}`}
           value={filters.sessionId || ''}
           onChange={(e) => handleChange('sessionId', e.target.value)}
           onKeyDown={handleKeyDown}
@@ -544,44 +542,110 @@ export function CommonLogsFilterBar<TData>(
     </>
   )
 
+  const appliedFilters = (
+    ['model', 'username', 'group', 'sessionId'] as const
+  ).map((field) => {
+    const value = searchParams[field]
+    if (!value || (field === 'username' && !isAdmin)) return null
+    const displayValue = sensitiveVisible || field === 'model' ? value : '••••'
+    const label = {
+      model: t('Model Name'),
+      username: t('Username'),
+      group: t('Group'),
+      sessionId: t('Session ID'),
+    }[field]
+    return (
+      <Button
+        key={field}
+        type='button'
+        variant='outline'
+        size='sm'
+        className='bg-background hover:border-primary/35 hover:bg-primary/5 group h-auto min-h-7 max-w-full gap-1.5 rounded-full py-1 ps-2.5 pe-1.5 text-xs max-sm:min-h-8'
+        title={`${t('Clear')}: ${label}: ${displayValue}`}
+        aria-label={`${t('Clear')}: ${label}`}
+        onClick={() => {
+          void navigate({
+            from: '/usage-logs/$section',
+            search: (previous) => ({
+              ...previous,
+              page: 1,
+              [field]: undefined,
+            }),
+          })
+        }}
+      >
+        <span className='text-muted-foreground font-normal'>{label}</span>
+        <span
+          className={
+            field === 'sessionId'
+              ? 'max-w-48 truncate font-mono'
+              : 'max-w-48 truncate font-medium'
+          }
+        >
+          {displayValue}
+        </span>
+        <X
+          aria-hidden='true'
+          className='text-muted-foreground group-hover:text-primary size-3'
+        />
+      </Button>
+    )
+  })
+
   return (
-    <LogsFilterToolbar
-      table={props.table}
-      compactMobile
-      stats={statsBar}
-      actionStart={sensitiveToggle}
-      actionEnd={<ExportLogsDialog />}
-      primaryFilters={
-        <>
-          {dateRangeFilter}
-          {modelFilter}
-          {groupFilter}
-          {typeFilter}
-          {sessionFilter}
-        </>
-      }
-      advancedFilters={advancedFilters}
-      mobilePinnedFilters={dateRangeFilter}
-      mobileFilters={
-        <>
-          {modelFilter}
-          {groupFilter}
-          {typeFilter}
-          {sessionFilter}
-          {advancedFilters}
-        </>
-      }
-      mobileFilterCount={
-        [filters.model, filters.group, filters.sessionId, hasTypeFilter].filter(
-          Boolean
-        ).length + expandedFilterCount
-      }
-      hasAdvancedActiveFilters={hasExpandedFilters}
-      advancedFilterCount={expandedFilterCount}
-      hasActiveFilters={hasAdditionalFilters}
-      onSearch={() => handleApply()}
-      searchLoading={fetchingLogs > 0}
-      onReset={handleReset}
-    />
+    <>
+      <LogsFilterToolbar
+        table={props.table}
+        compactMobile
+        mobileDrawer={{ open: drawerOpen, onOpenChange: setDrawerOpen }}
+        stats={statsBar}
+        actionStart={sensitiveToggle}
+        actionEnd={<ExportLogsDialog />}
+        primaryFilters={
+          <>
+            {dateRangeFilter}
+            {modelFilter}
+            {groupFilter}
+            {typeFilter}
+            {sessionFilter}
+          </>
+        }
+        advancedFilters={advancedFilters}
+        mobilePinnedFilters={dateRangeFilter}
+        mobileFilters={
+          <>
+            {modelFilter}
+            {groupFilter}
+            {typeFilter}
+            {sessionFilter}
+            {advancedFilters}
+          </>
+        }
+        mobileFilterCount={
+          [
+            filters.model,
+            filters.group,
+            filters.sessionId,
+            hasTypeFilter,
+          ].filter(Boolean).length + expandedFilterCount
+        }
+        hasAdvancedActiveFilters={hasExpandedFilters}
+        advancedFilterCount={expandedFilterCount}
+        hasActiveFilters={hasAdditionalFilters}
+        onSearch={() => handleApply()}
+        searchLoading={fetchingLogs > 0}
+        onReset={handleReset}
+      />
+      {appliedFilters.some(Boolean) && (
+        <div
+          role='group'
+          aria-label={t('Filters')}
+          className='border-primary/30 bg-primary/[0.035] mt-2 flex flex-wrap items-center gap-1.5 rounded-e-lg border-s-2 px-2.5 py-1.5'
+        >
+          <ListFilter className='text-primary me-1 size-4' aria-hidden='true' />
+          {appliedFilters}
+        </div>
+      )}
+    </>
   )
 }

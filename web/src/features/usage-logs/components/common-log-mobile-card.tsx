@@ -23,11 +23,8 @@ import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
-import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge, type StatusVariant } from '@/components/status-badge'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
-import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import dayjs from '@/lib/dayjs'
 import {
   formatUsageLogQuota,
@@ -52,14 +49,7 @@ import { ModelBadge, ResponseModelDetails } from './model-badge'
 import { StreamTpsCell, TimingMetricsCell } from './timing-metrics-cell'
 import { useUsageLogsContext } from './usage-logs-provider'
 
-type FieldName =
-  | 'model'
-  | 'cost'
-  | 'user'
-  | 'channel'
-  | 'token'
-  | 'group'
-  | 'time'
+type FieldName = 'model' | 'cost' | 'channel' | 'token' | 'time'
 type LogField = {
   label: string
   value: string
@@ -81,7 +71,7 @@ export function CommonLogMobileCard<TData>(props: {
   const context = useUsageLogsContext()
   const [selectedField, setSelectedField] = useState<FieldName | null>(null)
   const log = props.log
-  const nick = log.display_name?.trim() || t('No nickname')
+  const userCell = log.user_id ? props.cells.get('user') : undefined
   const other = parseLogOther(log.other)
   const displayable = isDisplayableLogType(log.type)
   const timing = isTimingLogType(log.type)
@@ -89,11 +79,18 @@ export function CommonLogMobileCard<TData>(props: {
   const config = getLogTypeConfig(log.type)
   const retail = isRetailLog(other)
   const cacheHitRate = logCacheHitRate(log, other)
-  const group = log.group || other?.group || ''
+  const groupCell = displayable ? props.cells.get('group') : undefined
   const groupRatio =
     other?.user_group_ratio != null && other.user_group_ratio !== -1
       ? other.user_group_ratio
       : other?.group_ratio
+  const showGroupRatio =
+    displayable &&
+    !retail &&
+    groupRatio != null &&
+    groupRatio !== 1 &&
+    Number.isFinite(groupRatio) &&
+    props.cells.has('token_name')
   const fields: Record<FieldName, LogField> = {
     model: {
       label: t('Model'),
@@ -110,12 +107,6 @@ export function CommonLogMobileCard<TData>(props: {
       value: formatTimestampToDate(log.created_at),
       visible: props.cells.has('created_at'),
     },
-    user: {
-      label: t('User'),
-      value: nick,
-      visible: props.cells.has('user') && !!log.user_id,
-      sensitive: true,
-    },
     channel: {
       label: t('Channel'),
       value: [log.channel_name, `#${log.channel}`].filter(Boolean).join(' '),
@@ -128,20 +119,13 @@ export function CommonLogMobileCard<TData>(props: {
       visible: displayable && props.cells.has('token_name') && !!log.token_name,
       sensitive: true,
     },
-    group: {
-      label: t('Group'),
-      value: group,
-      visible:
-        !retail && displayable && props.cells.has('token_name') && !!group,
-      sensitive: true,
-    },
   }
   const selected = selectedField ? fields[selectedField] : undefined
   const activeField =
     selected?.visible && (!selected.sensitive || context.sensitiveVisible)
       ? selected
       : undefined
-  const metadata: FieldName[] = ['user', 'channel', 'token', 'group']
+  const metadata: FieldName[] = ['channel', 'token']
   const visibleMetadata = metadata.filter((id) => fields[id].visible)
   const costCell = props.cells.get('quota')
   const contentCell = props.cells.get('content')
@@ -248,20 +232,28 @@ export function CommonLogMobileCard<TData>(props: {
             </div>
           )}
       </div>
-      {visibleMetadata.length > 0 && (
+      {(userCell ||
+        groupCell ||
+        visibleMetadata.length > 0 ||
+        showGroupRatio) && (
         <div className='grid min-w-0 grid-cols-2 gap-x-4 gap-y-0.5'>
+          {userCell &&
+            flexRender(userCell.column.columnDef.cell, userCell.getContext())}
+          {groupCell && (
+            <div className='flex min-w-0 items-center gap-2'>
+              <span className='text-muted-foreground shrink-0 text-xs'>
+                {t('Group')}
+              </span>
+              {flexRender(
+                groupCell.column.columnDef.cell,
+                groupCell.getContext()
+              )}
+            </div>
+          )}
           {visibleMetadata.map((id) => {
             const field = fields[id]
             let fieldContent = <span className='truncate'>{field.value}</span>
-            if (id === 'group') {
-              fieldContent = (
-                <GroupBadge
-                  group={field.value}
-                  type='text'
-                  className='max-w-full text-sm'
-                />
-              )
-            } else if (id === 'token') {
+            if (id === 'token') {
               fieldContent = (
                 <StatusBadge
                   label={field.value}
@@ -274,24 +266,7 @@ export function CommonLogMobileCard<TData>(props: {
             return (
               <div key={id} className='flex min-w-0 items-center gap-2'>
                 <span className='text-muted-foreground max-w-[40%] shrink-0 text-xs [overflow-wrap:anywhere]'>
-                  {id === 'user' ? (
-                    <Avatar className='ring-border/60 size-6 shrink-0 ring-1'>
-                      <AvatarFallback
-                        className='text-[11px] font-semibold'
-                        style={
-                          context.sensitiveVisible
-                            ? getUserAvatarStyle(nick)
-                            : undefined
-                        }
-                      >
-                        {context.sensitiveVisible
-                          ? getUserAvatarFallback(nick)
-                          : '•'}
-                      </AvatarFallback>
-                    </Avatar>
-                  ) : (
-                    field.label
-                  )}
+                  {field.label}
                 </span>
                 {context.sensitiveVisible ? (
                   <Button
@@ -309,15 +284,11 @@ export function CommonLogMobileCard<TData>(props: {
               </div>
             )
           })}
-          {!retail &&
-            groupRatio != null &&
-            groupRatio !== 1 &&
-            Number.isFinite(groupRatio) &&
-            props.cells.has('token_name') && (
-              <div className='text-muted-foreground col-span-2 [overflow-wrap:anywhere]'>
-                {t('Group Ratio')}: {groupRatio}×
-              </div>
-            )}
+          {showGroupRatio && (
+            <div className='text-muted-foreground col-span-2 [overflow-wrap:anywhere]'>
+              {t('Group Ratio')}: {groupRatio}×
+            </div>
+          )}
         </div>
       )}
       {showTokens && (
@@ -410,19 +381,6 @@ export function CommonLogMobileCard<TData>(props: {
                   channelCell.getContext()
                 )}
               </div>
-            )}
-            {selectedField === 'user' && (
-              <Button
-                variant='outline'
-                className='min-h-11'
-                onClick={() => {
-                  setSelectedField(null)
-                  context.setSelectedUserId(log.user_id)
-                  context.setUserInfoDialogOpen(true)
-                }}
-              >
-                {t('User Information')}
-              </Button>
             )}
           </div>
         )}

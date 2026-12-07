@@ -87,6 +87,36 @@ export function getDefaultTimeRange(): { start: Date; end: Date } {
 }
 
 /**
+ * Resolve the common log dates for both the filter bar and the list request.
+ * @param search Validated route filters; explicit bounds are in milliseconds.
+ * @return Only specified dates for an exact request lookup, otherwise today's default when no dates were supplied.
+ */
+export function commonLogTimeRange(search: Record<string, unknown>): {
+  start?: Date
+  end?: Date
+} {
+  // 补结算日期可能比原始日志晚几天。按完整请求 ID 定位时不补“今天”，但保留用户指定的日期边界。
+  if (
+    search.requestId ||
+    search.upstreamRequestId ||
+    search.startTime != null ||
+    search.endTime != null
+  ) {
+    return {
+      start:
+        typeof search.startTime === 'number'
+          ? new Date(search.startTime)
+          : undefined,
+      end:
+        typeof search.endTime === 'number'
+          ? new Date(search.endTime)
+          : undefined,
+    }
+  }
+  return getDefaultTimeRange()
+}
+
+/**
  * Convert milliseconds timestamp to seconds for API
  */
 function timestampToSeconds(ms: number): number {
@@ -179,6 +209,8 @@ export function buildApiParams(config: {
     return undefined
   }
 
+  const range = commonLogTimeRange(searchParams)
+
   // Build base params from search params
   const params: GetLogsParams = {
     p: page,
@@ -202,7 +234,12 @@ export function buildApiParams(config: {
     ...(searchParams.upstreamRequestId
       ? { upstream_request_id: String(searchParams.upstreamRequestId) }
       : {}),
-    ...buildTimeRangeParams(searchParams, false),
+    ...(range.start && {
+      start_timestamp: timestampToSeconds(range.start.getTime()),
+    }),
+    ...(range.end && {
+      end_timestamp: timestampToSeconds(range.end.getTime()),
+    }),
   }
 
   // Override with column filters if present

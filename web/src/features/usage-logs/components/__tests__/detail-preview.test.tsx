@@ -608,14 +608,14 @@ test('shows cache-only input hit rate in the desktop token cell', () => {
   expect(screen.getByText('Cache hit rate 100%')).toBeVisible()
 })
 
-test('hides retail group and multiplier in the desktop token name cell', () => {
+test('shows the recorded retail group as a filter without a multiplier', () => {
   render(
     <I18nextProvider i18n={i18n}>
       <QueryClientProvider client={client}>
         <UsageLogsProvider>
           <DetailPreview
             isAdmin
-            column='token_name'
+            column='group'
             other={{
               retail_billing_status: 'settled',
               group: 'retail',
@@ -626,7 +626,8 @@ test('hides retail group and multiplier in the desktop token name cell', () => {
       </QueryClientProvider>
     </I18nextProvider>
   )
-  expect(screen.getByText('token')).toBeVisible()
-  expect(screen.queryByText('default')).not.toBeInTheDocument()
+  expect(
+    screen.getByRole('button', { name: 'Filter: Group: default' })
+  ).toBeVisible()
   expect(screen.queryByText('0')).not.toBeInTheDocument()
 })

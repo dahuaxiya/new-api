@@ -85,6 +85,14 @@ export function UsageLogsProvider({ children }: { children: ReactNode }) {
   )
 }
 
+/**
+ * 供也能独立渲染的详情面板使用；只有日志页面需要跟随遮罩状态和提供筛选入口。
+ * @return 日志页面中的可见性；独立面板没有日志上下文时返回 undefined。
+ */
+export function useLogSensitiveVisibility() {
+  return useContext(UsageLogsContext)?.sensitiveVisible
+}
+
 export function useUsageLogsContext() {
   const context = useContext(UsageLogsContext)
   if (!context) {

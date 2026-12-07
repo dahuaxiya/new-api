@@ -24,7 +24,11 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { getCoreRowModel, useReactTable } from '@tanstack/react-table'
+import {
+  flexRender,
+  getCoreRowModel,
+  useReactTable,
+} from '@tanstack/react-table'
 import {
   cleanup,
   render,
@@ -38,8 +42,12 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { usageLogSchema } from '../../data/schema'
+import { buildApiParams } from '../../lib/utils'
+import { useCommonLogsColumns } from '../columns/common-logs-columns'
 import { CommonLogsFilterBar } from '../common-logs-filter-bar'
-import { UsageLogsProvider } from '../usage-logs-provider'
+import { UsageLogsMobileList } from '../usage-logs-mobile-card'
+import { UsageLogsProvider, useUsageLogsContext } from '../usage-logs-provider'
 
 const pointerCaptureDescriptor = Object.getOwnPropertyDescriptor(
   HTMLElement.prototype,
@@ -59,13 +67,64 @@ function FilterFixture() {
   )
 }
 
+const userLogDay = new Date(2026, 10, 20)
+const usernameLog = usageLogSchema.parse({
+  id: 1,
+  user_id: 16,
+  type: 2,
+  content: '',
+  created_at: userLogDay.getTime() / 1000,
+  username: 'login-name',
+  display_name: 'Display Name',
+  token_name: 'example-token',
+  group: 'sample-group',
+  session_id: 'Case-Sensitive-Id',
+})
+
+function UsernameFixture({ mobile }: { mobile: boolean }) {
+  const context = useUsageLogsContext()
+  const table = useReactTable({
+    data: [usernameLog],
+    columns: useCommonLogsColumns(true, false),
+    getCoreRowModel: getCoreRowModel(),
+  })
+  const cells = table
+    .getRowModel()
+    .rows[0].getVisibleCells()
+    .filter(({ column }) =>
+      ['group', 'user', 'token_name', 'content'].includes(column.id)
+    )
+  return (
+    <>
+      <CommonLogsFilterBar table={table} />
+      {mobile ? (
+        <UsageLogsMobileList
+          table={table}
+          logCategory='common'
+          isLoading={false}
+        />
+      ) : (
+        cells.map((cell) => (
+          <div key={cell.id}>
+            {flexRender(cell.column.columnDef.cell, cell.getContext())}
+          </div>
+        ))
+      )}
+      {context.userInfoDialogOpen && (
+        <output aria-label='Selected user ID'>{context.selectedUserId}</output>
+      )}
+    </>
+  )
+}
+
 async function renderFilter(
   initialEntry = '/usage-logs/common',
   groups: Record<string, { desc: string; ratio: number }> | null = {
     default: { desc: '', ratio: 1 },
     premium: { desc: '', ratio: 2 },
   },
-  models: string[] | null = ['gpt-6.2-astra', 'claude-opus-5-5']
+  models: string[] | null = ['gpt-6.2-astra', 'claude-opus-5-5'],
+  userLayout?: 'desktop' | 'mobile'
 ) {
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/user/models') {
@@ -88,7 +147,13 @@ async function renderFilter(
   const logs = createRoute({
     getParentRoute: () => auth,
     path: '/usage-logs/$section',
-    component: FilterFixture,
+    component: userLayout
+      ? () => (
+          <UsageLogsProvider>
+            <UsernameFixture mobile={userLayout === 'mobile'} />
+          </UsageLogsProvider>
+        )
+      : FilterFixture,
     validateSearch: (search: Record<string, unknown>) => search,
   })
   const router = createRouter({
@@ -226,7 +291,10 @@ it('keeps a selected group visible on focus and can clear it without choosing an
 it('keeps the compact input and masks the dropdown together with other sensitive filters', async () => {
   await renderFilter()
   const input = screen.getByRole('combobox', { name: 'Group' })
-  expect(input).toHaveClass('h-8', 'text-sm', 'leading-5')
+  expect(input.closest('[data-slot="input-group"]')).toHaveClass(
+    'h-8',
+    'max-sm:h-10'
+  )
   await userEvent.click(screen.getByRole('button', { name: /^Hide$/ }))
   await userEvent.click(input)
   const option = await screen.findByRole('option', { name: 'premium' })
@@ -312,7 +380,7 @@ it('searches and chooses a model from the dropdown before applying the filter', 
   const router = await renderFilter()
   const input = screen.getByRole('combobox', { name: 'Model Name' })
   await userEvent.click(input)
-  await userEvent.type(input, 'astra')
+  await userEvent.type(input, 'gpt astra')
   await userEvent.click(
     await screen.findByRole('option', { name: 'gpt-6.2-astra' })
   )
@@ -363,13 +431,31 @@ it('selects a model with the keyboard and applies it only after Search', async (
 it('keeps custom model searches usable when model choices fail to load', async () => {
   const router = await renderFilter('/usage-logs/common', {}, null)
   const input = screen.getByRole('combobox', { name: 'Model Name' })
-  await userEvent.type(input, 'retired-model')
-  await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+  await userEvent.type(input, 'retired-model{Enter}')
   await waitFor(() =>
     expect(router.state.location.search).toMatchObject({
       model: 'retired-model',
     })
   )
+})
+
+it('ranks model name prefixes and clears the input without resetting other filters', async () => {
+  const router = await renderFilter(
+    '/usage-logs/common?group=premium',
+    undefined,
+    ['a-gpt', 'gpt-6', 'gpt']
+  )
+  const input = screen.getByRole('combobox', { name: 'Model Name' })
+  await userEvent.type(input, 'gpt')
+  expect(
+    screen.getAllByRole('option').map((option) => option.textContent)
+  ).toEqual(['gpt', 'gpt-6', 'a-gpt'])
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Clear search: Model Name' })
+  )
+  expect(input).toHaveFocus()
+  expect(input).toHaveValue('')
+  expect(router.state.location.search).toEqual({ group: 'premium' })
 })
 
 it('selects and applies a model inside the mobile filter drawer', async () => {
@@ -412,4 +498,165 @@ it('shows the session ID filter and applies and resets it', async () => {
   await userEvent.click(screen.getByRole('button', { name: 'Reset' }))
   await waitFor(() => expect(input).toHaveValue(''))
   expect(router.state.location.search).not.toHaveProperty('sessionId')
+})
+
+/** 跨日补结算仍按完整请求 ID 定位；再次点击搜索不能悄悄恢复今天的日期。 */
+it('keeps wallet request links date-free unless an explicit bound was selected', async () => {
+  const router = await renderFilter('/usage-logs/common?requestId=old-request')
+  await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+  await waitFor(() =>
+    expect(router.state.location.search).toHaveProperty('page', 1)
+  )
+  const config = { isAdmin: true, page: 1, pageSize: 20 }
+  const search = router.state.location.search
+  const params = buildApiParams({ ...config, searchParams: search })
+  expect(params.request_id).toBe('old-request')
+  expect(params.start_timestamp).toBeUndefined()
+  expect(params.end_timestamp).toBeUndefined()
+  expect(
+    vi.mocked(api.get).mock.calls.some(([url]) => url.includes('/stat?'))
+  ).toBe(false)
+  const bounded = buildApiParams({
+    ...config,
+    searchParams: { ...search, endTime: 1733300000000 },
+  })
+  expect(bounded.end_timestamp).toBe(1733300000)
+  expect(bounded.start_timestamp).toBeUndefined()
+  expect(
+    buildApiParams({ ...config, searchParams: {} }).start_timestamp
+  ).toBeGreaterThan(0)
+})
+
+// The label is a nickname; the request must use the account's recorded login name.
+it('opens user details from the avatar and lets the name apply and clear the account filter', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'admin', role: 10 })
+  const router = await renderFilter(
+    '/usage-logs/common?page=4&group=retired&startTime=123000&endTime=456000',
+    undefined,
+    undefined,
+    'desktop'
+  )
+  await userEvent.click(
+    screen.getByRole('button', { name: 'User Information: Display Name' })
+  )
+  expect(screen.getByLabelText('Selected user ID')).toHaveTextContent('16')
+  expect(router.state.location.search).not.toHaveProperty('username')
+
+  await userEvent.click(
+    screen.getByRole('button', { name: 'View usage logs: Display Name' })
+  )
+  expect(router.state.location.search).toMatchObject({
+    username: 'login-name',
+    page: 1,
+    group: 'retired',
+    startTime: 123000,
+    endTime: 456000,
+  })
+  const clear = await screen.findByRole('button', { name: 'Clear: Username' })
+  expect(clear).toHaveTextContent('login-name')
+  await userEvent.click(screen.getByRole('button', { name: 'Hide' }))
+  expect(clear).not.toHaveTextContent('login-name')
+  expect(
+    screen.queryByRole('button', { name: /Display Name/ })
+  ).not.toBeInTheDocument()
+  await userEvent.click(clear)
+  expect(router.state.location.search).not.toHaveProperty('username')
+  expect(router.state.location.search).toHaveProperty('group', 'retired')
+})
+
+it('switches from a historical request to its account logs by tapping the mobile name', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'admin', role: 10 })
+  const router = await renderFilter(
+    '/usage-logs/common?requestId=old-request&upstreamRequestId=old-upstream',
+    undefined,
+    undefined,
+    'mobile'
+  )
+  await userEvent.click(
+    screen.getByRole('button', { name: 'View usage logs: Display Name' })
+  )
+  expect(router.state.location.search).toMatchObject({
+    username: 'login-name',
+    startTime: userLogDay.getTime(),
+    endTime: new Date(2026, 10, 20, 23, 59, 59, 999).getTime(),
+  })
+  expect(router.state.location.search).not.toHaveProperty('requestId')
+  expect(router.state.location.search).not.toHaveProperty('upstreamRequestId')
+})
+
+it.each(['desktop', 'mobile'] as const)(
+  'keeps session IDs in details and stacks their filter with the group filter (%s)',
+  async (layout) => {
+    useAuthStore.getState().auth.setUser({ id: 1, username: 'admin', role: 10 })
+    const router = await renderFilter(
+      '/usage-logs/common?username=login-name&page=4&startTime=123000&endTime=456000',
+      undefined,
+      undefined,
+      layout
+    )
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Filter: Group: sample-group' })
+    )
+    expect(screen.queryByText('Case-Sensitive-Id')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTitle('Click to view full details'))
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(
+      within(dialog).getByRole('button', {
+        name: 'Filter: Session ID: Case-Sensitive-Id',
+      })
+    )
+    expect(router.state.location.search).toMatchObject({
+      username: 'login-name',
+      group: 'sample-group',
+      sessionId: 'Case-Sensitive-Id',
+      page: 1,
+      startTime: 123000,
+      endTime: 456000,
+    })
+    expect(screen.getByRole('combobox', { name: 'Group' })).toHaveValue(
+      'sample-group'
+    )
+    expect(screen.getByRole('textbox', { name: 'Session ID' })).toHaveValue(
+      'Case-Sensitive-Id'
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Clear: Group' }))
+    expect(router.state.location.search).not.toHaveProperty('group')
+    expect(router.state.location.search).toMatchObject({
+      username: 'login-name',
+      sessionId: 'Case-Sensitive-Id',
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Hide' }))
+    expect(
+      screen.queryByRole('button', { name: /Filter: (Group|Session ID)/ })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Clear: Session ID' })
+    ).not.toHaveTextContent('Case-Sensitive-Id')
+    expect(screen.getByRole('textbox', { name: 'Session ID' })).toHaveClass(
+      '[-webkit-text-security:disc]'
+    )
+  }
+)
+
+it('closes the details drawer when filtering by session and keeps the group', async () => {
+  const router = await renderFilter(
+    '/usage-logs/common?group=sample-group',
+    undefined,
+    undefined,
+    'desktop'
+  )
+  await userEvent.click(screen.getByTitle('Click to view full details'))
+  const dialog = await screen.findByRole('dialog')
+  await userEvent.click(
+    within(dialog).getByRole('button', {
+      name: 'Filter: Session ID: Case-Sensitive-Id',
+    })
+  )
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  )
+  expect(router.state.location.search).toMatchObject({
+    group: 'sample-group',
+    sessionId: 'Case-Sensitive-Id',
+  })
 })

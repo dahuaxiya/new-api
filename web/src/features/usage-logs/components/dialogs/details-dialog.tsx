@@ -102,8 +102,10 @@ import {
   isTimingLogType,
 } from '../../lib/utils'
 import { USAGE_BILLING_PATH, type LogOtherData } from '../../types'
+import { LogMetadataFilter } from '../log-filter-value'
 import { ResponseModelDetails } from '../model-badge'
 import { PluginAuthorLink } from '../plugin-author-link'
+import { useLogSensitiveVisibility } from '../usage-logs-provider'
 import { DetailRow, DetailSection } from './log-detail-layout'
 
 // Maps a channel-update changed-field token (as recorded by the backend audit)
@@ -524,8 +526,11 @@ interface DetailsDialogProps {
 
 export function DetailsDialog(props: DetailsDialogProps) {
   const { t } = useTranslation()
+  const sensitiveVisible = useLogSensitiveVisibility()
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
   const other = parseLogOther(props.log.other)
+  const displayedGroup =
+    sensitiveVisible === false ? '••••' : props.log.group || other?.group
   const typeConfig = getLogTypeConfig(props.log.type)
 
   const isViolation = isViolationFeeLog(other)
@@ -699,7 +704,19 @@ export function DetailsDialog(props: DetailsDialogProps) {
           {props.log.session_id && (
             <DetailRow
               label={t('Session ID')}
-              value={props.log.session_id}
+              value={
+                sensitiveVisible === undefined ? (
+                  props.log.session_id
+                ) : (
+                  <LogMetadataFilter
+                    field='sessionId'
+                    value={props.log.session_id}
+                    createdAt={props.log.created_at}
+                    visible={sensitiveVisible}
+                    onSelect={() => props.onOpenChange(false)}
+                  />
+                )
+              }
               mono
             />
           )}
@@ -751,7 +768,19 @@ export function DetailsDialog(props: DetailsDialogProps) {
           {(props.log.group || other?.group) && (
             <DetailRow
               label={t('Group')}
-              value={props.log.group || other?.group || ''}
+              value={
+                props.log.group && sensitiveVisible !== undefined ? (
+                  <LogMetadataFilter
+                    field='group'
+                    value={props.log.group}
+                    createdAt={props.log.created_at}
+                    visible={sensitiveVisible}
+                    onSelect={() => props.onOpenChange(false)}
+                  />
+                ) : (
+                  displayedGroup
+                )
+              }
               mono
             />
           )}
