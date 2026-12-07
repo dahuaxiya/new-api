@@ -172,7 +172,7 @@ func mutateRetailPriceBook(ctx context.Context, expected int64, actorID int, ren
 	return mutateRetailPriceBookIn(DB, ctx, expected, actorID, renewal, edit)
 }
 
-// mutateRetailPriceBookIn composes price publication with credential edits without a second connection.
+// mutateRetailPriceBookIn 在同一事务里发布价格和凭据变更；续期仅在实质定价变化时推进版本。
 func mutateRetailPriceBookIn(db *gorm.DB, ctx context.Context, expected int64, actorID int, renewal bool, edit func(*retailprice.Book) error) (int64, error) {
 	if expected < 0 || actorID < 0 {
 		return 0, retailprice.ErrConfig
@@ -219,16 +219,30 @@ func mutateRetailPriceBookIn(db *gorm.DB, ctx context.Context, expected int64, a
 				}
 			}
 		}
-		// 跟价和改绑也与新报价在同一版本提交。未重新保存的旧商品不在后台静默改价。
+		// 跟价和改绑与新报价在同一版本提交。旧组只在自己的上游快照更新时补存倍率。
 		factorChanged := false
 		for i := range book.Products {
 			p := &book.Products[i]
 			if p.FollowSaleMultiplier == "" {
-				continue
+				if !renewal || !p.Public || p.Withdrawn || p.RateSourceChannelID == 0 || p.FixedSaleMultiplier != "" {
+					continue
+				}
+				// 成功读取会替换整份快照；失败、暂停和其他站点的续期不能替这个组锁价。
+				before, after := oldSync.Snapshot, book.PublicRateSync.Snapshot
+				if site := book.RateSiteByChannel[p.RateSourceChannelID]; site != 0 {
+					oldFeed, nextFeed := oldFeeds[site], book.SiteFeeds[site]
+					if oldFeed.Follow && !nextFeed.Follow {
+						continue // 暂停跟价只是冻结已有快照，不代表成功重新取价。
+					}
+					before, after = oldFeed.Snapshot, nextFeed.Snapshot
+				}
+				if after == nil || after == before {
+					continue
+				}
 			}
 			if err := book.RefreshFollowSaleMultiplier(p); err != nil {
-				// 上游故障时保留历史快照；BoundRate 会阻止新的请求使用故障来源。
-				if errors.Is(err, retailprice.ErrExpired) {
+				// 上游故障时保留历史快照；旧组无法生成有效倍率时仍拒绝报价，但不阻塞其他组续期。
+				if errors.Is(err, retailprice.ErrExpired) || (p.FollowSaleMultiplier == "" && errors.Is(err, retailprice.ErrConfig)) {
 					continue
 				}
 				return err

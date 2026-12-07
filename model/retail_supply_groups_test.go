@@ -743,15 +743,24 @@ func TestRetailGroupLaunchDatabases(t *testing.T) {
 			require.Error(t, err)
 			version, err = SetRetailGroupFactor(ctx, savedVersion, product.ID, "", 1)
 			require.NoError(t, err)
+			// 模拟已绑定来源、但当年没有保存倍率的分组。下一次成功跟价须补存三位倍率。
+			oldBook, _, err := GetRetailPriceBook()
+			require.NoError(t, err)
+			oldBook.Products[1].FollowSaleMultiplier = ""
+			rawBook, err := common.Marshal(oldBook)
+			require.NoError(t, err)
+			require.NoError(t, db.Model(&RetailPriceState{}).Where("id = 1").Update("payload", string(rawBook)).Error)
 			// 更新上游定价后，过贵的号池退出候选，分组仍沿用同一售价来源。
-			feed.Groups[1].Multiplier = "0.4"
+			feed.Groups[1].Multiplier = "0.4004"
 			version, err = SyncRetailGroupRates(ctx, version, feed, false)
 			require.NoError(t, err)
 			final, _, err = GetRetailPriceBook()
 			require.NoError(t, err)
 			repriced, err := final.MakeQuote(version, "default", retailprice.KeyPolicy{GroupCurrent: true, ProductID: product.ID}, price.ID, 1, quote.Channels, now)
 			require.NoError(t, err)
-			require.Equal(t, "1", repriced.Sale[0].Prices.Input)
+			require.Equal(t, "0.501", final.Products[1].FollowSaleMultiplier)
+			require.Equal(t, "0.501", repriced.SaleFactorText())
+			require.Equal(t, "1.002", repriced.Sale[0].Prices.Input)
 			require.Equal(t, []int{product.RateSourceChannelID}, repriced.Channels)
 
 			// 定价来源可单独保留，编辑线路后已有 Key 继续引用原商品 ID。

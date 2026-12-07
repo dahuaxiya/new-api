@@ -133,7 +133,7 @@ type Route struct {
 
 // Product defines independently authorized sales access and equivalent procurement routes.
 type Product struct {
-	// 跟随定价时保存本版客户倍率；采购成本仍使用原始精度。旧版本缺少此字段时按旧规则读。
+	// 跟随定价时保存本版客户倍率；采购成本仍使用原始精度。旧组缺少此字段时，新报价按相同精度计算。
 	FollowSaleMultiplier string   `json:"follow_sale_multiplier,omitempty"`
 	FixedSaleMultiplier  string   `json:"fixed_sale_multiplier,omitempty"` // 留空沿用已有定价规则，采购倍率仍逐线路校验。
 	Withdrawn            bool     `json:"withdrawn,omitempty"`             // 只控制该商品的新请求，不改变共享线路或账号分组。
@@ -284,12 +284,20 @@ func (q Quote) SaleFactorText() string {
 
 // SavedGroupFactor 接受已核实的销售倍率并四舍五入到千分位。拒绝舍入为零的售价。
 func SavedGroupFactor(factor decimal.Decimal) (string, error) {
-	rounded := factor.Round(3)
-	value := rounded.String()
-	if !rounded.IsPositive() || !amountPattern.MatchString(value) {
-		return "", ErrConfig
+	rounded, err := roundedGroupFactor(factor)
+	if err != nil {
+		return "", err
 	}
-	return value, nil
+	return rounded.String(), nil
+}
+
+// roundedGroupFactor 是分组销售倍率的精度边界。采购成本不经此入口。
+func roundedGroupFactor(factor decimal.Decimal) (decimal.Decimal, error) {
+	rounded := factor.Round(3)
+	if !rounded.IsPositive() || !amountPattern.MatchString(rounded.String()) {
+		return decimal.Zero, ErrConfig
+	}
+	return rounded, nil
 }
 
 // NormalizeFixedGroupFactor 在分组写入口统一处理输入；历史快照仍可使用原始精度读取。
@@ -522,6 +530,11 @@ func (b Book) AnchoredSaleFactor(product Product) (PublicRate, decimal.Decimal, 
 		b.MarginBPS = *product.MarginBPS
 	}
 	factor, err := b.SaleFactor(rate.Multiplier)
+	if err != nil {
+		return rate, decimal.Zero, err
+	}
+	// 老分组可能没有保存客户倍率。新报价与分组保存走同一个舍入入口，历史报价不经过此处。
+	factor, err = roundedGroupFactor(factor)
 	return rate, factor, err
 }
 
@@ -534,11 +547,7 @@ func (b Book) RefreshFollowSaleMultiplier(product *Product) error {
 	if err != nil {
 		return err
 	}
-	value, err := SavedGroupFactor(factor)
-	if err != nil {
-		return err
-	}
-	product.FollowSaleMultiplier = value
+	product.FollowSaleMultiplier = factor.String()
 	return nil
 }
 

@@ -33,6 +33,29 @@ func TestSavedFactorPrecision(t *testing.T) {
 	}
 }
 
+// TestLegacyFollowQuote 验证旧组补存前后的报价精度一致，采购底价仍以原值核对。
+func TestLegacyFollowQuote(t *testing.T) {
+	book, key := fixture(t)
+	p := &book.Products[0]
+	p.Public, p.BindingGroup, p.RateSourceChannelID = true, "claude-max", 101
+	book.GroupBindings = []retailprice.GroupBinding{{LocalGroup: p.BindingGroup, ChannelID: 101, UpstreamGroup: "up"}}
+	book.PublicRateSync = retailprice.PublicRateSync{Enabled: true, Snapshot: &retailprice.PublicRateSnapshot{Source: "https://aixingxing.pro/api/public/rates", UpdatedAt: 1, FetchedAt: 1, Groups: []retailprice.PublicRate{{Group: "up", Multiplier: "1.1"}}}}
+	book.MarginBPS = 1000
+	q, err := book.MakeQuote(281, "default", key, "gpt-4o", 1, []int{101}, 2)
+	require.NoError(t, err)
+	require.Equal(t, "1.222", q.SaleFactorText())
+	require.Equal(t, "12.22", q.Sale[0].Prices.Input)
+	require.Equal(t, "1.1", q.GroupMultiplier)
+	require.NoError(t, book.RefreshFollowSaleMultiplier(p))
+	require.Equal(t, q.SaleFactorText(), p.FollowSaleMultiplier)
+	// 零毛利时，若三位售价低于原始采购成本，该线路仍不能承接请求。
+	book.MarginBPS, p.FollowSaleMultiplier = 0, ""
+	book.PublicRateSync.Snapshot.Groups[0].Multiplier = "1.2224"
+	_, err = book.MakeQuote(282, "default", key, "gpt-4o", 1, []int{101}, 2)
+	require.ErrorIs(t, err, retailprice.ErrExpired)
+	require.Equal(t, "1.222", q.SaleFactorText())
+}
+
 // TestVideoQuoteFreezesBoundedUsage 验证视频选路、按秒预留及恢复报价的数量边界。
 func TestVideoQuoteFreezesBoundedUsage(t *testing.T) {
 	book, key := fixture(t)
@@ -525,14 +548,14 @@ func TestXingTariffQuote(t *testing.T) {
 	require.NoError(t, e)
 	late, e := quote(base + 1)
 	require.NoError(t, e)
-	require.Equal(t, "0.6875", early.Sale[0].Prices.Input)
-	require.Equal(t, "1.375", late.Sale[0].Prices.Input)
-	require.Equal(t, "0.0275", late.Sale[0].Prices.CacheRead)
-	require.Equal(t, "5.5", late.Sale[0].Prices.Output)
+	require.Equal(t, "0.688", early.Sale[0].Prices.Input)
+	require.Equal(t, "1.376", late.Sale[0].Prices.Input)
+	require.Equal(t, "0.02752", late.Sale[0].Prices.CacheRead)
+	require.Equal(t, "5.504", late.Sale[0].Prices.Output)
 	// A completed off-peak request settles at its accepted price even after the new peak quote exists.
 	fee, e := early.Charge(100, [5]int{100, 5, 0, 0, 0})
 	require.NoError(t, e)
-	require.Equal(t, "0.0000825", fee.String())
+	require.Equal(t, "0.00008256", fee.String())
 	k.Caps[name] = retailprice.Prices{Input: "1", Output: "10", CacheRead: "1", CacheWrite: "2", CacheWrite1h: "2"}
 	_, e = quote(base + 1)
 	require.ErrorIs(t, e, retailprice.ErrCap)
