@@ -36,6 +36,20 @@ func (r ConfigRule) Error() string { return ErrConfig.Error() }
 // Unwrap keeps existing configuration error handling compatible with rule-specific failures.
 func (r ConfigRule) Unwrap() error { return ErrConfig }
 
+// BudgetRule 记录拒绝请求的金额约束；旧接口仍可按 ErrBudget 识别这类拒绝。
+type BudgetRule string
+
+const (
+	RequestBudget BudgetRule = "request_spending_limit"
+	DailyBudget   BudgetRule = "daily_spending_limit"
+)
+
+// Error 保留已有公开错误码，不在日志中附带账户金额。
+func (r BudgetRule) Error() string { return ErrBudget.Error() }
+
+// Unwrap 让现有调用方继续用 errors.Is 匹配金额预算不足。
+func (r BudgetRule) Unwrap() error { return ErrBudget }
+
 // OutputLimitError 表示报价因请求的输出 token 超过模型上限而拒绝。
 // 调用方可保留既有预算错误语义，或按请求协议提示对应字段。
 type OutputLimitError struct {
@@ -742,7 +756,7 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 		reserve := unit.Mul(decimal.NewFromInt(int64(video.Duration))).RoundCeil(8)
 		limit, _ := Amount(key.MaxRequestCNY)
 		if !key.GroupCurrent && reserve.GreaterThan(limit) {
-			return nil, ErrBudget
+			return nil, RequestBudget
 		}
 		quote.Video, quote.VideoUnitCNY, quote.ReservedCNY = video, unit.String(), reserve.String()
 		return quote, nil
@@ -818,17 +832,17 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 	limit, _ := Amount(key.MaxRequestCNY)
 	if !key.GroupCurrent && reserve.GreaterThan(limit) {
 		if !key.StudioCurrent || !maxInput.IsPositive() {
-			return nil, ErrBudget
+			return nil, RequestBudget
 		}
 		remaining := limit.Mul(decimal.NewFromInt(1000000)).Sub(maxOutput.Mul(decimal.NewFromInt(int64(outputLimit))))
 		if !remaining.IsPositive() {
-			return nil, ErrBudget
+			return nil, RequestBudget
 		}
 		// The quotient is bounded by the already validated official context limit,
 		// so conversion cannot overflow. Four input categories remain reserved.
 		allowed := remaining.Div(maxInput.Mul(decimal.NewFromInt(4))).Floor()
 		if allowed.LessThan(decimal.NewFromInt(1)) {
-			return nil, ErrBudget
+			return nil, RequestBudget
 		}
 		if allowed.LessThan(decimal.NewFromInt(inputBound)) {
 			inputBound = allowed.IntPart()
@@ -837,7 +851,7 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 		reservedInputTokens = quote.InputLimit
 		reserve = maxInput.Mul(decimal.NewFromInt(inputBound * 4)).Add(maxOutput.Mul(decimal.NewFromInt(int64(outputLimit)))).Div(decimal.NewFromInt(1000000)).RoundCeil(8)
 		if reserve.GreaterThan(limit) {
-			return nil, ErrBudget
+			return nil, RequestBudget
 		}
 	}
 	quote.ReservedInputTokens = reservedInputTokens

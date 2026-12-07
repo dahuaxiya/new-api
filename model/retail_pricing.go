@@ -486,7 +486,7 @@ func ReservePricedRetailChargeWithTrust(id string, userID, tokenID int, quote *r
 		}
 		limit, _ := retailprice.Amount(policy.MaxRequestCNY)
 		if !policy.GroupCurrent && amount.GreaterThan(limit) {
-			return retailprice.ErrBudget
+			return retailprice.RequestBudget
 		}
 		trustEligible := allowTrust && policy.GroupCurrent && fresh.EstimatedTextHold &&
 			quote.ImageToolLimit == 0 && quote.SearchLimit == 0
@@ -520,7 +520,7 @@ func ReservePricedRetailChargeWithTrust(id string, userID, tokenID int, quote *r
 		}
 		daily, _ := retailprice.Amount(policy.DailyBudgetCNY)
 		if !policy.GroupCurrent && reserved.Add(spent).Add(amount).GreaterThan(daily) {
-			return retailprice.ErrBudget
+			return retailprice.DailyBudget
 		}
 		if err := tx.Model(&budget).Update("reserved", reserved.Add(amount).String()).Error; err != nil {
 			return err

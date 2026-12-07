@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"io"
 	"maps"
 	"math"
@@ -70,44 +69,40 @@ func PrepareRetailPricing(c *gin.Context, info *relaycommon.RelayInfo) (bool, *t
 	c.Set("retail_client_no_store", store.Type == gjson.False)
 	// 首次查价仅辨认商品与模型，不应把本地占位数写成客户的输出限制。
 	output := uint(1)
-	explicitOutput := false
+	outputField := ""
 	switch req := info.Request.(type) {
 	case *dto.GeneralOpenAIRequest:
-		explicitOutput = req.MaxTokens != nil || req.MaxCompletionTokens != nil
 		if req.MaxTokens != nil {
-			output = *req.MaxTokens
+			output, outputField = *req.MaxTokens, "max_tokens"
 		}
-		if req.MaxCompletionTokens != nil {
-			output = *req.MaxCompletionTokens
-			if req.MaxTokens != nil {
-				output = max(output, *req.MaxTokens)
-			}
+		// 同时声明两个上限时，报价沿用较大值，错误也要指向决定该值的字段。
+		if req.MaxCompletionTokens != nil && (outputField == "" || *req.MaxCompletionTokens >= output) {
+			output, outputField = *req.MaxCompletionTokens, "max_completion_tokens"
 		}
 		if req.N != nil && *req.N != 1 {
 			return true, retailRejection(c, "input", "candidate_count", retailFieldError{"candidate_count", "n"})
 		}
 	case *dto.OpenAIResponsesRequest:
-		explicitOutput = req.MaxOutputTokens != nil
 		if req.MaxOutputTokens != nil {
-			output = *req.MaxOutputTokens
+			output, outputField = *req.MaxOutputTokens, "max_output_tokens"
 		}
 	case *dto.GeminiChatRequest:
-		explicitOutput = req.GenerationConfig.MaxOutputTokens != nil
 		if req.GenerationConfig.MaxOutputTokens != nil {
-			output = *req.GenerationConfig.MaxOutputTokens
+			output, outputField = *req.GenerationConfig.MaxOutputTokens, "generationConfig.maxOutputTokens"
 		}
 	case *dto.ImageRequest:
 		output = 1 // MakeQuote replaces this with the verified image output bound.
 	case *dto.ClaudeRequest:
-		explicitOutput = req.MaxTokens != nil
 		if req.MaxTokens != nil {
-			output = *req.MaxTokens
+			output, outputField = *req.MaxTokens, "max_tokens"
 		}
 	default:
 		return true, retailRejection(c, "pricing", "request_format", retailprice.ErrConfig)
 	}
-	if output == 0 || output > 1000000 {
-		return true, retailRejection(c, "input", "output_budget", retailprice.ErrBudget)
+	const siteOutputLimit = 1000000
+	if output == 0 || output > siteOutputLimit {
+		// 此时还没查模型价表，只能诊断本站的取值范围，不能归因为模型或钱包。
+		return true, retailRejection(c, "input", "output_token_range", &retailOutputLimitError{outputField, output, siteOutputLimit})
 	}
 	ids, err := model.RetailSupplyIDs(info.UsingGroup)
 	if err != nil {
@@ -115,19 +110,9 @@ func PrepareRetailPricing(c *gin.Context, info *relaycommon.RelayInfo) (bool, *t
 	}
 	quote, err := model.RetailQuote(info.UserId, info.TokenId, info.OriginModelName, int(output), ids, c.GetString("retail_studio_product"))
 	if err != nil || quote == nil {
-		var limit *retailprice.OutputLimitError
-		if req, ok := info.Request.(*dto.OpenAIResponsesRequest); ok && req.MaxOutputTokens != nil && errors.As(err, &limit) {
-			// Magpie 收到字段明确的 400 才会省略自己补入的上限重试。原请求仍在预留与出站前拒绝。
-			return true, retailRejection(c, "input", "model_output_limit", types.WithOpenAIError(types.OpenAIError{
-				Type: "invalid_request_error", Code: "invalid_value", Param: "max_output_tokens",
-				Message: fmt.Sprintf("max_output_tokens: 不能超过该模型的输出上限 %d。", limit.MaxOutput),
-			}, http.StatusBadRequest, types.ErrOptionWithSkipRetry()))
-		}
-		if err == nil {
-			err = retailprice.ErrConfig
-		}
-		return true, retailRejection(c, "pricing", "initial_quote", err)
+		return true, retailQuoteRejection(c, "initial_quote", err, outputField, output)
 	}
+	explicitOutput := outputField != ""
 	clientLimit := 0
 	if explicitOutput {
 		clientLimit = int(output)
@@ -218,8 +203,8 @@ func PrepareRetailPricing(c *gin.Context, info *relaycommon.RelayInfo) (bool, *t
 	// Counting is mandatory for a guarded request, even when the legacy global estimate switch is off.
 	meta := info.Request.GetTokenCountMeta()
 	tokens, err := CountRequestToken(c, meta, info)
-	if err != nil || tokens < 0 || tokens > quote.Model.Tiers[len(quote.Model.Tiers)-1].UpTo || (quote.InputLimit > 0 && tokens > quote.InputLimit) {
-		return true, retailRejection(c, "pricing", "input_budget", retailprice.ErrBudget)
+	if denied := retailInputEstimateRejection(c, "input", tokens, err, quote); denied != nil {
+		return true, denied
 	}
 	var replay []string
 	if responses {
@@ -240,14 +225,14 @@ func PrepareRetailPricing(c *gin.Context, info *relaycommon.RelayInfo) (bool, *t
 	}
 	quote, err = model.RetailQuoteWithInput(info.UserId, info.TokenId, info.OriginModelName, int(output), tokens, ids, c.GetString("retail_studio_product"))
 	if err != nil || quote == nil {
-		if err == nil {
-			err = retailprice.ErrConfig
-		}
-		return true, retailRejection(c, "pricing", "input_quote", err)
+		return true, retailQuoteRejection(c, "input_quote", err, outputField, output)
 	}
 	quote.ClientOutputLimit = clientLimit
-	if imageRequest != (quote.Model.Kind == "image") || (quote.InputLimit > 0 && tokens > quote.InputLimit) {
-		return true, retailRejection(c, "pricing", "quoted_budget", retailprice.ErrBudget)
+	if imageRequest != (quote.Model.Kind == "image") {
+		return true, retailRejection(c, "pricing", "quoted_model_kind_changed", retailprice.ErrConfig)
+	}
+	if quote.InputLimit > 0 && tokens > quote.InputLimit {
+		return true, retailInputEstimateRejection(c, "pricing", tokens, nil, quote)
 	}
 	if quote.EstimatedTextHold {
 		// 与普通 New API 相同，倍率只调整输入预扣，最终的官方单价和工具费不变。
@@ -411,8 +396,14 @@ func GuardRetailUpstream(c *gin.Context, req *http.Request, info *relaycommon.Re
 	limit := retailBodyLimit(c.Request.URL.Path)
 	raw, err := io.ReadAll(io.LimitReader(reader, int64(limit)+1))
 	_ = reader.Close()
-	if err != nil || len(raw) > limit || !gjson.ValidBytes(raw) {
-		return retailRejection(c, "dispatch", "dispatch_body", retailprice.ErrConfig)
+	if err != nil {
+		return retailRejection(c, "dispatch", "dispatch_body_read", retailprice.ErrConfig)
+	}
+	if len(raw) > limit {
+		return retailRejection(c, "dispatch", "dispatch_body_too_large", retailprice.ErrConfig)
+	}
+	if !gjson.ValidBytes(raw) {
+		return retailRejection(c, "dispatch", "dispatch_body_invalid_json", retailprice.ErrConfig)
 	}
 	if !checkRetailResponseOrigin(c, req, info, raw) {
 		// 凭据在绑定后轮换，或出站协议无法表达该引用时，客户端可改为发送完整历史。
@@ -466,7 +457,8 @@ func GuardRetailUpstream(c *gin.Context, req *http.Request, info *relaycommon.Re
 		for _, field := range []string{"max_tokens", "max_completion_tokens", "max_output_tokens"} {
 			v := gjson.GetBytes(raw, field)
 			if v.Exists() && (v.Type != gjson.Number || v.Float() < 1 || v.Float() > float64(quote.OutputLimit) || v.Float() != math.Trunc(v.Float())) {
-				return retailprice.ErrBudget
+				// 这里检查的是渠道转换后的正文，不能把改写错误报为用户金额不足。
+				return retailRejection(c, "dispatch", "dispatch_output_limit", retailFieldError{"dispatch_output_limit", field})
 			}
 		}
 		// 出站参数可能经过渠道覆盖。图片预算只授权原请求中的工具与调用次数。
@@ -566,8 +558,8 @@ func GuardRetailUpstream(c *gin.Context, req *http.Request, info *relaycommon.Re
 		return retailRejection(c, "dispatch", "dispatch_decode", retailprice.ErrConfig)
 	}
 	tokens, err := CountRequestToken(c, finalRequest.GetTokenCountMeta(), info)
-	if err != nil || tokens < 0 || tokens > quote.Model.Tiers[len(quote.Model.Tiers)-1].UpTo || (quote.InputLimit > 0 && tokens > quote.InputLimit) {
-		return retailprice.ErrBudget
+	if denied := retailInputEstimateRejection(c, "dispatch", tokens, err, quote); denied != nil {
+		return denied
 	}
 	// Persist the actual supplier tariff, never just the mutable channel identity.
 	audit := map[string]any{"pricing_version": version, "product": quote.ProductID, "model": fresh.Model, "rates": book.Rates, "group_bindings": book.GroupBindings, "public_rate_sync": book.PublicRateSync}
