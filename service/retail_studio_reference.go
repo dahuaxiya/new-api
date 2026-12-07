@@ -24,18 +24,10 @@ const StudioReferenceLimit = 50 << 20
 
 const retailSinglePictureBytes = 4 << 20
 
-// retailResponsesImageBytes bounds all decoded input images in one replay, including tool output.
-func retailResponsesImageBytes() int {
-	// The ingress template reserves room for at most 16 MiB of images plus text and Base64 framing.
-	return min(16, max(1, common.GetEnvOrDefault("RETAIL_RESPONSES_IMAGE_TOTAL_MIB", 16))) << 20
-}
-
-// retailBodyLimit sizes the JSON envelope by incoming endpoint, even after upstream protocol conversion.
-func retailBodyLimit(path string) int {
+// retailBodyLimit 按入站端点决定完整 JSON 的上限。出站协议转换不能切换到其他端点的预算。
+func retailBodyLimit(path string) int64 {
 	if path == "/v1/responses" {
-		// Round Base64 expansion up to whole MiB and leave 2 MiB for messages and tool metadata.
-		mib := retailResponsesImageBytes() >> 20
-		return max(8, (4*mib+2)/3+2) << 20
+		return common.RequestBodyLimitBytes()
 	}
 	return 8 << 20
 }
@@ -162,13 +154,11 @@ func writeStudioJSONReference(writer *io.PipeWriter, file *os.File, size int64, 
 // 只读取内嵌字节，不解引用 URL 或文件 ID；价格校验会拒绝未登记的媒体。
 func retailResponsesPictures(raw []byte) (map[int]string, error) {
 	var pictures map[int]string
-	total := 0
-	limit := retailResponsesImageBytes()
 	for _, msg := range gjson.GetBytes(raw, "input").Array() {
 		parts := msg.Get("content")
 		kind := msg.Get("type").Str
 		if kind == "function_call_output" || kind == "custom_tool_call_output" {
-			// Codex 把工具截图放在 output 数组，与用户上传共用字节、像素与来源限制。
+			// 工具截图也属于请求正文；和用户图片一样登记来源、格式及像素，不另外累计字节。
 			parts = msg.Get("output")
 		} else if msg.Get("role").Str != "user" || (msg.Get("type").Exists() && kind != "message") {
 			continue
@@ -181,7 +171,7 @@ func retailResponsesPictures(raw []byte) (map[int]string, error) {
 			if part.Get("file_id").Exists() {
 				return nil, retailFieldError{"image_file_reference", "file_id"}
 			}
-			if err := registerRetailPicture(&pictures, &total, limit, uri); err != nil {
+			if err := registerRetailPicture(&pictures, nil, uri); err != nil {
 				return nil, err
 			}
 		}
@@ -237,7 +227,7 @@ func retailChatPictures(raw []byte, allowed bool) (map[int]string, error) {
 			if detail.Exists() && detail.Str != "low" && detail.Str != "high" && detail.Str != "auto" && detail.Str != "original" {
 				return nil, retailFieldError{"image_detail", retailItemField(raw, part, "image_url.detail")}
 			}
-			if err := registerRetailPicture(&pictures, &total, retailSinglePictureBytes, part.Get("image_url.url").Str); err != nil {
+			if err := registerRetailPicture(&pictures, &total, part.Get("image_url.url").Str); err != nil {
 				var sizeErr *retailPictureSizeError
 				if errors.As(err, &sizeErr) {
 					sizeErr.field = retailItemField(raw, part, "image_url.url")
@@ -280,7 +270,7 @@ func retailClaudePictures(raw []byte) (map[int]string, error) {
 			if item.Get("source.type").Str == "base64" {
 				uri = "data:" + item.Get("source.media_type").Str + ";base64," + item.Get("source.data").Str
 			}
-			if err := registerRetailPicture(&pictures, &total, retailSinglePictureBytes, uri); err != nil {
+			if err := registerRetailPicture(&pictures, &total, uri); err != nil {
 				return nil, err
 			}
 			continue
@@ -291,8 +281,9 @@ func retailClaudePictures(raw []byte) (map[int]string, error) {
 }
 
 // registerRetailPicture 验证一张内嵌图片并登记其在请求中的顺序。
-// 单张图片的上限相同，历史回放的累计上限由入站端点决定。
-func registerRetailPicture(pictures *map[int]string, total *int, limit int, uri string) error {
+// legacyTotal 仅由 Chat 和 Messages 传入，保留这两个端点的 4 MiB 预算。
+// Responses 已按完整请求体限额，不再对正文中的图片重复限额。
+func registerRetailPicture(pictures *map[int]string, legacyTotal *int, uri string) error {
 	prefix, payload, ok := strings.Cut(uri, ",")
 	if !ok || (prefix != "data:image/png;base64" && prefix != "data:image/jpeg;base64" && prefix != "data:image/webp;base64") {
 		return retailFieldError{"image_source_format", "image_url"}
@@ -311,11 +302,13 @@ func registerRetailPicture(pictures *map[int]string, total *int, limit int, uri 
 	} else if strings.HasSuffix(payload, "=") {
 		size--
 	}
-	if size > retailSinglePictureBytes {
-		return &retailPictureSizeError{retailFieldError{"image_single_byte_limit", "image_url"}, size, retailSinglePictureBytes}
-	}
-	if *total+size > limit {
-		return &retailPictureSizeError{retailFieldError{"image_total_byte_limit", "image_url"}, *total + size, limit}
+	if legacyTotal != nil {
+		if size > retailSinglePictureBytes {
+			return &retailPictureSizeError{retailFieldError{"image_single_byte_limit", "image_url"}, size, retailSinglePictureBytes}
+		}
+		if *legacyTotal+size > retailSinglePictureBytes {
+			return &retailPictureSizeError{retailFieldError{"image_total_byte_limit", "image_url"}, *legacyTotal + size, retailSinglePictureBytes}
+		}
 	}
 	data, err := base64.StdEncoding.DecodeString(payload)
 	if err != nil || len(data) != size || size == 0 {
@@ -325,7 +318,9 @@ func registerRetailPicture(pictures *map[int]string, total *int, limit int, uri 
 	if err != nil || prefix != "data:image/"+format+";base64" || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width) > 40_000_000/int64(cfg.Height) {
 		return retailFieldError{"image_format_or_dimensions", "image_url"}
 	}
-	*total += len(data)
+	if legacyTotal != nil {
+		*legacyTotal += size
+	}
 	if *pictures == nil {
 		*pictures = make(map[int]string)
 	}

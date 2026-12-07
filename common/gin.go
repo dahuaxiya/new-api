@@ -27,6 +27,15 @@ const keyBodyReadError = "key_body_read_error"
 
 var ErrRequestBodyTooLarge = errors.New("request body too large")
 
+// RequestBodyLimitBytes 返回请求体存储的解压后字节预算。零售 Responses 重建历史和出站核验也使用这个值。
+func RequestBodyLimitBytes() int64 {
+	maxMB := constant.MaxRequestBodyMB
+	if maxMB <= 0 {
+		maxMB = 128 // 与未配置 MAX_REQUEST_BODY_MB 时的存储默认值一致。
+	}
+	return int64(maxMB) << 20
+}
+
 func IsRequestBodyTooLargeError(err error) bool {
 	if err == nil {
 		return false
@@ -68,11 +77,7 @@ func GetRequestBody(c *gin.Context) (io.Seeker, error) {
 		return nil, readErr.(error)
 	}
 
-	maxMB := constant.MaxRequestBodyMB
-	if maxMB <= 0 {
-		maxMB = 128 // 默认 128MB
-	}
-	maxBytes := int64(maxMB) << 20
+	maxBytes := RequestBodyLimitBytes()
 
 	contentLength := c.Request.ContentLength
 
@@ -82,7 +87,7 @@ func GetRequestBody(c *gin.Context) (io.Seeker, error) {
 
 	if err != nil {
 		if IsRequestBodyTooLargeError(err) {
-			err = errors.Wrap(ErrRequestBodyTooLarge, fmt.Sprintf("request body exceeds %d MB", maxMB))
+			err = errors.Wrap(ErrRequestBodyTooLarge, fmt.Sprintf("request body exceeds %d MB", maxBytes>>20))
 		}
 		c.Set(keyBodyReadError, err)
 		return nil, err

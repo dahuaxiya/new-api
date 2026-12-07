@@ -6,13 +6,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 // TestStudioReferenceJSONCompatibility verifies the configured JSON-only channel receives the same original bytes.
@@ -96,46 +97,62 @@ func TestRetailClaudePictures(t *testing.T) {
 	require.Error(t, err)
 }
 
-// TestResponsesReplayBudget checks padding-sensitive byte boundaries and the message returned to SDK clients.
+// TestResponsesReplayBudget 验证包含原图和历史预览的请求以完整 JSON 为界，规范化后仍传递原图。
 func TestResponsesReplayBudget(t *testing.T) {
-	t.Setenv("RETAIL_RESPONSES_IMAGE_TOTAL_MIB", "5")
+	previous := constant.MaxRequestBodyMB
+	t.Cleanup(func() { constant.MaxRequestBodyMB = previous })
+	constant.MaxRequestBodyMB = 32
 	original, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=")
 	require.NoError(t, err)
-	// Padding after the image models different payload lengths without changing the 1x1 header.
-	imageURI := func(size int) string {
-		data := make([]byte, size)
-		copy(data, original)
-		return "data:image/png;base64," + base64.StdEncoding.EncodeToString(data)
-	}
-	const mib = 1 << 20
-	first := imageURI(4 * mib)
-	for _, tc := range []struct {
-		next        int
-		rule        string
-		used, limit int
-	}{
-		{mib, "", 0, 0}, {mib + 1, "image_total_byte_limit", 5*mib + 1, 5 * mib}, {4*mib + 1, "image_single_byte_limit", 4*mib + 1, 4 * mib},
-	} {
-		raw := []byte(`{"input":[{"role":"user","content":[{"type":"input_image","image_url":"` + first + `"}]},{"type":"function_call_output","output":[{"type":"input_image","image_url":"` + imageURI(tc.next) + `"}]}]}`)
-		pictures, err := retailResponsesPictures(raw)
-		if tc.rule == "" {
-			require.NoError(t, err)
-			require.Len(t, pictures, 2)
-			continue
-		}
-		var size *retailPictureSizeError
-		require.ErrorAs(t, err, &size)
-		require.Equal(t, tc.rule, size.rule)
+	// 同一张大图分别作为用户图片、工具预览和历史生成图出现，覆盖单张 4、累计 16、整包 24 MiB 三个旧门槛。
+	data := make([]byte, 6<<20+1)
+	copy(data, original)
+	encoded := base64.StdEncoding.EncodeToString(data)
+	uri := "data:image/png;base64," + encoded
+	part := `{"type":"input_image","image_url":"` + uri + `"}`
+	input := `[{"role":"user","content":[` + part + `]},{"type":"function_call_output","output":[` + part + `]},{"type":"image_generation_call","status":"completed","result":"` + encoded + `"}]`
+	body := `{"model":"vision","input":` + input + `}`
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/responses", strings.NewReader(body))
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+	require.NoError(t, PrepareRetailResponsesInput(c, []byte(input), nil))
+	store, err := common.GetBodyStorage(c)
+	require.NoError(t, err)
+	raw, err := store.Bytes()
+	require.NoError(t, err)
+	require.Greater(t, len(raw), 24<<20)
+	pictures, err := retailResponsesPictures(raw)
+	require.NoError(t, err)
+	require.Equal(t, map[int]string{0: uri, 1: uri, 2: uri}, pictures)
+	require.NoError(t, validateRetailChat(raw, map[string]int{uri: 3}, true, ""))
+
+	// 相同图片在原生 Chat 入口仍有单张限制。
+	_, err = retailChatPictures([]byte(`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"`+uri+`"}}]}]}`), true)
+	var size *retailPictureSizeError
+	require.ErrorAs(t, err, &size)
+	require.Equal(t, "image_single_byte_limit", size.rule)
+	require.Equal(t, int64(8<<20), retailBodyLimit("/v1/messages"))
+}
+
+// TestResponsesCompleteBodyBoundary 校验元数据也占预算，完整 JSON 恰好等于上限可读，多一个字节就拒绝。
+func TestResponsesCompleteBodyBoundary(t *testing.T) {
+	previous := constant.MaxRequestBodyMB
+	t.Cleanup(func() { constant.MaxRequestBodyMB = previous })
+	constant.MaxRequestBodyMB = 1
+	const prefix = `{"model":"m","input":"ok","metadata":{"note":"`
+	const suffix = `"}}`
+	for _, extra := range []int{0, 1} {
+		body := prefix + strings.Repeat("a", (1<<20)-len(prefix)-len(suffix)+extra) + suffix
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
-		c.Request = httptest.NewRequest("POST", "/v1/responses", nil)
-		c.Request.Header.Set("Accept-Language", "en")
-		api := retailRejection(c, "input", "register_media", err)
-		require.Equal(t, 400, api.StatusCode)
-		require.Equal(t, "image_url", api.ToOpenAIError().Param)
-		require.Contains(t, api.ToOpenAIError().Message, strconv.Itoa(tc.used))
-		require.Contains(t, api.ToOpenAIError().Message, strconv.Itoa(tc.limit/mib)+" MiB")
+		c.Request = httptest.NewRequest("POST", "/v1/responses", strings.NewReader(body))
+		_, err := common.GetBodyStorage(c)
+		if extra == 1 {
+			require.ErrorIs(t, err, common.ErrRequestBodyTooLarge)
+		} else {
+			require.NoError(t, err)
+			require.NoError(t, PrepareRetailResponsesInput(c, []byte(gjson.Get(body, "input").Raw), nil))
+		}
+		common.CleanupBodyStorage(c)
 	}
-	require.Equal(t, 8*mib, retailBodyLimit("/v1/messages"))
-	t.Setenv("RETAIL_RESPONSES_IMAGE_TOTAL_MIB", "16")
-	require.Equal(t, 24*mib, retailBodyLimit("/v1/responses"))
+	require.Equal(t, int64(1<<20), retailBodyLimit("/v1/responses"))
 }

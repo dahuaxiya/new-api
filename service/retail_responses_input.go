@@ -21,7 +21,7 @@ import (
 func PrepareRetailResponsesInput(c *gin.Context, input, declaredTools common.RawMessage) error {
 	limit := retailBodyLimit("/v1/responses")
 	history := c.GetString("retail_previous_history")
-	if len(input) > limit {
+	if int64(len(input)) > limit {
 		return retailFieldError{"body_too_large", "input"}
 	}
 	lite := strings.EqualFold(c.GetHeader(retailCodexLiteHeader), "true")
@@ -60,7 +60,7 @@ func PrepareRetailResponsesInput(c *gin.Context, input, declaredTools common.Raw
 		if err != nil {
 			return err
 		}
-		if len(input) > limit {
+		if int64(len(input)) > limit {
 			return retailFieldError{"body_too_large", "input"}
 		}
 	}
@@ -156,7 +156,7 @@ func PrepareRetailResponsesInput(c *gin.Context, input, declaredTools common.Raw
 	if err != nil {
 		return err
 	}
-	if storage.Size() > int64(limit) {
+	if storage.Size() > limit {
 		return retailFieldError{"body_too_large", "body"}
 	}
 	raw, err := storage.Bytes()
@@ -193,7 +193,7 @@ func PrepareRetailResponsesInput(c *gin.Context, input, declaredTools common.Raw
 			return err
 		}
 	}
-	if len(raw) > limit {
+	if int64(len(raw)) > limit {
 		return retailFieldError{"body_too_large", "body"}
 	}
 	replacement, err := common.CreateBodyStorage(raw)
@@ -274,11 +274,12 @@ func retailCodexHistoryMessage(item gjson.Result) (common.RawMessage, error) {
 		return common.Marshal(map[string]string{"role": "assistant", "content": "Previously available tool definitions:\n" + tools.Raw})
 	case "image_generation_call":
 		result, prompt := item.Get("result"), item.Get("revised_prompt")
-		if item.Get("status").Str != "completed" || result.Type != gjson.String || (prompt.Exists() && prompt.Type != gjson.String) || len(result.Str) > base64.StdEncoding.EncodedLen(4<<20) {
+		// 整个 input 在进入历史转换前已校验大小；回放生成图不应有比直接上传更小的字节预算。
+		if item.Get("status").Str != "completed" || result.Type != gjson.String || (prompt.Exists() && prompt.Type != gjson.String) {
 			return nil, retailFieldError{"image_history_shape", "result"}
 		}
 		data, err := base64.StdEncoding.DecodeString(result.Str)
-		if err != nil || len(data) == 0 || len(data) > 4<<20 {
+		if err != nil || len(data) == 0 {
 			return nil, retailFieldError{"image_history_encoding", "result"}
 		}
 		// 生成结果可能是 SVG。把源码当普通文本保留，不执行 XML，也不加载外部资源。
@@ -289,7 +290,7 @@ func retailCodexHistoryMessage(item gjson.Result) (common.RawMessage, error) {
 		if err != nil || (format != "png" && format != "jpeg" && format != "webp") {
 			return nil, retailFieldError{"image_history_format", "result"}
 		}
-		// Responses 用 user/input_image 承载输入图片。原字节仍经过同一组总大小、像素和出站一致性检查。
+		// Responses 用 user/input_image 承载输入图片。重建后的正文仍检查总大小、像素和出站一致性。
 		return common.Marshal(retailCodexImageMessage(result.Str, format, "Previous image generation result.\n"+prompt.Str))
 	case "tool_search_call", "tool_search_output", "mcp_call", "mcp_list_tools", "mcp_approval_request", "mcp_approval_response", "local_shell_call", "local_shell_call_output", "agent_message":
 		// Codex 会回放工具搜索、MCP 和子代理的调用记录。价格守卫只认可计量的标准条目，
