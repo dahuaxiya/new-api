@@ -67,8 +67,11 @@ func (s *Store) Config() Policy {
 
 // Configure publishes both scopes together; an in-flight request from an older policy cannot write after disable.
 func (s *Store) Configure(p Policy) error {
-	if p.FailureKey < 0 || p.SessionKey < 0 || (p.Session != "" && p.SessionKey == 0) || strings.TrimSpace(p.Session) != p.Session || len(p.Session) > 128 || strings.IndexFunc(p.Session, unicode.IsControl) >= 0 {
-		return errors.New("请输入有效的会话 ID 和对应的 Key 编号")
+	if p.FailureKey < 0 || p.SessionKey < 0 {
+		return errors.New("Key 编号不能为负数")
+	}
+	if strings.TrimSpace(p.Session) != p.Session || len(p.Session) > 128 || strings.IndexFunc(p.Session, unicode.IsControl) >= 0 {
+		return errors.New("请输入有效的会话 ID")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

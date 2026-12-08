@@ -146,10 +146,10 @@ export function CommonLogMobileCard<TData>(props: {
       cacheWrite > 0)
 
   return (
-    <div className='min-w-0 space-y-2.5 text-sm leading-5'>
+    <div className='min-w-0 space-y-1.5 text-sm leading-5'>
       <div className='flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2'>
         {fields.model.visible && (
-          <div className='min-w-0 flex-[1_1_10rem]'>
+          <div className='min-w-0 flex-[1_1_7rem]'>
             <ModelBadge
               modelName={model.name}
               actualModel={model.actualModel}
@@ -165,17 +165,20 @@ export function CommonLogMobileCard<TData>(props: {
           </div>
         )}
       </div>
-      {displayable && reasoningEffortCell && (
-        <div className='flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1'>
-          <span className='text-muted-foreground text-xs'>
-            {t('Reasoning Effort')}
-          </span>
-          {flexRender(
-            reasoningEffortCell.column.columnDef.cell,
-            reasoningEffortCell.getContext()
-          )}
-        </div>
-      )}
+      {displayable &&
+        reasoningEffortCell &&
+        typeof other?.reasoning_effort === 'string' &&
+        other.reasoning_effort.trim() && (
+          <div className='flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1'>
+            <span className='text-muted-foreground text-xs'>
+              {t('Reasoning Effort')}
+            </span>
+            {flexRender(
+              reasoningEffortCell.column.columnDef.cell,
+              reasoningEffortCell.getContext()
+            )}
+          </div>
+        )}
       <div
         className='grid min-w-0 grid-cols-2 items-stretch gap-x-3'
         data-slot='log-time-and-timing'
@@ -236,20 +239,19 @@ export function CommonLogMobileCard<TData>(props: {
         groupCell ||
         visibleMetadata.length > 0 ||
         showGroupRatio) && (
-        <div className='grid min-w-0 grid-cols-2 gap-x-4 gap-y-0.5'>
-          {userCell &&
-            flexRender(userCell.column.columnDef.cell, userCell.getContext())}
+        <div className='flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5'>
+          {/* Give each filter its natural width. A long name moves to the next line
+              instead of losing all its space to the logo and multiplier in a half-width cell. */}
           {groupCell && (
-            <div className='flex min-w-0 items-center gap-2'>
-              <span className='text-muted-foreground shrink-0 text-xs'>
-                {t('Group')}
-              </span>
+            <div className='max-w-full min-w-0'>
               {flexRender(
                 groupCell.column.columnDef.cell,
                 groupCell.getContext()
               )}
             </div>
           )}
+          {userCell &&
+            flexRender(userCell.column.columnDef.cell, userCell.getContext())}
           {visibleMetadata.map((id) => {
             const field = fields[id]
             let fieldContent = <span className='truncate'>{field.value}</span>
@@ -264,7 +266,10 @@ export function CommonLogMobileCard<TData>(props: {
               )
             }
             return (
-              <div key={id} className='flex min-w-0 items-center gap-2'>
+              <div
+                key={id}
+                className='flex max-w-full min-w-0 items-center gap-1.5'
+              >
                 <span className='text-muted-foreground max-w-[40%] shrink-0 text-xs [overflow-wrap:anywhere]'>
                   {field.label}
                 </span>
@@ -285,7 +290,7 @@ export function CommonLogMobileCard<TData>(props: {
             )
           })}
           {showGroupRatio && (
-            <div className='text-muted-foreground col-span-2 [overflow-wrap:anywhere]'>
+            <div className='text-muted-foreground w-full [overflow-wrap:anywhere]'>
               {t('Group Ratio')}: {groupRatio}×
             </div>
           )}

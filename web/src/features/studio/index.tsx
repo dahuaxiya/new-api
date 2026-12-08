@@ -1470,7 +1470,7 @@ function StudioWorkspace(props: {
             </p>
           )}
           <div className='flex min-w-0 flex-wrap items-center gap-0.5 sm:gap-1'>
-            <div className='me-auto flex min-w-0 flex-1 items-center gap-0.5 sm:gap-1'>
+            <div className='me-auto flex min-w-0 flex-1 items-center gap-0.5 max-[380px]:basis-full sm:gap-1'>
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={

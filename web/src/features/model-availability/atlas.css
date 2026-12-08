@@ -148,3 +148,12 @@
     flex-basis: 100%;
   }
 }
+/* On a small phone the illustration takes the space needed for the status and time range. */
+@media (max-width: 430px) {
+  .atlas-intro img {
+    display: none;
+  }
+  .atlas-intro {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

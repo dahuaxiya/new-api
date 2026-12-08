@@ -529,8 +529,9 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const sensitiveVisible = useLogSensitiveVisibility()
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
   const other = parseLogOther(props.log.other)
-  const displayedGroup =
-    sensitiveVisible === false ? '••••' : props.log.group || other?.group
+  // Legacy hosting records may carry their group in other; retail receipts must identify the product.
+  const group = props.log.group || (!isRetailLog(other) && other?.group)
+  const displayedGroup = sensitiveVisible === false ? '••••' : group
   const typeConfig = getLogTypeConfig(props.log.type)
 
   const isViolation = isViolationFeeLog(other)
@@ -765,13 +766,14 @@ export function DetailsDialog(props: DetailsDialogProps) {
             />
           )}
 
-          {(props.log.group || other?.group) && (
+          {group && (
             <DetailRow
               label={t('Group')}
               value={
                 props.log.group && sensitiveVisible !== undefined ? (
                   <LogMetadataFilter
                     field='group'
+                    other={other}
                     value={props.log.group}
                     createdAt={props.log.created_at}
                     visible={sensitiveVisible}

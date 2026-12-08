@@ -23,6 +23,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react'
+import { useTranslation } from 'react-i18next'
 
 import { Main } from './main'
 import { PageFooterProvider } from './page-footer'
@@ -59,8 +60,13 @@ export type SectionPageLayoutProps = {
   description?: ReactNode
 }
 
-/** 组合页面标题、操作区和正文；可选描述与样式不改变既有页面布局。 */
+/**
+ * 为标题和操作预留独立空间；手机优先显示正文，页面说明仍可展开阅读。
+ * @param props 标题、操作、正文插槽及可选的页面级说明。
+ * @return 带滚动正文和独立分页区域的页面。
+ */
 export function SectionPageLayout(props: SectionPageLayoutProps) {
+  const { t } = useTranslation()
   const [footerContainer, setFooterContainer] = useState<HTMLDivElement | null>(
     null
   )
@@ -95,20 +101,30 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
               className={
                 props.stackActionsOnMobile
                   ? 'min-w-0 flex-1 max-sm:basis-full'
-                  : 'min-w-0 flex-1'
+                  : 'min-w-0 flex-1 max-sm:basis-32'
               }
             >
-              <h2 className='truncate text-base font-bold tracking-tight sm:text-lg'>
+              <h2 className='text-base font-bold tracking-tight break-words sm:truncate sm:text-lg'>
                 {title}
               </h2>
               {props.description && (
-                <p className='text-muted-foreground mt-2 text-sm leading-relaxed'>
-                  {props.description}
-                </p>
+                <>
+                  <details className='text-muted-foreground mt-1 text-xs sm:hidden'>
+                    <summary className='w-fit cursor-pointer py-1'>
+                      {t('Details')}
+                    </summary>
+                    <div className='pb-1 text-sm leading-relaxed'>
+                      {props.description}
+                    </div>
+                  </details>
+                  <div className='text-muted-foreground mt-2 hidden text-sm leading-relaxed sm:block'>
+                    {props.description}
+                  </div>
+                </>
               )}
             </div>
             {actions != null && (
-              <div className='flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2 sm:gap-x-4'>
+              <div className='flex max-w-full min-w-0 flex-wrap items-center gap-2 sm:shrink-0 sm:justify-end sm:gap-x-4'>
                 {actions}
               </div>
             )}

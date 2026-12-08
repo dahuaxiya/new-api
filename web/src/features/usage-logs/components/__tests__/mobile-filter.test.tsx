@@ -127,6 +127,7 @@ afterEach(async () => {
 it('applies the selected mobile date range directly and resets pagination while retaining filters', async () => {
   const router = await renderMobileFilter()
   const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Expand' }))
   await user.click(screen.getByRole('button', { name: /^\d{4}-\d{2}/ }))
   fireEvent.change(screen.getByLabelText('Start Time'), {
     target: { value: '2026-09-07T09:30' },
@@ -255,6 +256,8 @@ it('places the end action between Search and View on desktop', () => {
 it('collapses only date and statistics while keeping the right-hand quick actions visible', async () => {
   await renderMobileFilter()
   const user = userEvent.setup()
+  expect(screen.queryByText('Usage')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Expand' }))
   const date =
     screen
       .getByRole('button', { name: /^\d{4}-\d{2}/ })

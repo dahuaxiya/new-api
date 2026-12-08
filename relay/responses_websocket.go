@@ -241,6 +241,13 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 	request.ContentLength = int64(len(message))
 	request.Header.Set("Content-Type", "application/json")
 	apiErr = s.runner(request, requestID, func(c *gin.Context) *types.NewAPIError {
+		// Decide capture from this frame's ID, never from the previous turn on the same connection.
+		if parseErr == nil {
+			common.CaptureUsageSession(c, gjson.ParseBytes(create.Request.PromptCacheKey))
+			session = c.GetString(common.UsageSessionKey)
+		} else {
+			c.Set(common.UsageSessionKey, "")
+		}
 		if c.GetBool("retail_request") {
 			capture = relaycapture.Default.Begin(c)
 			capture.Input(message)
@@ -250,9 +257,6 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 		}
 		c.Request.Body = io.NopCloser(bytes.NewReader(create.Body))
 		c.Request.ContentLength = int64(len(create.Body))
-		// 每轮使用解包后的请求；连接上的上一轮不能决定本轮日志归属。
-		common.CaptureUsageSession(c, gjson.ParseBytes(create.Request.PromptCacheKey))
-		session = c.GetString(common.UsageSessionKey)
 		var callErr *types.NewAPIError
 		if c.GetBool("retail_request") {
 			callErr = s.runRetailCall(c, state, create)

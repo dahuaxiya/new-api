@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Search, X } from 'lucide-react'
-import { useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -34,6 +34,7 @@ interface LogsFilterComboboxProps {
   label: string
   value: string
   options: readonly string[]
+  renderOption?: (name: string) => ReactNode
   emptyText: string
   loading?: boolean
   masked?: boolean
@@ -165,16 +166,26 @@ export function LogsFilterCombobox(props: LogsFilterComboboxProps) {
       )}
       <ComboboxContent
         anchor={anchor}
-        className={cn('w-[max(var(--anchor-width),20rem)]', masking)}
+        className={cn(
+          'w-[max(var(--anchor-width),20rem)] max-w-[calc(100dvw-2rem)]',
+          masking
+        )}
       >
         <ComboboxList className='max-h-[min(17rem,var(--available-height))]'>
           {(name: string) => (
             <ComboboxItem
               key={name}
               value={name}
+              aria-label={
+                props.renderOption && !props.masked ? name : undefined
+              }
               className='min-h-8 cursor-pointer max-sm:min-h-10'
             >
-              <span className='min-w-0 [overflow-wrap:anywhere]'>{name}</span>
+              {!props.masked && props.renderOption ? (
+                props.renderOption(name)
+              ) : (
+                <span className='min-w-0 [overflow-wrap:anywhere]'>{name}</span>
+              )}
             </ComboboxItem>
           )}
         </ComboboxList>

@@ -60,6 +60,43 @@ func TestCaptureHTTP(t *testing.T) {
 	}
 }
 
+// TestSessionOnlyHTTP checks exact matching across key rotations and verifies unrelated requests remain readable and unobserved.
+func TestSessionOnlyHTTP(t *testing.T) {
+	previous := Default
+	Default = NewStore(t.TempDir())
+	t.Cleanup(func() { Default = previous })
+	require.NoError(t, Default.Configure(Policy{Session: "target"}))
+	for _, tc := range []struct {
+		id   string
+		key  int
+		want bool
+	}{{"target", 1, true}, {"target", 2, true}, {"target-other", 2, false}, {"", 1, false}, {"target", 0, false}} {
+		body := fmt.Sprintf(`{"prompt_cache_key":%q,"input":"hello"}`, tc.id)
+		router := gin.New()
+		router.Use(func(c *gin.Context) {
+			c.Set("retail_request", true)
+			c.Set("token_id", tc.key)
+			defer common.CleanupBodyStorage(c)
+			c.Next()
+		}, HTTP)
+		router.POST("/v1/responses", func(c *gin.Context) {
+			require.Equal(t, tc.want, Current(c) != nil)
+			raw, err := c.GetRawData()
+			require.NoError(t, err)
+			require.Equal(t, body, string(raw))
+			c.JSON(200, gin.H{"output": "ok"})
+		})
+		req := httptest.NewRequest("POST", "/v1/responses", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	records, err := Default.Records("sessions", "")
+	require.NoError(t, err)
+	rows := records.([]Meta)
+	require.Len(t, rows, 2)
+	require.ElementsMatch(t, []int{1, 2}, []int{rows[0].Key, rows[1].Key})
+}
+
 // TestRingExpiry checks the hundred-entry boundary, time expiry and traversal rejection on detail requests.
 func TestRingExpiry(t *testing.T) {
 	s := NewStore(t.TempDir())

@@ -12,7 +12,6 @@ export type Policy = {
   failures: boolean
   failure_key: number
   session: string
-  session_key: number
 }
 
 /** Edit a local draft. Closing the dialog discards changes that were never applied. */
@@ -26,9 +25,9 @@ export function Settings(props: { initial: Policy; onSaved: () => void }) {
     setSaving(true)
     try {
       await api.put('/api/log/capture', {
-        ...policy,
-        session: sessionOn ? policy.session : '',
-        session_key: sessionOn ? policy.session_key : 0,
+        failures: policy.failures,
+        failure_key: policy.failure_key,
+        session: sessionOn ? policy.session.trim() : '',
       })
       props.onSaved()
       toast.success(t('Capture settings applied'))
@@ -65,39 +64,21 @@ export function Settings(props: { initial: Policy; onSaved: () => void }) {
         <Switch checked={sessionOn} onCheckedChange={setSessionOn} />
       </label>
       {sessionOn && (
-        <div className='grid gap-2 sm:grid-cols-[1fr_2fr]'>
-          <label>
-            {t('API key number')}
-            <Input
-              type='number'
-              min={1}
-              value={policy.session_key || ''}
-              onChange={(e) =>
-                setPolicy({
-                  ...policy,
-                  session_key: Number(e.target.value),
-                })
-              }
-            />
-          </label>
-          <label>
-            {t('Session ID')}
-            <Input
-              value={policy.session}
-              maxLength={128}
-              onChange={(e) =>
-                setPolicy({ ...policy, session: e.target.value })
-              }
-            />
-          </label>
-        </div>
+        <label className='block text-sm'>
+          {t('Session ID')}
+          <Input
+            value={policy.session}
+            maxLength={128}
+            onChange={(e) => setPolicy({ ...policy, session: e.target.value })}
+          />
+        </label>
       )}
       <Button
         size='sm'
         disabled={
           saving ||
           policy.failure_key < 0 ||
-          (sessionOn && (!policy.session.trim() || policy.session_key <= 0))
+          (sessionOn && !policy.session.trim())
         }
         onClick={() => void save()}
       >

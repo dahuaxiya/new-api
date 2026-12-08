@@ -45,10 +45,10 @@ export function RetailProductPricing() {
   })
   return (
     <PublicLayout>
-      <div className='mx-auto w-full max-w-7xl space-y-6 px-4 py-8 sm:px-6 sm:py-10'>
-        <div className='space-y-3'>
+      <div className='mx-auto w-full max-w-7xl space-y-4 px-3 py-4 sm:space-y-6 sm:px-6 sm:py-10'>
+        <div className='space-y-1 sm:space-y-3'>
           <div className='flex flex-wrap items-start justify-between gap-3'>
-            <h1 className='text-3xl font-semibold tracking-tight sm:text-4xl'>
+            <h1 className='text-2xl font-semibold tracking-tight sm:text-4xl'>
               {t('Model catalog')}
             </h1>
             <Button

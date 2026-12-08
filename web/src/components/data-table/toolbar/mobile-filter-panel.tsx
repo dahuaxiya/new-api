@@ -32,14 +32,16 @@ type DataTableMobileFilterPanelProps = {
   children: ReactNode
   actions: ReactNode
   compact?: boolean
+  initiallyCollapsed?: boolean
   className?: string
 }
 
+/** Keep actions available while allowing dense list pages to start with the optional fields closed. */
 export function DataTableMobileFilterPanel(
   props: DataTableMobileFilterPanelProps
 ) {
   const { t } = useTranslation()
-  const [open, setOpen] = useState(true)
+  const [open, setOpen] = useState(!props.initiallyCollapsed)
 
   return (
     <Collapsible
@@ -55,7 +57,7 @@ export function DataTableMobileFilterPanel(
       <div
         className={cn(
           props.compact
-            ? 'grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-2'
+            ? 'grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-1'
             : 'flex items-center justify-end gap-1.5'
         )}
       >
@@ -87,7 +89,7 @@ export function DataTableMobileFilterPanel(
           className={cn(
             'flex items-center justify-end gap-1.5',
             props.compact &&
-              'min-w-0 flex-wrap [&>button]:h-auto [&>button]:min-h-9 [&>button]:max-w-full [&>button]:[overflow-wrap:anywhere] [&>button]:whitespace-normal'
+              'min-w-0 flex-wrap gap-1 [&>button]:h-auto [&>button]:min-h-9 [&>button]:max-w-full [&>button]:[overflow-wrap:anywhere] [&>button]:whitespace-normal'
           )}
         >
           {props.actions}

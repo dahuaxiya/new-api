@@ -431,7 +431,7 @@ export function useCommonLogsColumns(
     columns.push({
       accessorKey: 'group',
       header: t('Group'),
-      size: 140,
+      size: 160,
       /**
        * 桌面和手机共用此单元格，只有列表接口能精确查询的分组才可点击。
        * @param row 当前记录，分组优先取日志主字段。
@@ -445,6 +445,7 @@ export function useCommonLogsColumns(
           return (
             <LogMetadataFilter
               field='group'
+              other={parseLogOther(log.other)}
               value={log.group}
               createdAt={log.created_at}
               visible={sensitiveVisible}

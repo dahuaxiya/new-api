@@ -38,6 +38,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { groupSaleFactor } from '@/features/channels/retail-pricing-api'
 import { getGroups } from '@/features/users/api'
 import { useMediaQuery } from '@/hooks'
 import { getUserModels, getUserGroups } from '@/lib/api'
@@ -56,6 +57,7 @@ import {
   LogsFilterInput,
   LogsFilterToolbar,
 } from './logs-filter-toolbar'
+import { RetailLogGroup, useRetailLogCatalog } from './retail-log-group'
 import { useLogsViewScope, useUsageLogsContext } from './usage-logs-provider'
 
 const route = getRouteApi('/_authenticated/usage-logs/$section')
@@ -131,17 +133,18 @@ export function CommonLogsFilterBar<TData>(
   const queryClient = useQueryClient()
   const searchParams = route.useSearch()
   const { isAdminView: isAdmin } = useLogsViewScope()
+  const { retail, catalog } = useRetailLogCatalog()
   const { sensitiveVisible, setSensitiveVisible } = useUsageLogsContext()
   const fetchingLogs = useIsFetching({ queryKey: ['logs'] })
   const { data: adminGroups, isFetching: loadingAdminGroups } = useQuery({
     queryKey: ['groups'],
     queryFn: async () => requireServerSuccess(await getGroups()),
-    enabled: isAdmin,
+    enabled: isAdmin && !retail,
   })
   const { data: userGroups, isFetching: loadingUserGroups } = useQuery({
     queryKey: ['user-groups'],
     queryFn: async () => requireServerSuccess(await getUserGroups()),
-    enabled: !isAdmin,
+    enabled: !isAdmin && !retail,
   })
   const { data: models, isFetching: loadingModels } = useQuery({
     queryKey: ['usage-log-model-options'],
@@ -164,11 +167,23 @@ export function CommonLogsFilterBar<TData>(
     ]
   }, [models, modelRows])
   const groupOptions = useMemo(() => {
+    if (retail) {
+      // The catalog lists available choices; receipts also cover withdrawn groups.
+      const historical = modelRows
+        .map((row) => (row.original as { group?: string }).group)
+        .filter((name): name is string => !!name)
+      return [
+        ...new Set([
+          ...historical,
+          ...(catalog.data?.products ?? []).map((product) => product.name),
+        ]),
+      ].sort()
+    }
     const groups = isAdmin
       ? (adminGroups?.data ?? [])
       : Object.keys(userGroups?.data ?? {})
     return groups.filter((group) => group !== 'auto').sort()
-  }, [isAdmin, adminGroups, userGroups])
+  }, [retail, catalog.data, modelRows, isAdmin, adminGroups, userGroups])
 
   const searchState = useMemo<CommonLogDraft>(() => {
     const sourceValues = {
@@ -390,10 +405,36 @@ export function CommonLogsFilterBar<TData>(
     <LogsFilterField>
       <LogsFilterCombobox
         options={groupOptions}
+        renderOption={
+          retail
+            ? (name) => {
+                const product = catalog.data?.products.find(
+                  (entry) => entry.name === name
+                )
+                return (
+                  <RetailLogGroup
+                    name={name}
+                    product={product}
+                    factor={
+                      product?.models?.length
+                        ? groupSaleFactor(product)
+                        : undefined
+                    }
+                  />
+                )
+              }
+            : undefined
+        }
         label={t('Group')}
         emptyText={t('No group found.')}
         value={filters.group ?? ''}
-        loading={isAdmin ? loadingAdminGroups : loadingUserGroups}
+        loading={
+          retail
+            ? catalog.isFetching
+            : isAdmin
+              ? loadingAdminGroups
+              : loadingUserGroups
+        }
         masked={!sensitiveVisible}
         onChange={(value) => handleChange('group', value)}
         onSearch={(group) => handleApply({ ...filters, group })}

@@ -1774,8 +1774,8 @@ export function ParamOverrideEditorDialog(
         'Create request parameter override rules with a visual editor or raw JSON.'
       )}
       contentClassName='flex max-h-[min(90dvh,var(--dialog-available-height))] flex-col gap-0 p-0 sm:max-w-5xl'
-      headerClassName='border-b px-6 py-4'
-      footerClassName='border-t px-6 py-4'
+      headerClassName='border-b px-4 py-3 sm:px-6 sm:py-4'
+      footerClassName='border-t px-4 py-3 sm:px-6 sm:py-4'
       contentHeight='min(72vh, 720px)'
       bodyClassName='space-y-4'
       footer={
@@ -1830,7 +1830,7 @@ export function ParamOverrideEditorDialog(
             onValueChange={(v) =>
               setTemplatePresetKey(v || 'operations_default')
             }
-            className='h-8 w-[220px]'
+            className='h-8 w-[220px] max-w-full'
           />
           <Button
             type='button'
@@ -1880,9 +1880,9 @@ export function ParamOverrideEditorDialog(
               </p>
             </div>
           ) : (
-            <div className='flex h-full'>
+            <div className='flex flex-col sm:h-full sm:flex-row'>
               {/* Left sidebar */}
-              <div className='flex w-[280px] flex-shrink-0 flex-col border-r'>
+              <div className='flex min-w-0 flex-shrink-0 flex-col border-b sm:w-[280px] sm:border-r sm:border-b-0'>
                 <div className='flex items-center justify-between border-b px-3 py-2'>
                   <div className='flex items-center gap-2'>
                     <span className='text-sm font-medium'>{t('Rules')}</span>
@@ -1928,7 +1928,7 @@ export function ParamOverrideEditorDialog(
                   </div>
                 </div>
 
-                <ScrollArea className='flex-1'>
+                <ScrollArea className='max-sm:max-h-36 max-sm:overflow-y-auto sm:flex-1'>
                   <div className='flex flex-col gap-1 px-3 pb-3'>
                     {filteredOperations.length === 0 ? (
                       <p className='text-muted-foreground py-4 text-center text-xs'>

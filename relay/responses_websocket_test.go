@@ -726,7 +726,7 @@ func TestRetailCaptureOnLiveWebSocket(t *testing.T) {
 		require.Contains(t, string(body), "response.completed")
 	}
 	turn()
-	require.NoError(t, store.Configure(relaycapture.Policy{Session: "example", SessionKey: 17}))
+	require.NoError(t, store.Configure(relaycapture.Policy{Session: "example"}))
 	turn()
 	require.Eventually(t, func() bool { r, _ := store.Records("sessions", ""); return len(r.([]relaycapture.Meta)) == 1 }, time.Second, 10*time.Millisecond)
 	require.NoError(t, store.Configure(relaycapture.Policy{}))

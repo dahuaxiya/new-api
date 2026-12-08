@@ -508,16 +508,19 @@ type LogFilter struct {
 }
 
 // apply 将日志筛选条件应用到查询，调用方负责限制可访问的用户范围。
-func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
-	var err error
+func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, logProductNames, error) {
+	names, err := readLogProductNames(tx.Statement.Context)
+	if err != nil {
+		return nil, nil, err
+	}
 	if f.Type != LogTypeUnknown {
 		tx = tx.Where("logs.type = ?", f.Type)
 	}
 	if tx, err = applyExplicitLogTextFilter(tx, "logs.model_name", f.ModelName); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if tx, err = applyExplicitLogTextFilter(tx, "logs.username", f.Username); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if f.TokenName != "" {
 		tx = tx.Where("logs.token_name = ?", f.TokenName)
@@ -541,13 +544,14 @@ func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
 		tx = tx.Where("logs.channel_id = ?", f.Channel)
 	}
 	if f.Group != "" {
-		tx = tx.Where("logs."+logGroupCol+" = ?", f.Group)
+		tx = names.filter(tx, f.Group)
 	}
-	return tx, nil
+	return tx, names, nil
 }
 
+// GetAllLogs resolves public product names on the returned page without changing saved receipts.
 func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int64, err error) {
-	tx, err := filter.apply(LOG_DB)
+	tx, names, err := filter.apply(LOG_DB)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -569,6 +573,7 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 
 	channelIds := types.NewSet[int]()
 	for _, log := range logs {
+		names.display(log)
 		if log.ChannelId != 0 {
 			channelIds.Add(log.ChannelId)
 		}
@@ -612,8 +617,9 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 
 const logSearchCountLimit = 10000
 
+// GetUserLogs applies the same group semantics within the authenticated user's rows.
 func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*Log, total int64, err error) {
-	tx, err := filter.apply(LOG_DB.Where("logs.user_id = ?", userId))
+	tx, names, err := filter.apply(LOG_DB.Where("logs.user_id = ?", userId))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -632,6 +638,9 @@ func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*L
 		return nil, 0, common.NewMessage("Failed to query logs")
 	}
 
+	for _, log := range logs {
+		names.display(log)
+	}
 	formatUserLogs(logs, startIdx)
 	return logs, total, err
 }
@@ -640,7 +649,7 @@ func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*L
 // administrator with role sees it. Rows are read one at a time, so an export
 // never holds the whole result in memory.
 func StreamAllLogs(ctx context.Context, filter LogFilter, role int, fn func(*Log) error) error {
-	tx, err := filter.apply(LOG_DB.WithContext(ctx))
+	tx, names, err := filter.apply(LOG_DB.WithContext(ctx))
 	if err != nil {
 		return err
 	}
@@ -650,6 +659,7 @@ func StreamAllLogs(ctx context.Context, filter LogFilter, role int, fn func(*Log
 	}
 	channelNames := make(map[int]string)
 	return streamLogs(tx, "logs.created_at desc, logs.id desc", func(log *Log) error {
+		names.display(log)
 		if log.ChannelId != 0 {
 			name, ok := channelNames[log.ChannelId]
 			if !ok {
@@ -668,12 +678,13 @@ func StreamAllLogs(ctx context.Context, filter LogFilter, role int, fn func(*Log
 // StreamUserLogs is StreamAllLogs for one user's own logs, shaped like the
 // user log list.
 func StreamUserLogs(ctx context.Context, userId int, filter LogFilter, fn func(*Log) error) error {
-	tx, err := filter.apply(LOG_DB.WithContext(ctx).Where("logs.user_id = ?", userId))
+	tx, names, err := filter.apply(LOG_DB.WithContext(ctx).Where("logs.user_id = ?", userId))
 	if err != nil {
 		return err
 	}
 	count := 0
 	return streamLogs(tx, "logs.id desc", func(log *Log) error {
+		names.display(log)
 		count++
 		log.Id = count
 		log.ChannelName = ""
@@ -751,8 +762,12 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 		rpmTpmQuery = rpmTpmQuery.Where("channel_id = ?", channel)
 	}
 	if group != "" {
-		tx = tx.Where(logGroupCol+" = ?", group)
-		rpmTpmQuery = rpmTpmQuery.Where(logGroupCol+" = ?", group)
+		names, err := readLogProductNames(tx.Statement.Context)
+		if err != nil {
+			return stat, err
+		}
+		tx = names.filter(tx, group)
+		rpmTpmQuery = names.filter(rpmTpmQuery, group)
 	}
 
 	if sessionID != "" {

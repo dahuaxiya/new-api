@@ -117,6 +117,7 @@ function UsernameFixture({ mobile }: { mobile: boolean }) {
   )
 }
 
+/** Render a real log toolbar against site-specific group and model fixtures. */
 async function renderFilter(
   initialEntry = '/usage-logs/common',
   groups: Record<string, { desc: string; ratio: number }> | null = {
@@ -124,9 +125,26 @@ async function renderFilter(
     premium: { desc: '', ratio: 2 },
   },
   models: string[] | null = ['gpt-6.2-astra', 'claude-opus-5-5'],
-  userLayout?: 'desktop' | 'mobile'
+  userLayout?: 'desktop' | 'mobile',
+  retail = false
 ) {
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/retail/catalog') {
+      return {
+        data: {
+          success: true,
+          data: {
+            products: [
+              {
+                id: 'p1',
+                name: 'gpt-50x',
+                models: [{ id: 'gpt-6.2-astra', sale_factor: '0.282' }],
+              },
+            ],
+          },
+        },
+      }
+    }
     if (url === '/api/user/models') {
       if (models === null) throw new Error('Models unavailable')
       return { data: { success: true, data: models } }
@@ -163,6 +181,7 @@ async function renderFilter(
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
+  if (retail) client.setQueryData(['status'], { site_mode: 'retail' })
   render(
     <QueryClientProvider client={client}>
       <RouterProvider router={router} />
@@ -213,6 +232,26 @@ it('loads personal groups and filters choices without submitting until Search', 
   )
   expect(api.get).toHaveBeenCalledWith('/api/user/self/groups')
   expect(api.get).not.toHaveBeenCalledWith('/api/group/')
+})
+
+it('offers retail product names and submits the selected name', async () => {
+  const router = await renderFilter(
+    undefined,
+    { retail: { desc: '', ratio: 1 } },
+    undefined,
+    undefined,
+    true
+  )
+  await userEvent.click(screen.getByRole('combobox', { name: 'Group' }))
+  const option = await screen.findByRole('option', { name: 'gpt-50x' })
+  expect(within(option).getByText('×0.282')).toBeVisible()
+  expect(within(option).getByTitle('OpenAI')).toBeInTheDocument()
+  await userEvent.click(option)
+  await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+  await waitFor(() =>
+    expect(router.state.location.search.group).toBe('gpt-50x')
+  )
+  expect(api.get).not.toHaveBeenCalledWith('/api/user/self/groups')
 })
 
 it('loads all groups in the administrator view', async () => {

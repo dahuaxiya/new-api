@@ -13,6 +13,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useMediaQuery } from '@/hooks'
 import { api } from '@/lib/api'
 import { formatDateTimeStr } from '@/lib/format'
 
@@ -34,6 +35,7 @@ const endpoint = '/api/log/capture'
 /** Show the failure ring first. Only the explicitly selected sample loads its private body. */
 export function FailureLogs() {
   const { t } = useTranslation()
+  const narrow = useMediaQuery('(max-width: 639px)')
   const [group, setGroup] = useState('failures')
   const [filter, setFilter] = useState('')
   const [selected, select] = useState<Entry>()
@@ -66,7 +68,9 @@ export function FailureLogs() {
         'Each list keeps the latest 100 samples for up to seven days.'
       )}
     >
-      <SectionPageLayout.Title>{t('Request and response logs')}</SectionPageLayout.Title>
+      <SectionPageLayout.Title>
+        {t('Request and response logs')}
+      </SectionPageLayout.Title>
       <SectionPageLayout.Actions>
         <Button
           variant='outline'
@@ -140,7 +144,38 @@ export function FailureLogs() {
               onRetry={() => void list.refetch()}
             />
           )}
-          {list.isSuccess && (
+          {list.isSuccess && narrow && rows.length > 0 && (
+            <ul className='divide-y rounded-lg border'>
+              {rows.map((r) => (
+                <li
+                  key={r.id}
+                  className='grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 px-3 py-2'
+                >
+                  <time
+                    className='text-muted-foreground text-xs'
+                    dateTime={r.time}
+                  >
+                    {formatDateTimeStr(new Date(r.time))}
+                  </time>
+                  <Badge variant={r.failed ? 'destructive' : 'outline'}>
+                    {r.status} · {r.failed ? t('Failed') : t('Success')}
+                  </Badge>
+                  <div className='min-w-0'>
+                    <p className='truncate font-mono text-xs'>
+                      {r.request_id || '—'}
+                    </p>
+                    <p className='text-muted-foreground truncate text-xs'>
+                      {r.path}
+                    </p>
+                  </div>
+                  <Button variant='outline' size='sm' onClick={() => select(r)}>
+                    {t('View details')}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {list.isSuccess && (!narrow || !rows.length) && (
             <StaticDataTable
               data={rows}
               getRowKey={(r) => r.id}
@@ -238,6 +273,15 @@ export function FailureLogs() {
               description={selected.request_id}
               contentClassName='sm:max-w-4xl'
             >
+              {/* 手机列表省略的定位信息放回详情；只在用户点开后加载请求正文。 */}
+              <dl className='mb-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm sm:hidden'>
+                <dt>{t('API key number')}</dt>
+                <dd>#{selected.key}</dd>
+                <dt>{t('Session ID')}</dt>
+                <dd className='break-all'>{selected.session || '—'}</dd>
+                <dt>{t('Path')}</dt>
+                <dd className='break-all'>{selected.path}</dd>
+              </dl>
               <SampleDetail group={group} id={selected.id} />
             </Dialog>
           )}

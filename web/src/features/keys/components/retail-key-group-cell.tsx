@@ -42,9 +42,11 @@ import { useApiKeys } from './api-keys-provider'
  * @param product 当前可见的调用分组及其模型列表。
  * @return 单一厂商的信息；混合分组或无法确认时返回 null。
  */
-function groupProvider(product: RetailCatalog['products'][number]) {
+function groupProvider(
+  product: Pick<RetailCatalog['products'][number], 'name' | 'models'>
+) {
   // 空分组没有模型可供核对，只接受明确的品牌前缀，不根据任意自定义名称猜测。
-  if (!product.models.length) {
+  if (!product.models?.length) {
     const family = product.name
       .trim()
       .match(
@@ -189,7 +191,7 @@ export function RetailFactorBadge({ factor }: { factor?: string }) {
 export function RetailGroupIcon({
   product,
 }: {
-  product: RetailCatalog['products'][number]
+  product: Pick<RetailCatalog['products'][number], 'name' | 'models'>
 }) {
   const provider = groupProvider(product)
   return (

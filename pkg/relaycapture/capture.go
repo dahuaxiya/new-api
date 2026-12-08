@@ -156,11 +156,21 @@ type Trace struct {
 	rejection               string
 }
 
-// Begin takes a policy snapshot for this authenticated request; scoped capture always binds a client session to a key.
+// matchesSession requires an exact nonempty ID; older clients may still restrict capture to one authenticated key.
+func (p *Policy) matchesSession(session string, key int) bool {
+	return session != "" && p.Session == session && key > 0 && (p.SessionKey == 0 || p.SessionKey == key)
+}
+
+// Begin takes a snapshot for an authenticated turn. Session-only rules must match before using a capture slot.
 func (s *Store) Begin(c *gin.Context) *Trace {
 	p := s.policy.Load()
+	return s.begin(c, p, c.GetString(common.UsageSessionKey))
+}
+
+// begin uses the same snapshot for admission and completion; an administrative change invalidates in-flight samples.
+func (s *Store) begin(c *gin.Context, p *Policy, session string) *Trace {
 	key := c.GetInt("token_id")
-	if p == nil || key <= 0 || !((p.Failures && (p.FailureKey == 0 || p.FailureKey == key)) || (p.Session != "" && p.SessionKey == key)) {
+	if p == nil || key <= 0 || !((p.Failures && (p.FailureKey == 0 || p.FailureKey == key)) || p.matchesSession(session, key) || (p.Session != "" && p.SessionKey == key)) {
 		return nil
 	}
 	select {
@@ -233,7 +243,7 @@ func (t *Trace) Finish(session string, status int) {
 	t.meta.Status = status
 	t.meta.Session = session
 	failure := t.meta.Failed && t.policy.Failures && (t.policy.FailureKey == 0 || t.policy.FailureKey == t.meta.Key)
-	match := session != "" && session == t.policy.Session && t.meta.Key == t.policy.SessionKey
+	match := t.policy.matchesSession(session, t.meta.Key)
 	if !failure && !match {
 		return
 	}
@@ -322,7 +332,29 @@ func HTTP(c *gin.Context) {
 		c.Next()
 		return
 	}
-	t := Default.Begin(c)
+	p := Default.policy.Load()
+	key := c.GetInt("token_id")
+	sessionHint := c.GetString(common.UsageSessionKey)
+	// Responses sets its usage label downstream. For an ID-only rule, inspect the original
+	// JSON first so unrelated requests never occupy a diagnostic slot or spool responses.
+	// Restore a fresh reader even on a non-match: GetBodyStorage consumes the original body.
+	if p != nil && key > 0 && p.Session != "" && p.SessionKey == 0 && sessionHint == "" &&
+		!(p.Failures && (p.FailureKey == 0 || p.FailureKey == key)) &&
+		(c.Request.URL.Path == "/v1/responses" || c.Request.URL.Path == "/v1/responses/compact") &&
+		c.Request.Body != nil && strings.HasPrefix(c.ContentType(), "application/json") {
+		if bs, err := common.GetBodyStorage(c); err == nil {
+			if r, err := bs.NewReader(); err == nil {
+				c.Request.Body = r
+				defer r.Close()
+				if body, err := bs.Bytes(); err == nil {
+					if sid := gjson.GetBytes(body, "prompt_cache_key"); sid.Type == gjson.String {
+						sessionHint = sid.Str
+					}
+				}
+			}
+		}
+	}
+	t := Default.begin(c, p, sessionHint)
 	if t == nil {
 		c.Next()
 		return
@@ -351,7 +383,10 @@ func HTTP(c *gin.Context) {
 	defer func() {
 		c.Writer = old
 		session := c.GetString(common.UsageSessionKey)
-		if session == "" && t.policy.Session != "" && t.meta.Key == t.policy.SessionKey && !t.input.large() {
+		if session == "" && t.policy.matchesSession(sessionHint, key) {
+			session = sessionHint
+		}
+		if session == "" && t.policy.Session != "" && !t.input.large() {
 			sid := gjson.GetBytes(t.input.buf.Bytes(), "prompt_cache_key")
 			if sid.Type == gjson.String && sid.Str == t.policy.Session {
 				session = sid.Str

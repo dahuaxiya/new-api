@@ -153,6 +153,7 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
       <Drawer open={mobileFiltersOpen} onOpenChange={setMobileFiltersOpen}>
         <DataTableMobileFilterPanel
           compact={props.compactMobile}
+          initiallyCollapsed={props.compactMobile}
           className={props.className}
           actions={
             <>

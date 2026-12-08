@@ -24,6 +24,10 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
+import { isRetailLog } from '../lib/log-billing'
+import type { LogOtherData } from '../types'
+import { RetailLogGroup, recordedGroupFactor } from './retail-log-group'
+
 /**
  * 点击日志中记录的值时只替换对应条件，保留用户选择的其他条件。
  * @param props field 和 value 对应列表接口的真实筛选字段，children 可显示昵称或缩略文本。
@@ -96,6 +100,7 @@ export function LogFilterValue(props: {
  */
 export function LogMetadataFilter(props: {
   field: 'group' | 'sessionId'
+  other?: LogOtherData | null
   value?: string
   createdAt: number
   visible: boolean
@@ -119,15 +124,24 @@ export function LogMetadataFilter(props: {
           : 'h-auto items-baseline whitespace-normal'
       )}
     >
-      <Icon aria-hidden='true' className='size-3 self-center' />
-      <span
-        className={cn(
-          props.inlineLabel ? 'truncate' : 'break-all',
-          props.field === 'sessionId' && 'font-mono'
-        )}
-      >
-        {props.value}
-      </span>
+      {props.field === 'group' && isRetailLog(props.other ?? null) ? (
+        <RetailLogGroup
+          name={props.value}
+          factor={recordedGroupFactor(props.other ?? null)}
+        />
+      ) : (
+        <>
+          <Icon aria-hidden='true' className='size-3 self-center' />
+          <span
+            className={cn(
+              props.inlineLabel ? 'truncate' : 'break-all',
+              props.field === 'sessionId' && 'font-mono'
+            )}
+          >
+            {props.value}
+          </span>
+        </>
+      )}
     </LogFilterValue>
   )
 }
