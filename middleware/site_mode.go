@@ -17,7 +17,8 @@ func SiteBoundary() gin.HandlerFunc {
 			strings.HasPrefix(path, "/api/gpt-quota/") ||
 			strings.HasPrefix(path, "/api/vm2api/onboarding") || path == "/api/gpt-hosting/admin"
 		retail := strings.HasPrefix(path, "/api/retail/") ||
-			strings.HasPrefix(path, "/api/wallet/alipay/") || path == "/api/user/alipay/query"
+			strings.HasPrefix(path, "/api/wallet/alipay/") || path == "/api/user/alipay/query" ||
+			path == "/api/user/wallet/vibe-points" || strings.HasPrefix(path, "/api/user/wallet/vibe-points/")
 		if (common.IsRetailSite() && hosting) || (!common.IsRetailSite() && retail) {
 			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"success": false, "message": "Not found"})
 			return

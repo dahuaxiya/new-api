@@ -356,6 +356,7 @@ func migrateDB() error {
 		&HostingPlan{},
 		&HostingOrder{},
 		&WalletPayment{},
+		&VibePointExchange{},
 		&RetailCharge{},
 		&RetailWalletMovement{},
 		&RetailAttempt{},

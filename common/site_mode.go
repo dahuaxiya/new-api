@@ -32,7 +32,7 @@ func ValidateSiteMode() error {
 		if os.Getenv("GPT_HOSTING_ENABLED") == "true" {
 			return fmt.Errorf("GPT_HOSTING_ENABLED must be false on a retail site")
 		}
-	} else if os.Getenv("RETAIL_RELAY_CONFIG") != "" || os.Getenv("ALIPAY_WALLET_CONFIG") != "" {
+	} else if os.Getenv("RETAIL_RELAY_CONFIG") != "" || os.Getenv("ALIPAY_WALLET_CONFIG") != "" || os.Getenv("ALIPAY_VIBE_CONFIG") != "" || os.Getenv("ALIPAY_VIBE_QUOTA_PER_POINT") != "" {
 		return fmt.Errorf("retail supply and wallet payment require SITE_MODE=retail")
 	}
 	return ValidateSiteSSO()

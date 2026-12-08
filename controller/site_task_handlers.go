@@ -15,6 +15,7 @@ const (
 	siteTaskHosting        = "hosting_maintenance"
 	siteTaskHostingPayment = "hosting_payment_reconcile"
 	siteTaskRelayRecovery  = "retail_relay_recovery"
+	siteTaskVibePoints     = "vibe_points_reconcile"
 	siteTaskWalletPayment  = "wallet_payment_reconcile"
 )
 
@@ -35,6 +36,7 @@ func registerSiteTasks() {
 		service.RegisterSystemTaskHandler(retailOfficialPricesHandler{})
 		service.RegisterSystemTaskHandler(retailModelsHandler{})
 		service.RegisterSystemTaskHandler(siteTaskHandler{kind: siteTaskWalletPayment})
+		service.RegisterSystemTaskHandler(siteTaskHandler{kind: siteTaskVibePoints})
 		service.RegisterSystemTaskHandler(siteTaskHandler{kind: siteTaskRelayRecovery})
 		return
 	}
@@ -51,6 +53,10 @@ func (h siteTaskHandler) Enabled() bool {
 	if h.kind == siteTaskRelayRecovery {
 		// 视频钱包与日志按稳定订单号分别恢复；同步请求仍由模型层判断能否跨库处理。
 		return common.IsRetailSite() && model.DB != nil && model.LOG_DB != nil
+	}
+	if h.kind == siteTaskVibePoints {
+		client, _ := vibePointSettings()
+		return client != nil
 	}
 	if h.kind == siteTaskWalletPayment {
 		if !common.IsRetailSite() {
@@ -74,7 +80,7 @@ func (h siteTaskHandler) Enabled() bool {
 
 // Interval 保留原有扫描节奏；一次任务完成后至少等待此间隔再调度。
 func (h siteTaskHandler) Interval() time.Duration {
-	if h.kind == siteTaskWalletPayment || h.kind == siteTaskRelayRecovery {
+	if h.kind == siteTaskVibePoints || h.kind == siteTaskWalletPayment || h.kind == siteTaskRelayRecovery {
 		return time.Minute
 	}
 	return 30 * time.Second
@@ -181,6 +187,18 @@ func (h siteTaskHandler) Run(parent context.Context, task *model.SystemTask, run
 				break
 			}
 			runErr = process(orders[i].ID, func(ctx context.Context) error { return reconcileHostingAlipayOrder(ctx, client, &orders[i]) })
+		}
+	case siteTaskVibePoints:
+		client, _ := vibePointSettings()
+		var rows []model.VibePointExchange
+		// 跳过刚创建的在途单。分批按主键轮转，长期未决单不会挡住后面的买家。
+		runErr = model.DB.WithContext(ctx).Where("merchant = ? AND status = ? AND updated_at < ? AND id > ?", client.Merchant(), "pending", time.Now().Add(-time.Minute).Unix(), state.Cursor).Order("id").Limit(25).Find(&rows).Error
+		count = len(rows)
+		for i := range rows {
+			if runErr != nil {
+				break
+			}
+			runErr = process(rows[i].ID, func(ctx context.Context) error { return resolveVibeExchange(ctx, client, &rows[i], false) })
 		}
 	case siteTaskWalletPayment:
 		client, _ := walletAlipayClient()

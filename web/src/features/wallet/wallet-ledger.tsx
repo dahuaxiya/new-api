@@ -35,6 +35,7 @@ const names = {
   topup: 'Balance top-up',
   other_topup: 'Balance top-up',
   redeem: 'Code redemption',
+  vibe_redeem: 'Points exchanged for API credit',
   referral: 'Referral transfer',
   adjustment: 'Balance adjustment',
 } as const
@@ -63,7 +64,7 @@ const filters = {
   All: Object.keys(names),
   Spending: ['settle'],
   'Awaiting settlement': ['pending'],
-  Credits: ['topup', 'other_topup', 'redeem', 'referral'],
+  Credits: ['topup', 'other_topup', 'redeem', 'vibe_redeem', 'referral'],
   Adjustments: ['adjustment'],
 }
 

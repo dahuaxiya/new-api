@@ -21,6 +21,8 @@ func TestSiteBoundary(t *testing.T) {
 		{"POST", "/api/retail/admin/charges/:id/refund", "/api/retail/admin/charges/abc/refund", "retail"},
 		{"POST", "/api/wallet/alipay/notify", "/api/wallet/alipay/notify", "retail"},
 		{"POST", "/api/user/alipay/query", "/api/user/alipay/query", "retail"},
+		{"GET", "/api/user/wallet/vibe-points", "/api/user/wallet/vibe-points", "retail"},
+		{"POST", "/api/user/wallet/vibe-points/redeem", "/api/user/wallet/vibe-points/redeem", "retail"},
 		{"POST", "/api/user/wallet", "/api/user/wallet", ""},
 	}
 	for _, mode := range []string{"hosting", "retail"} {
@@ -46,7 +48,7 @@ func TestSiteBoundary(t *testing.T) {
 
 // TestSiteConfiguration 确认旧部署默认托管，新中转部署不能误挂托管凭据和授权配置。
 func TestSiteConfiguration(t *testing.T) {
-	keys := []string{"SITE_MODE", "GPT_HOSTING_ENABLED", "GPT_QUOTA_CONFIG", "VM2API_INSTANCES_CONFIG", "ALIPAY_HOSTING_CONFIG", "RETAIL_RELAY_CONFIG", "ALIPAY_WALLET_CONFIG"}
+	keys := []string{"SITE_MODE", "GPT_HOSTING_ENABLED", "GPT_QUOTA_CONFIG", "VM2API_INSTANCES_CONFIG", "ALIPAY_HOSTING_CONFIG", "RETAIL_RELAY_CONFIG", "ALIPAY_WALLET_CONFIG", "ALIPAY_VIBE_CONFIG", "ALIPAY_VIBE_QUOTA_PER_POINT"}
 	for _, key := range keys {
 		t.Setenv(key, "")
 	}
@@ -57,7 +59,7 @@ func TestSiteConfiguration(t *testing.T) {
 	for _, mode := range []string{"hosting", "retail"} {
 		t.Setenv("SITE_MODE", mode)
 		require.NoError(t, common.ValidateSiteMode())
-		invalid := []string{"RETAIL_RELAY_CONFIG", "ALIPAY_WALLET_CONFIG"}
+		invalid := []string{"RETAIL_RELAY_CONFIG", "ALIPAY_WALLET_CONFIG", "ALIPAY_VIBE_CONFIG", "ALIPAY_VIBE_QUOTA_PER_POINT"}
 		if mode == "retail" {
 			invalid = []string{"GPT_HOSTING_ENABLED", "GPT_QUOTA_CONFIG", "VM2API_INSTANCES_CONFIG", "ALIPAY_HOSTING_CONFIG"}
 		}

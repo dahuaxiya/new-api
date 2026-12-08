@@ -19,6 +19,14 @@ For commercial licensing, please contact support@quantumnous.com
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
+  // 积分兑换提示由回执状态决定，需保留动态翻译键。
+  'Points exchanged for API credit',
+  'Point exchange failed',
+  'Point exchange pending',
+  'No point exchange was found',
+  'Vibe Pay points are temporarily unavailable',
+  'Check exchange result',
+  'Exchange for API credit',
   // 切站按钮按站点类型选择文案，在此登记以保留翻译同步。
   'Hosting site',
   'Account hosting',

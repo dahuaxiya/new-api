@@ -31,6 +31,7 @@ import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
 import { getCurrencyDisplay } from '@/lib/currency'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { AffiliateRewardsCard } from './components/affiliate-rewards-card'
 import { BillingHistoryDialog } from './components/dialogs/billing-history-dialog'
@@ -38,6 +39,7 @@ import { CreemConfirmDialog } from './components/dialogs/creem-confirm-dialog'
 import { PaymentConfirmDialog } from './components/dialogs/payment-confirm-dialog'
 import { TransferDialog } from './components/dialogs/transfer-dialog'
 import { RechargeFormCard } from './components/recharge-form-card'
+import { VibePoints } from './components/vibe-points'
 import { DEFAULT_DISCOUNT_RATE, PAYMENT_TYPES } from './constants'
 import {
   useTopupInfo,
@@ -99,6 +101,7 @@ export function Wallet(props: WalletProps) {
 /** 中转站仅管理本站钱包和订单；旧托管分区链接回落到余额页。 */
 function RetailWallet(props: WalletProps) {
   const { t } = useTranslation()
+  const buyer = useAuthStore((s) => s.auth.user?.id)
   const [tab, setTab] = useState(
     props.initialTab === 'referral' ? 'referral' : 'balance'
   )
@@ -353,6 +356,9 @@ function RetailWallet(props: WalletProps) {
           >
             <TabsContent value='balance'>
               <div id='wallet-add-funds' className='scroll-mt-4'>
+                {buyer && (
+                  <VibePoints key={buyer} buyer={buyer} onCredit={fetchUser} />
+                )}
                 <RechargeFormCard
                   topupInfo={topupInfo}
                   presetAmounts={presetAmounts}

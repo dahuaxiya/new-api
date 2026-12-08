@@ -181,6 +181,16 @@ ALIPAY_WALLET_CONFIG=/run/new-api/alipay-wallet.json
 
 本轮未配置真实商户、未发起真实付款；本地签名、回调、防重测试与浏览器模拟页面不能替代真实支付验收。
 
+## Vibe Pay 积分包
+
+零售钱包的「余额充值」页支持支付宝[直连模式](https://aipay.alipay.com/docs/vibe-pay/nowpay/direct/nowpay-direct.md)。固定商品 `DIRECT_fb982ccdc23f36ae99d01f75971bfd4d`，受益人是当前登录账号的十进制用户 ID。商户应用须拥有这个商品的 `alipay.aipay.nowpaydirect.*` 调用权限；普通电脑 / 手机网站支付签约不能证明该权限。
+
+- **商品访问 URL**：[萝卜钱包充值页](https://luobo.world/wallet/recharge)，需要登录。商品定价为 **1 积分兑 ¥1 API 调用额度**；使用默认 `QuotaPerUnit=500000` 时，对应 `ALIPAY_VIBE_QUOTA_PER_POINT=500000`。
+- **启用**：在 `SITE_MODE=retail` 的服务进程配置 `ALIPAY_VIBE_QUOTA_PER_POINT`（正整数，1 积分兑多少**内部钱包 quota**，不是人民币元）。每积分对应的人民币调用额度 = 此值 / 本站 `QuotaPerUnit`。没有默认兑换价。商品如果有独立商户应用，再设置 `ALIPAY_VIBE_CONFIG`（格式及文件权限同上）；否则沿用 `ALIPAY_WALLET_CONFIG`。核对商品、商户、正式环境、销售开关和站点支付声明后重启生效。生产钱包拒绝沙箱商户。
+- **购买**：`GET /api/user/wallet/vibe-points` 查 `charge.query` 和 `quota.query`。仅展示已启用的 `QUANTITY / POINT` 商品档位；`POST .../purchase` 传 `sku_id` 和 UUID `intent`，以 `purchase.create` 获取手机购买链接和扫码入口。不同用户的意图隔离；超时用原意图重试。支付完成后刷新积分，以支付宝返回的余额为准。创建链接、页面回跳、查询到积分都不增加站内余额。
+- **兑换**：用户确认积分数和调用额度后，`POST .../redeem` 传 `intent`、`points`、页面展示的 `rate`。服务端验证当前报价后冻结订单，再以 `quota.verify` 核销；已验签的 `SUCCEEDED`、`POINT` 和原扣减数量匹配才发放额度。先保存成功回执，钱包余额、流水和入账状态再同事务提交。即使当时钱包已满，释放空间后也能直接凭已保存回执入账。积分兑换不可撤销；后续 API 调用按原钱包计费，不再核销积分。
+- **补查与停售**：仅传原 `intent` 可以查单。`vibe_points_reconcile` 在零售站任务执行进程每分钟分批补查未决单（每批至多 25 笔），使用 `quota.refresh`；明确未找到才用原号、原数量和原原因重试。签名错误、网络超时、处理中、钱包达到上限均不入账。可在钱包释放空间后用原单恢复，不要人工再建一笔。停售移除兑换率，保留原商户配置和任务执行进程，直至未决单清零。
+
 ## root 账务 API
 
 仅允许 root 门户会话；个人访问令牌和普通 API Key 不能调用。写操作还应用同源保护与请求频率限制。使用正常登录的管理会话，不把会话或上游凭据写进脚本示例。
