@@ -1,5 +1,4 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { QRCodeSVG } from 'qrcode.react'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -189,10 +188,13 @@ export function VibePoints({
       )}
       {link && (
         <div className='grid justify-items-start gap-2'>
-          <QRCodeSVG
-            value={link.purchase_qr_code}
-            marginSize={4}
-            title={t('Open Alipay')}
+          {/* 支付宝已生成订单二维码；再对图片地址编码，用户扫码只会打开图片。 */}
+          <img
+            src={link.purchase_qr_code}
+            width={192}
+            height={192}
+            alt={t('Open Alipay')}
+            referrerPolicy='no-referrer'
           />
           <a className='underline' href={link.purchase_url}>
             {t('Open Alipay')}
