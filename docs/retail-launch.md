@@ -38,7 +38,7 @@
 
 容器绑定回环地址，TLS 入口交给 Nginx。模板限制 256 MiB 内存、0.75 CPU，设置 Go 内存目标及 Docker 日志轮转。这些是资源隔离设置，不是容量承诺；上线后以实际 RSS、延迟、在途请求和错误率决定并发数。
 
-`POST /v1/responses` 按解压后的完整 JSON 执行 `MAX_REQUEST_BODY_MB`（默认 128 MiB），包括 Base64 图片、历史消息和工具输出。旧变量 `RETAIL_RESPONSES_IMAGE_TOTAL_MIB` 不再生效。升级时用 `nginx -T` 找出所有零售入口的 `location = /v1/responses`（包括域名入口和独立端口），将旧的 `client_max_body_size 24m` 与应用预算对齐，默认 `128m`。只改这个 location，保留其他接口和托管站的限制，`nginx -t` 通过后再平滑 reload。Nginx 限制收到的请求体，应用仍会检查解压后的大小。
+`POST /v1/responses` 和 `POST /v1/messages` 按解压后的完整 JSON 执行 `MAX_REQUEST_BODY_MB`（默认 128 MiB），包括 Base64 图片、历史消息和工具输出，不另设单图或累计图片字节限额。图片来源、格式与像素校验保持生效。旧变量 `RETAIL_RESPONSES_IMAGE_TOTAL_MIB` 不再生效。升级时在零售域名和独立端口给两个端点分别配置精确匹配的 `location`，将 `client_max_body_size` 与应用预算对齐，默认 `128m`，其余入口不变。运行 `nginx -t` 后平滑 reload。Nginx 限制收到的请求体，应用仍检查解压后的大小。
 
 日志目录和 SQLite 数据位于独立持久化目录。备份使用 SQLite backup API 生成一致快照，不直接复制正在写入的 DB 主文件。升级保留前一版镜像和前端目录，先排空请求；代码回滚不得用旧数据库覆盖新写入。
 

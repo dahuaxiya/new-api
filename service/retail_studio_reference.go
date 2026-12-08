@@ -26,7 +26,7 @@ const retailSinglePictureBytes = 4 << 20
 
 // retailBodyLimit 按入站端点决定完整 JSON 的上限。出站协议转换不能切换到其他端点的预算。
 func retailBodyLimit(path string) int64 {
-	if path == "/v1/responses" {
+	if path == "/v1/responses" || path == "/v1/messages" {
 		return common.RequestBodyLimitBytes()
 	}
 	return 8 << 20
@@ -249,7 +249,6 @@ func retailChatPictures(raw []byte, allowed bool) (map[int]string, error) {
 // Magpie 等客户端会把 Responses 历史转成 Claude 图片块；若这里不登记，后续统一媒体校验会把合法的 data URL 当成未授权内容拒绝。
 func retailClaudePictures(raw []byte) (map[int]string, error) {
 	var pictures map[int]string
-	total := 0
 	queue := []gjson.Result{
 		gjson.GetBytes(raw, "messages"),
 		gjson.GetBytes(raw, "system"),
@@ -270,7 +269,7 @@ func retailClaudePictures(raw []byte) (map[int]string, error) {
 			if item.Get("source.type").Str == "base64" {
 				uri = "data:" + item.Get("source.media_type").Str + ";base64," + item.Get("source.data").Str
 			}
-			if err := registerRetailPicture(&pictures, &total, uri); err != nil {
+			if err := registerRetailPicture(&pictures, nil, uri); err != nil {
 				return nil, err
 			}
 			continue
@@ -281,8 +280,8 @@ func retailClaudePictures(raw []byte) (map[int]string, error) {
 }
 
 // registerRetailPicture 验证一张内嵌图片并登记其在请求中的顺序。
-// legacyTotal 仅由 Chat 和 Messages 传入，保留这两个端点的 4 MiB 预算。
-// Responses 已按完整请求体限额，不再对正文中的图片重复限额。
+// 只有 Chat 使用 legacyTotal 保留旧的 4 MiB 预算。Responses 和 Messages 已限制完整请求体；
+// 传入 nil 仅跳过重复的字节限额，每张图片仍须通过来源、编码、格式和尺寸校验。
 func registerRetailPicture(pictures *map[int]string, legacyTotal *int, uri string) error {
 	prefix, payload, ok := strings.Cut(uri, ",")
 	if !ok || (prefix != "data:image/png;base64" && prefix != "data:image/jpeg;base64" && prefix != "data:image/webp;base64") {

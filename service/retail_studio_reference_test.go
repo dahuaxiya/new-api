@@ -131,7 +131,7 @@ func TestResponsesReplayBudget(t *testing.T) {
 	var size *retailPictureSizeError
 	require.ErrorAs(t, err, &size)
 	require.Equal(t, "image_single_byte_limit", size.rule)
-	require.Equal(t, int64(8<<20), retailBodyLimit("/v1/messages"))
+	require.Equal(t, int64(8<<20), retailBodyLimit("/v1/chat/completions"))
 }
 
 // TestResponsesCompleteBodyBoundary 校验元数据也占预算，完整 JSON 恰好等于上限可读，多一个字节就拒绝。
@@ -155,4 +155,31 @@ func TestResponsesCompleteBodyBoundary(t *testing.T) {
 		common.CleanupBodyStorage(c)
 	}
 	require.Equal(t, int64(1<<20), retailBodyLimit("/v1/responses"))
+	require.Equal(t, int64(1<<20), retailBodyLimit("/v1/messages"))
+}
+
+// TestClaudeMessagesReplayBudget 覆盖用户图片及工具结果同时回传；既越过旧单图、累计和整包门槛，也核对出站图片白名单。
+func TestClaudeMessagesReplayBudget(t *testing.T) {
+	previous := constant.MaxRequestBodyMB
+	constant.MaxRequestBodyMB = 12
+	t.Cleanup(func() { constant.MaxRequestBodyMB = previous })
+	original, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=")
+	require.NoError(t, err)
+	// 填充在已知合法的 PNG 头之后，分别构造 4 MiB + 1 字节、2 MiB 的历史图片。
+	block := func(n int) (string, string) {
+		data := make([]byte, n)
+		copy(data, original)
+		encoded := base64.StdEncoding.EncodeToString(data)
+		return `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + encoded + `"}}`, "data:image/png;base64," + encoded
+	}
+	first, a := block(4<<20 + 1)
+	second, b := block(2 << 20)
+	raw := []byte(`{"model":"vision","messages":[{"role":"user","content":[` + first + `]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[` + second + `]}]}]}`)
+	require.Greater(t, len(raw), 8<<20)
+	require.Less(t, int64(len(raw)), retailBodyLimit("/v1/messages"))
+	pics, err := retailRequestPictures(raw, "/v1/messages", false)
+	require.NoError(t, err)
+	require.Len(t, pics, 2)
+	require.NoError(t, validateRetailChat(raw, map[string]int{a: 1, b: 1}, false, ""))
+	require.Error(t, validateRetailChat(raw, map[string]int{a: 1}, false, ""))
 }

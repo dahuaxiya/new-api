@@ -21,9 +21,12 @@ server {
         client_max_body_size 51m;
         include /etc/nginx/snippets/luobocode-retail-proxy.conf;
     }
-    # Match the application's default MAX_REQUEST_BODY_MB for this endpoint only.
-    # When changing the app budget, update every retail ingress serving /v1/responses.
+    # Match the complete JSON budget only on the two conversation endpoints.
     location = /v1/responses {
+        client_max_body_size 128m;
+        include /etc/nginx/snippets/luobocode-retail-proxy.conf;
+    }
+    location = /v1/messages {
         client_max_body_size 128m;
         include /etc/nginx/snippets/luobocode-retail-proxy.conf;
     }
