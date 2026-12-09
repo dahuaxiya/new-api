@@ -14,18 +14,26 @@ func TestUsageLogPreviewAndStats(t *testing.T) {
 		t.Run(dialect, func(t *testing.T) {
 			db := useVM2APIEnrollmentDatabase(t, dialect)
 			require.NoError(t, db.AutoMigrate(&Log{}))
+			require.True(t, db.Migrator().HasIndex(&Log{}, "idx_username_created_at_id"))
 			now := time.Now().Unix()
 			rows := []Log{
-				{UserId: 1, Content: "older", Quota: 3, CreatedAt: now - 120},
-				{UserId: 1, Content: "latest", Quota: 5, CreatedAt: now},
-				{UserId: 2, Content: "other", Quota: 7, CreatedAt: now},
-				{UserId: 1, Content: "deleted", Quota: 11, CreatedAt: now},
+				{UserId: 1, Username: "alice", Content: "older", Quota: 3, CreatedAt: now - 120},
+				{UserId: 1, Username: "alice", Content: "latest", Quota: 5, CreatedAt: now},
+				{UserId: 2, Username: "bob", Content: "other", Quota: 7, CreatedAt: now},
+				{UserId: 1, Username: "alice", Content: "deleted", Quota: 11, CreatedAt: now},
 			}
 			for index := range rows {
 				rows[index].Type = LogTypeConsume
 				require.NoError(t, db.Create(&rows[index]).Error)
 			}
 			require.NoError(t, db.Delete(&rows[3]).Error)
+			// 上一版日志表只有旧索引。保留数据和软删除标记，模拟升级及再次启动。
+			require.NoError(t, db.Migrator().DropIndex(&Log{}, "idx_username_created_at_id"))
+			for range 2 {
+				require.NoError(t, db.AutoMigrate(&Log{}))
+				require.True(t, db.Migrator().HasIndex(&Log{}, "idx_username_created_at_id"))
+				require.True(t, db.Migrator().HasIndex(&Log{}, "idx_logs_username"))
+			}
 			filter := LogFilter{StartTimestamp: now - 300, EndTimestamp: now}
 			page, total, err := GetAllLogs(filter, 0, 2)
 			require.NoError(t, err)
@@ -42,6 +50,15 @@ func TestUsageLogPreviewAndStats(t *testing.T) {
 			require.Len(t, preview, 1)
 			assert.Equal(t, "latest", preview[0].Content)
 			assert.EqualValues(t, -1, total)
+			adminPage, total, err := GetAllLogs(LogFilter{
+				Username:       "alice",
+				StartTimestamp: now - 300,
+				EndTimestamp:   now,
+			}, 0, 1)
+			require.NoError(t, err)
+			require.Len(t, adminPage, 1)
+			assert.Equal(t, "latest", adminPage[0].Content)
+			assert.EqualValues(t, 2, total)
 			stat, err := SumUsedQuota(0, filter.StartTimestamp, now, "", "", "", 0, "", "", nil)
 			require.NoError(t, err)
 			assert.Equal(t, 15, stat.Quota)
