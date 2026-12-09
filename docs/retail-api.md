@@ -187,9 +187,10 @@ ALIPAY_WALLET_CONFIG=/run/new-api/alipay-wallet.json
 
 - **商品访问 URL**：[萝卜钱包充值页](https://luobo.world/wallet/recharge)，需要登录。商品定价为 **1 积分兑 ¥1 API 调用额度**；使用默认 `QuotaPerUnit=500000` 时，对应 `ALIPAY_VIBE_QUOTA_PER_POINT=500000`。
 - **启用**：在 `SITE_MODE=retail` 的服务进程配置 `ALIPAY_VIBE_QUOTA_PER_POINT`（正整数，1 积分兑多少**内部钱包 quota**，不是人民币元）。每积分对应的人民币调用额度 = 此值 / 本站 `QuotaPerUnit`。没有默认兑换价。商品如果有独立商户应用，再设置 `ALIPAY_VIBE_CONFIG`（格式及文件权限同上）；否则沿用 `ALIPAY_WALLET_CONFIG`。核对商品、商户、正式环境、销售开关和站点支付声明后重启生效。生产钱包拒绝沙箱商户。
-- **购买**：`GET /api/user/wallet/vibe-points` 查 `charge.query` 和 `quota.query`。仅展示已启用的 `QUANTITY / POINT` 商品档位；`POST .../purchase` 传 `sku_id` 和 UUID `intent`，以 `purchase.create` 获取手机购买链接和扫码入口。不同用户的意图隔离；超时用原意图重试。支付完成后刷新积分，以支付宝返回的余额为准。创建链接、页面回跳、查询到积分都不增加站内余额。
-- **兑换**：用户确认积分数和调用额度后，`POST .../redeem` 传 `intent`、`points`、页面展示的 `rate`。服务端验证当前报价后冻结订单，再以 `quota.verify` 核销；已验签的 `SUCCEEDED`、`POINT` 和原扣减数量匹配才发放额度。先保存成功回执，钱包余额、流水和入账状态再同事务提交。即使当时钱包已满，释放空间后也能直接凭已保存回执入账。积分兑换不可撤销；后续 API 调用按原钱包计费，不再核销积分。
-- **补查与停售**：仅传原 `intent` 可以查单。`vibe_points_reconcile` 在零售站任务执行进程每分钟分批补查未决单（每批至多 25 笔），使用 `quota.refresh`；明确未找到才用原号、原数量和原原因重试。签名错误、网络超时、处理中、钱包达到上限均不入账。可在钱包释放空间后用原单恢复，不要人工再建一笔。停售移除兑换率，保留原商户配置和任务执行进程，直至未决单清零。
+- **充值页**：零售站配置兑换率后，原支付宝按钮改用积分包档位，金额选择与付款明细沿用钱包表单。自定义金额仅适用于其他支持任意金额的渠道。档位失效时停止下单。旧支付宝订单继续使用原回调和查单。
+- **购买**：`GET /api/user/wallet/vibe-points` 查 `charge.query` 和 `quota.query`。仅展示已启用的 `QUANTITY / POINT` 商品档位；`POST .../purchase` 传 `sku_id` 和 UUID `intent`，以 `purchase.create` 获取手机购买链接和扫码入口。不同用户的意图隔离；超时用原意图重试。付款码返回前登记买家、商户、商品和报价。充值页用同源 `POST /api/user/wallet/vibe-points` 读取档位，并将历史可用积分纳入后台处理。创建链接、页面回跳、查询到积分都不增加站内余额。
+- **兑换**：后台按买家的实际可用积分合并核销，多张码共用一份余额，不按付款码认定实付。页面通过 `GET .../credit` 读取本人最近一次实际到账流水，关页不影响处理。旧客户端仍可用原接口：`POST .../redeem` 传 `intent`、`points`、页面展示的 `rate`。服务端验证当前报价后冻结订单，再以 `quota.verify` 核销；已验签的 `SUCCEEDED`、`POINT` 和原扣减数量匹配才发放额度。先保存成功回执，钱包余额、流水和入账状态再同事务提交。即使当时钱包已满，释放空间后也能直接凭已保存回执入账。积分兑换不可撤销；后续 API 调用按原钱包计费，不再核销积分。
+- **补查与停售**：`vibe_points_auto_credit` 每分钟处理最多 25 个到期账户，优先检查等待最久的账户。付款码过期一天后改为每日补查。已经登记的账户沿用原报价；同一绑定更改兑换率会拒发新码，需要先处理已有积分并迁移绑定。仅传原 `intent` 可以查单。`vibe_points_reconcile` 在零售站任务执行进程每分钟分批补查未决单（每批至多 25 笔），使用 `quota.refresh`；明确未找到才用原号、原数量和原原因重试。签名错误、网络超时、处理中、钱包达到上限均不入账。可在钱包释放空间后用原单恢复，不要人工再建一笔。停售移除兑换率，保留原商户配置和任务执行进程，直至未决单清零。
 
 ## root 账务 API
 

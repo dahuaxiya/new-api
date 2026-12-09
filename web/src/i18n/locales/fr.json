@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Alipay top-up": "Recharge Alipay",
+    "Your balance is credited automatically after payment.": "Votre solde est crédité automatiquement après le paiement.",
+    "Last top-up credited": "Dernière recharge créditée",
+    "Top-up is temporarily unavailable": "La recharge est temporairement indisponible",
     "API credit per point": "Crédit API par point",
     "Vibe Pay points": "Points Vibe Pay",
     "Vibe Pay points are temporarily unavailable": "Les points Vibe Pay sont temporairement indisponibles",

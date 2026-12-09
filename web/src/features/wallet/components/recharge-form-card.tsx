@@ -1,3 +1,4 @@
+import { Check, ExternalLink, Gift, Loader2, Wallet } from 'lucide-react'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -16,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Check, ExternalLink, Gift, Loader2, Wallet } from 'lucide-react'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -31,6 +32,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 
+import { PAYMENT_TYPES } from '../constants'
 import { getMinTopupAmount, getPaymentIcon } from '../lib'
 import type {
   PaymentMethod,
@@ -40,8 +42,11 @@ import type {
   WaffoPayMethod,
 } from '../types'
 import { CreemProductsSection } from './creem-products-section'
+import type { useVibePayment } from './vibe-points'
 
 interface RechargeFormCardProps {
+  vibe?: ReturnType<typeof useVibePayment>
+  paymentFeedback?: ReactNode
   topupInfo: TopupInfo | null
   presetAmounts: PresetAmount[]
   selectedPreset: number | null
@@ -101,6 +106,12 @@ export function RechargeFormCard(props: RechargeFormCardProps) {
     onRedeem,
     topupLink,
   } = props
+  const { vibe } = props
+  // 档位的售价和到账额度可以不同，同一个 SKU 同时决定明细与提交参数。
+  const credited = vibe
+    ? (vibe.offer?.quota_amount ?? 0) * vibe.rate
+    : topupAmount
+  const due = vibe ? Number(vibe.offer?.price) : props.paymentAmount
   const redemptionEnabled = topupInfo?.enable_redemption !== false
   const hasWaffoPaymentMethods = Boolean(waffoPayMethods?.length)
   const minimum = Math.max(
@@ -108,23 +119,28 @@ export function RechargeFormCard(props: RechargeFormCardProps) {
     getMinTopupAmount(topupInfo) || 1,
     props.method?.min_topup || 0
   )
-  const valid = Number.isSafeInteger(topupAmount) && topupAmount >= minimum
+  const valid = vibe
+    ? !!vibe.offer && !vibe.unavailable && credited > 0
+    : Number.isSafeInteger(topupAmount) && topupAmount >= minimum
   const ready =
     valid &&
-    Number.isFinite(props.paymentAmount) &&
-    props.paymentAmount > 0 &&
-    !props.calculating &&
+    Number.isFinite(due) &&
+    due > 0 &&
+    !(vibe ? vibe.busy : props.calculating) &&
     !paymentLoading
   const methods = topupInfo?.pay_methods ?? []
   const hasOnline =
     topupInfo &&
-    (topupInfo.enable_online_topup ||
+    (methods.some((m) => m.type === PAYMENT_TYPES.VIBE) ||
+      topupInfo.enable_online_topup ||
       topupInfo.enable_alipay_official_topup ||
       topupInfo.enable_stripe_topup ||
       enableWaffoTopup ||
       props.enableWaffoPancakeTopup)
   const isAlipay =
-    props.method?.type === 'alipay_official' || props.method?.type === 'alipay'
+    !!vibe ||
+    props.method?.type === 'alipay_official' ||
+    props.method?.type === 'alipay'
   return (
     <>
       <div className='wallet-grid'>
@@ -139,66 +155,93 @@ export function RechargeFormCard(props: RechargeFormCardProps) {
             <Wallet aria-hidden='true' />
           </div>
           <div className='wallet-form'>
-            {props.loading ? (
-              <p role='status'>{t('Loading...')}</p>
-            ) : hasOnline ? (
+            {props.loading && <p role='status'>{t('Loading...')}</p>}
+            {!props.loading && hasOnline && (
               <>
                 <fieldset>
-                  <legend className='text-sm font-medium'>{t('Topup Amount')}</legend>
+                  <legend className='text-sm font-medium'>
+                    {t('Topup Amount')}
+                  </legend>
                   <div className='wallet-presets'>
-                    {props.presetAmounts.map((preset) => (
-                      <Button
-                        key={preset.value}
-                        variant='outline'
-                        aria-pressed={topupAmount === preset.value}
-                        disabled={
-                          Boolean(paymentLoading) || preset.value < minimum
-                        }
-                        onClick={() => props.onSelectPreset(preset)}
-                      >
-                        ¥ {preset.value}
-                      </Button>
-                    ))}
+                    {vibe
+                      ? vibe.options.map((option) => (
+                          <Button
+                            key={option.sku_id}
+                            variant='outline'
+                            aria-pressed={vibe.offer?.sku_id === option.sku_id}
+                            disabled={vibe.busy || vibe.unavailable}
+                            onClick={() => vibe.setSelectedSKU(option.sku_id)}
+                          >
+                            ¥ {option.quota_amount * vibe.rate}
+                          </Button>
+                        ))
+                      : props.presetAmounts.map((preset) => (
+                          <Button
+                            key={preset.value}
+                            variant='outline'
+                            aria-pressed={topupAmount === preset.value}
+                            disabled={
+                              Boolean(paymentLoading) || preset.value < minimum
+                            }
+                            onClick={() => props.onSelectPreset(preset)}
+                          >
+                            ¥ {preset.value}
+                          </Button>
+                        ))}
                   </div>
+                  {vibe?.loading ? (
+                    <p role='status'>{t('Loading...')}</p>
+                  ) : (
+                    vibe?.unavailable && (
+                      <p role='status'>
+                        {t('Top-up is temporarily unavailable')}
+                      </p>
+                    )
+                  )}
                 </fieldset>
-                <div>
-                  <div className='wallet-field-label'>
-                    <Label htmlFor='topup-amount'>{t('Custom Amount')}</Label>
-                    <span className='text-xs'>
-                      {t('Minimum {{amount}}', { amount: minimum })} ·{' '}
-                      {t('Enter a whole number')}
-                    </span>
+                {!vibe && (
+                  <div>
+                    <div className='wallet-field-label'>
+                      <Label htmlFor='topup-amount'>{t('Custom Amount')}</Label>
+                      <span className='text-xs'>
+                        {t('Minimum {{amount}}', { amount: minimum })} ·{' '}
+                        {t('Enter a whole number')}
+                      </span>
+                    </div>
+                    <div className='wallet-amount'>
+                      <span aria-hidden='true'>¥</span>
+                      <Input
+                        id='topup-amount'
+                        type='number'
+                        inputMode='numeric'
+                        min={minimum}
+                        step={1}
+                        value={topupAmount || ''}
+                        disabled={Boolean(paymentLoading)}
+                        aria-invalid={Boolean(topupAmount) && !valid}
+                        onChange={(e) =>
+                          props.onTopupAmountChange(Number(e.target.value))
+                        }
+                      />
+                    </div>
                   </div>
-                  <div className='wallet-amount'>
-                    <span aria-hidden='true'>¥</span>
-                    <Input
-                      id='topup-amount'
-                      type='number'
-                      inputMode='numeric'
-                      min={minimum}
-                      step={1}
-                      value={topupAmount || ''}
-                      disabled={Boolean(paymentLoading)}
-                      aria-invalid={Boolean(topupAmount) && !valid}
-                      onChange={(e) =>
-                        props.onTopupAmountChange(Number(e.target.value))
-                      }
-                    />
-                  </div>
-                </div>
+                )}
                 <fieldset>
-                  <legend className='text-sm font-medium'>{t('Payment Method')}</legend>
+                  <legend className='text-sm font-medium'>
+                    {t('Payment Method')}
+                  </legend>
                   <div className='wallet-methods'>
                     {methods.map((method) => (
                       <Button
                         key={method.type}
                         variant='ghost'
                         aria-pressed={method.type === props.method?.type}
-                        disabled={Boolean(paymentLoading)}
+                        disabled={Boolean(paymentLoading) || vibe?.busy}
                         onClick={() => props.onChooseMethod(method)}
                       >
                         {getPaymentIcon(
-                          method.type === 'alipay_official'
+                          method.type === 'alipay_official' ||
+                            method.type === PAYMENT_TYPES.VIBE
                             ? 'alipay'
                             : method.type,
                           'size-7',
@@ -306,7 +349,8 @@ export function RechargeFormCard(props: RechargeFormCardProps) {
                   </p>
                 )}
               </>
-            ) : (
+            )}
+            {!props.loading && !hasOnline && (
               <p>
                 {t(
                   'Online topup is not enabled. Please use redemption code or contact administrator.'
@@ -320,20 +364,25 @@ export function RechargeFormCard(props: RechargeFormCardProps) {
           <dl className='text-sm'>
             <div>
               <dt>{t('Amount credited')}</dt>
-              <dd className='font-medium tabular-nums'>{valid ? yuan.format(topupAmount) : '—'}</dd>
+              <dd className='font-medium tabular-nums'>
+                {valid ? yuan.format(credited) : '—'}
+              </dd>
             </div>
             <div>
               <dt>{t('Balance after top-up')}</dt>
               <dd className='font-medium tabular-nums'>
                 {props.balance !== null && valid
-                  ? yuan.format(props.balance + topupAmount)
+                  ? yuan.format(props.balance + credited)
                   : '—'}
               </dd>
             </div>
             <div className='wallet-due'>
               <dt>{t('Amount Due')}</dt>
-              <dd className='text-xl font-medium tracking-tight tabular-nums sm:text-2xl' aria-live='polite'>
-                {ready ? yuan.format(props.paymentAmount) : '—'}
+              <dd
+                className='text-xl font-medium tracking-tight tabular-nums sm:text-2xl'
+                aria-live='polite'
+              >
+                {ready ? yuan.format(due) : '—'}
               </dd>
             </div>
           </dl>
@@ -341,11 +390,14 @@ export function RechargeFormCard(props: RechargeFormCardProps) {
             className='wallet-pay'
             disabled={!hasOnline || !props.method || !ready}
             onClick={() =>
-              props.method && props.onPaymentMethodSelect(props.method)
+              vibe
+                ? void vibe.pay()
+                : props.method && props.onPaymentMethodSelect(props.method)
             }
           >
             {isAlipay ? t('Pay with Alipay') : t('Confirm Payment')}
           </Button>
+          {props.paymentFeedback}
         </section>
       </div>
       {/* Creem Products Section */}

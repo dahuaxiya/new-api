@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -75,10 +76,66 @@ func VibePointWallet(c *gin.Context) {
 	remaining, err := client.RemainingPoints(c.Request.Context(), user)
 	if err == nil {
 		data["remaining"] = remaining
+		// 新门户用同源 POST 接管旧版留下的可用积分；旧客户端的 GET 仍只读。
+		if remaining > 0 && c.Request.Method == http.MethodPost {
+			if err := trackVibeBuyer(c.Request.Context(), client, user, rate, time.Now()); err != nil {
+				common.ApiError(c, model.ErrVibePoints)
+				return
+			}
+		}
 	} else {
 		data["unavailable"] = true
 	}
 	common.ApiSuccess(c, data)
+}
+
+// VibePointCreditStatus 仅查询登录用户最近一笔实际入账流水。轮询不访问支付宝，也不把单笔核销误报为付款码已支付。
+func VibePointCreditStatus(c *gin.Context) {
+	identity, ok := requireBrowserSession(c)
+	if !ok {
+		return
+	}
+	var movement model.RetailWalletMovement
+	err := model.DB.WithContext(c.Request.Context()).Select("id", "delta").Where("user_id = ? AND kind = ?", identity.UserID, "vibe_redeem").Order("id DESC").Limit(1).Find(&movement).Error
+	if err != nil {
+		common.ApiError(c, model.ErrVibePoints)
+		return
+	}
+	var active int64
+	if err := model.DB.WithContext(c.Request.Context()).Model(&model.VibePointAccount{}).Where("user_id = ? AND watch_until > ?", identity.UserID, time.Now().Unix()).Count(&active).Error; err != nil {
+		common.ApiError(c, model.ErrVibePoints)
+		return
+	}
+	common.ApiSuccess(c, gin.H{"sequence": movement.ID, "quota": movement.Delta, "watching": active > 0})
+}
+
+// trackVibeBuyer 固定商品、收款方和报价。支付入口过期后仍留出一天密集检查，随后由低频任务继续处理延迟到账。
+func trackVibeBuyer(ctx context.Context, client *hostingpay.Client, user, rate int, expires time.Time) error {
+	merchant := client.Merchant()
+	return model.TrackVibePointAccount(ctx, model.VibePointAccount{ID: vibeRequestID("VA", user, merchant, hostingpay.VibeProduct), UserID: user, Merchant: merchant, Product: hostingpay.VibeProduct, Rate: rate, WatchUntil: expires.Add(24 * time.Hour).Unix()})
+}
+
+// sweepVibeBuyer 只消费该账户当前可用积分。重复余额快照不是收款凭证，只有核销回执能触发钱包入账。
+func sweepVibeBuyer(ctx context.Context, client *hostingpay.Client, a model.VibePointAccount) error {
+	if a.Merchant != client.Merchant() || a.Product != hostingpay.VibeProduct || a.Rate <= 0 {
+		return model.ErrVibePoints
+	}
+	// 已有未决核销交由原单补偿，不能换号再扣。
+	pending, err := model.PendingVibePointExchange(a.UserID)
+	if err != nil || pending != nil {
+		return err
+	}
+	points, err := client.RemainingPoints(ctx, a.UserID)
+	if err != nil || points == 0 {
+		return err
+	}
+	points = min(points, 99999999, common.MaxWalletQuota/a.Rate)
+	intent := uuid.NewString()
+	r, fresh, err := model.StartVibePointExchange(a.UserID, vibeRequestID("VP", a.UserID, intent, ""), intent, a.Merchant, a.Product, points, points*a.Rate)
+	if err != nil {
+		return err
+	}
+	return resolveVibeExchange(ctx, client, r, fresh)
 }
 
 // canonicalIntent 仅接受规范 UUID，重试与大小写、分隔符无关，一个意图只有一个请求号。
@@ -101,8 +158,11 @@ func VibePointPurchase(c *gin.Context) {
 	client, rate := vibePointSettings()
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
 	var input struct {
-		Intent string `json:"intent"`
-		SKU    string `json:"sku_id" binding:"required,max=64"`
+		Intent string  `json:"intent"`
+		SKU    string  `json:"sku_id" binding:"required,max=64"`
+		Price  *string `json:"price"`
+		Points *int    `json:"points"`
+		Rate   *int    `json:"rate"`
 	}
 	if client == nil || rate <= 0 || identity.UserID <= 0 || c.ShouldBindJSON(&input) != nil || !canonicalIntent(input.Intent) {
 		common.ApiError(c, model.ErrVibePoints)
@@ -116,8 +176,21 @@ func VibePointPurchase(c *gin.Context) {
 	}
 	for _, s := range product.Options {
 		if s.ID == input.SKU {
+			// 新表单展示实付和到账两笔金额。商品调价后要求重新选购；旧客户端仅传 SKU。
+			if input.Price != nil || input.Points != nil || input.Rate != nil {
+				if input.Price == nil || input.Points == nil || input.Rate == nil || *input.Price != s.Price || *input.Points != s.Points || *input.Rate != rate {
+					common.ApiError(c, model.ErrVibePoints)
+					return
+				}
+			}
 			r, err := client.BuyPoints(c.Request.Context(), identity.UserID, vibeRequestID("buy_", identity.UserID, input.Intent, s.ID), s.ID)
 			if err != nil {
+				common.ApiError(c, model.ErrVibePoints)
+				return
+			}
+			// 只有持久化成功才交付入口。断线后用原意图重试，不依赖回跳或浏览器定时器。
+			expiry, err := time.ParseInLocation(time.DateTime, r.Expires, time.FixedZone("UTC+8", 8*60*60))
+			if err != nil || trackVibeBuyer(c.Request.Context(), client, identity.UserID, rate, expiry) != nil {
 				common.ApiError(c, model.ErrVibePoints)
 				return
 			}

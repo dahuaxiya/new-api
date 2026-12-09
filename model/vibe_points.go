@@ -1,7 +1,9 @@
 package model
 
 import (
+	"context"
 	"errors"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
@@ -26,6 +28,48 @@ type VibePointExchange struct {
 	Status       string `json:"status" gorm:"type:varchar(16);index:idx_vibe_pending,priority:2"`
 	BalanceAfter *int64 `json:"-"`
 	UpdatedAt    int64  `json:"-"`
+}
+
+// VibePointAccount tracks an account rather than a checkout: Alipay pools all packs for the same buyer and product.
+// The quoted rate is kept with the merchant binding so delayed payments survive a restart or suspension of sales.
+type VibePointAccount struct {
+	ID         string `gorm:"primaryKey;type:varchar(72)"`
+	UserID     int    `gorm:"index"`
+	Merchant   string `gorm:"type:varchar(120);index:idx_vibe_due,priority:1"`
+	Product    string `gorm:"type:varchar(128)"`
+	Rate       int
+	NextCheck  int64 `gorm:"index:idx_vibe_due,priority:2"`
+	WatchUntil int64
+}
+
+// TrackVibePointAccount 在交付付款码前持久化买家。重试只唤醒同一账户，不能把历史购买切换到新商户或新报价。
+func TrackVibePointAccount(ctx context.Context, a VibePointAccount) error {
+	if a.UserID <= 0 || a.ID == "" || a.Product == "" || a.Merchant == "" || a.Rate <= 0 || a.Rate > common.MaxWalletQuota {
+		return ErrVibePoints
+	}
+	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&a).Error; err != nil {
+			return err
+		}
+		var current VibePointAccount
+		if err := lockForUpdate(tx).First(&current, "id = ?", a.ID).Error; err != nil {
+			return err
+		}
+		if current.UserID != a.UserID || current.Merchant != a.Merchant || current.Product != a.Product || current.Rate != a.Rate {
+			return ErrVibePoints
+		}
+		return tx.Model(&current).Updates(map[string]any{"next_check": 0, "watch_until": max(current.WatchUntil, a.WatchUntil)}).Error
+	})
+}
+
+// ScheduleVibePointCheck 为本次已读快照安排下一次检查。付款码有效期和宽限期内加快检查，之后仍每天补查迟到的积分。
+func ScheduleVibePointCheck(ctx context.Context, a VibePointAccount, now time.Time) error {
+	delay := 24 * time.Hour
+	if now.Unix() <= a.WatchUntil {
+		delay = time.Minute
+	}
+	// 新购买可在查余额期间延长活跃窗口；旧任务不能将被唤醒的账户推迟到次日。
+	return DB.WithContext(ctx).Model(&VibePointAccount{}).Where("id = ? AND watch_until = ? AND next_check = ?", a.ID, a.WatchUntil, a.NextCheck).Update("next_check", now.Add(delay).Unix()).Error
 }
 
 // PendingVibePointExchange 返回登录用户唯一的未决兑换，供刷新页面后继续查原单。

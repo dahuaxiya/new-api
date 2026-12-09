@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -27,6 +28,10 @@ func TestVibePointsWallet(t *testing.T) {
 	user, _ := setupSecurityEnrollmentTest(t)
 	buyer := user.Id
 	require.NoError(t, model.DB.AutoMigrate(&model.VibePointExchange{}, &model.RetailWalletMovement{}))
+	// 从已有兑换和流水表升级，再重复启动；不重建旧表。
+	for range 2 {
+		require.NoError(t, model.DB.AutoMigrate(&model.VibePointExchange{}, &model.RetailWalletMovement{}, &model.VibePointAccount{}))
+	}
 	require.NoError(t, model.DB.Model(&user).Update("quota", 100).Error)
 	t.Setenv("SITE_MODE", "retail")
 	t.Setenv("ALIPAY_VIBE_QUOTA_PER_POINT", "20")
@@ -37,6 +42,7 @@ func TestVibePointsWallet(t *testing.T) {
 	oldClient, oldTransport := vibePointClient, http.DefaultTransport
 	vibePointClient = func() (*hostingpay.Client, error) { return f.client, nil }
 	t.Cleanup(func() { vibePointClient = oldClient; http.DefaultTransport = oldTransport; *ps = oldSettings })
+	remaining := 5
 	mode := "pending"
 	calls := map[string]int{}
 	var purchaseID, consumeID string
@@ -64,7 +70,7 @@ func TestVibePointsWallet(t *testing.T) {
 			out["charging_options"] = []map[string]any{{"sku_id": "s1", "price": "0.02", "display_name": "2 points", "quota_amount": 2}}
 		case "quota.query":
 			out["quota_unit"] = "POINT"
-			out["remaining"] = 5
+			out["remaining"] = remaining
 			if mode == "count-balance" {
 				out["quota_unit"] = "COUNT"
 			}
@@ -129,7 +135,10 @@ func TestVibePointsWallet(t *testing.T) {
 		}
 		c.Next()
 	})
+	r.GET("/methods", GetTopUpInfo)
 	r.GET("/wallet", VibePointWallet)
+	r.POST("/wallet", VibePointWallet)
+	r.GET("/credit", VibePointCreditStatus)
 	r.POST("/buy", VibePointPurchase)
 	r.POST("/redeem", VibePointRedeem)
 	send := func(path, body string, ok bool) map[string]any {
@@ -153,13 +162,21 @@ func TestVibePointsWallet(t *testing.T) {
 	session = false
 	send("/wallet", "", false)
 	session = true
+	// 新订单只有一个支付宝入口；旧订单仍由正式回调独立验签处理。
+	methods := send("/methods", "", true)
+	require.Equal(t, false, methods["enable_alipay_official_topup"])
+	require.Equal(t, "vibe_points", methods["pay_methods"].([]any)[0].(map[string]any)["type"])
 	wallet := send("/wallet", "", true)
 	require.Equal(t, 5.0, wallet["remaining"])
 	require.Len(t, wallet["options"], 1)
 	id := uuid.NewString()
 	buy := `{"sku_id":"s1","intent":"` + id + `","external_buyer_id":"other"}`
-	for range 2 {
-		require.NotEmpty(t, send("/buy", buy, true)["purchase_qr_code"])
+	// 付款明细过期时不向支付宝创建购买链接，旧客户端可继续仅传 SKU。
+	stale := strings.TrimSuffix(buy, "}") + `,"price":"0.01","points":2,"rate":20}`
+	send("/buy", stale, false)
+	require.Zero(t, calls["purchase.create"])
+	for _, request := range []string{buy, strings.TrimSuffix(buy, "}") + `,"price":"0.02","points":2,"rate":20}`} {
+		require.NotEmpty(t, send("/buy", request, true)["purchase_qr_code"])
 	}
 	start := `{"intent":"` + id + `","points":2,"rate":20,"external_buyer_id":"other"}`
 	recover := `{"intent":"` + id + `"}`
@@ -206,4 +223,65 @@ func TestVibePointsWallet(t *testing.T) {
 	require.Equal(t, "missing", send("/redeem", strings.Replace(recover, id, late, 1), true)["status"])
 	send("/redeem", strings.Replace(start, id, late, 1), false)
 	require.Equal(t, 2, calls["quota.verify"])
+	// 上一版本买家再次进入充值页即可纳入后台。即使有多张码也只登记一个账户。
+	require.NoError(t, model.DB.Where("user_id = ?", buyer).Delete(&model.VibePointAccount{}).Error)
+	mode = "ok"
+	send("/wallet", "{}", true)
+	send("/buy", buy, true)
+	var accounts []model.VibePointAccount
+	require.NoError(t, model.DB.Find(&accounts).Error)
+	require.Len(t, accounts, 1)
+	require.Equal(t, 20, accounts[0].Rate)
+	// 此后没有任何门户请求：模拟买家关页、付款延迟，随后首次核销结果未知。
+	remaining = 0
+	consumeID = ""
+	require.NoError(t, sweepVibeBuyer(t.Context(), f.client, accounts[0]))
+	require.Equal(t, 2, calls["quota.verify"])
+	remaining, mode = 2, "pending"
+	require.NoError(t, model.DB.AutoMigrate(&model.SystemTask{}, &model.SystemTaskLock{}))
+	h := siteTaskHandler{kind: siteTaskVibeSweep}
+	task, err := model.CreateSystemTask(h.Type(), nil, siteTaskCheckpoint{})
+	require.NoError(t, err)
+	task, claimed, err := model.ClaimSystemTask(task.ID, task.Type, "vibe-test", time.Now().Add(time.Minute).Unix())
+	require.NoError(t, err)
+	require.True(t, claimed)
+	h.Run(t.Context(), task, "vibe-test")
+	require.NoError(t, sweepVibeBuyer(t.Context(), f.client, accounts[0]))
+	require.Equal(t, 3, calls["quota.verify"])
+	old, err := model.PendingVibePointExchange(buyer)
+	require.NoError(t, err)
+	require.NotNil(t, old)
+	mode, remaining = "ok", 0
+	// 模拟在核销成功后、钱包入账前停机，再由两个恢复者同时处理同一回执。
+	receipt, err := f.client.ResolvePoints(t.Context(), buyer, old.ID, old.Points, old.Reason, true)
+	require.NoError(t, err)
+	require.NoError(t, model.SaveVibePointReceipt(buyer, old.ID, old.Merchant, *receipt.Consumed, *receipt.Remaining))
+	old, err = model.PendingVibePointExchange(buyer)
+	require.NoError(t, err)
+	require.NotNil(t, old)
+	done := make(chan error, 2)
+	for range 2 {
+		go func() { done <- resolveVibeExchange(t.Context(), f.client, old, false) }()
+	}
+	for range 2 {
+		require.NoError(t, <-done)
+	}
+	require.NoError(t, sweepVibeBuyer(t.Context(), f.client, accounts[0]))
+	require.NoError(t, model.DB.First(&user, user.Id).Error)
+	require.Equal(t, 180, user.Quota)
+	require.Equal(t, 40.0, send("/credit", "", true)["quota"])
+	buyer++
+	require.Zero(t, send("/credit", "", true)["quota"])
+	buyer--
+	// 已过期入口降频但不删除，迟到积分仍可处理；再次购买唤醒检查。
+	require.NoError(t, model.DB.First(&accounts[0], "id = ?", accounts[0].ID).Error)
+	future := time.Unix(accounts[0].WatchUntil+1, 0)
+	require.NoError(t, model.ScheduleVibePointCheck(t.Context(), accounts[0], future))
+	var stored model.VibePointAccount
+	require.NoError(t, model.DB.First(&stored, "id = ?", accounts[0].ID).Error)
+	require.Equal(t, future.Add(24*time.Hour).Unix(), stored.NextCheck)
+	send("/buy", buy, true)
+	require.NoError(t, model.DB.First(&stored, "id = ?", accounts[0].ID).Error)
+	require.Zero(t, stored.NextCheck)
+
 }

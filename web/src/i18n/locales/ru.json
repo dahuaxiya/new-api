@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Alipay top-up": "Пополнение через Alipay",
+    "Your balance is credited automatically after payment.": "После оплаты средства автоматически поступят на ваш баланс.",
+    "Last top-up credited": "Последнее зачисление",
+    "Top-up is temporarily unavailable": "Пополнение временно недоступно",
     "API credit per point": "Кредит API за балл",
     "Vibe Pay points": "Баллы Vibe Pay",
     "Vibe Pay points are temporarily unavailable": "Баллы Vibe Pay временно недоступны",

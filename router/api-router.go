@@ -217,6 +217,8 @@ func SetApiRouter(router *gin.Engine) {
 				selfRoute.GET("/aff", controller.GetAffCode)
 				selfRoute.GET("/topup/info", controller.GetTopUpInfo)
 				selfRoute.GET("/wallet/vibe-points", middleware.DisableCache(), middleware.UserCriticalRateLimit("wallet-vibe-read"), controller.VibePointWallet)
+				selfRoute.POST("/wallet/vibe-points", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("wallet-vibe-read"), middleware.DisableCache(), controller.VibePointWallet)
+				selfRoute.GET("/wallet/vibe-points/credit", middleware.DisableCache(), controller.VibePointCreditStatus)
 				selfRoute.POST("/wallet/vibe-points/purchase", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("wallet-vibe-purchase"), controller.VibePointPurchase)
 				selfRoute.POST("/wallet/vibe-points/redeem", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("wallet-vibe-redeem"), controller.VibePointRedeem)
 				selfRoute.GET("/topup/self", controller.GetUserTopUps)

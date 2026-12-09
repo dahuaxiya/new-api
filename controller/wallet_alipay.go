@@ -23,8 +23,16 @@ import (
 
 var walletAlipayClient = sync.OnceValues(func() (*hostingpay.Client, error) { return hostingpay.Load(os.Getenv("ALIPAY_WALLET_CONFIG")) })
 
-// walletAlipayEnabled 只控制新订单；未配置商户时不显示可付款入口。
+// walletUsesVibePay 表示零售站已选择积分包收款；即使商品暂时不可用，也不能改由旧渠道扣款。
+func walletUsesVibePay() bool {
+	return common.IsRetailSite() && os.Getenv("ALIPAY_VIBE_QUOTA_PER_POINT") != ""
+}
+
+// walletAlipayEnabled 只控制旧渠道新订单；已发出订单继续用原商户回调和查单。
 func walletAlipayEnabled() bool {
+	if walletUsesVibePay() {
+		return false
+	}
 	client, err := walletAlipayClient()
 	return err == nil && client != nil && client.Enabled() && client.Production() && operation_setting.IsPaymentComplianceConfirmed()
 }

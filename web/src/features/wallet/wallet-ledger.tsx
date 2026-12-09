@@ -35,7 +35,7 @@ const names = {
   topup: 'Balance top-up',
   other_topup: 'Balance top-up',
   redeem: 'Code redemption',
-  vibe_redeem: 'Points exchanged for API credit',
+  vibe_redeem: 'Balance top-up',
   referral: 'Referral transfer',
   adjustment: 'Balance adjustment',
 } as const

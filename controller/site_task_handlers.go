@@ -9,12 +9,14 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/hostingpay"
 )
 
 const (
 	siteTaskHosting        = "hosting_maintenance"
 	siteTaskHostingPayment = "hosting_payment_reconcile"
 	siteTaskRelayRecovery  = "retail_relay_recovery"
+	siteTaskVibeSweep      = "vibe_points_auto_credit"
 	siteTaskVibePoints     = "vibe_points_reconcile"
 	siteTaskWalletPayment  = "wallet_payment_reconcile"
 )
@@ -37,6 +39,7 @@ func registerSiteTasks() {
 		service.RegisterSystemTaskHandler(retailModelsHandler{})
 		service.RegisterSystemTaskHandler(siteTaskHandler{kind: siteTaskWalletPayment})
 		service.RegisterSystemTaskHandler(siteTaskHandler{kind: siteTaskVibePoints})
+		service.RegisterSystemTaskHandler(siteTaskHandler{kind: siteTaskVibeSweep})
 		service.RegisterSystemTaskHandler(siteTaskHandler{kind: siteTaskRelayRecovery})
 		return
 	}
@@ -54,7 +57,7 @@ func (h siteTaskHandler) Enabled() bool {
 		// 视频钱包与日志按稳定订单号分别恢复；同步请求仍由模型层判断能否跨库处理。
 		return common.IsRetailSite() && model.DB != nil && model.LOG_DB != nil
 	}
-	if h.kind == siteTaskVibePoints {
+	if h.kind == siteTaskVibeSweep || h.kind == siteTaskVibePoints {
 		client, _ := vibePointSettings()
 		return client != nil
 	}
@@ -80,7 +83,7 @@ func (h siteTaskHandler) Enabled() bool {
 
 // Interval 保留原有扫描节奏；一次任务完成后至少等待此间隔再调度。
 func (h siteTaskHandler) Interval() time.Duration {
-	if h.kind == siteTaskVibePoints || h.kind == siteTaskWalletPayment || h.kind == siteTaskRelayRecovery {
+	if h.kind == siteTaskVibeSweep || h.kind == siteTaskVibePoints || h.kind == siteTaskWalletPayment || h.kind == siteTaskRelayRecovery {
 		return time.Minute
 	}
 	return 30 * time.Second
@@ -187,6 +190,24 @@ func (h siteTaskHandler) Run(parent context.Context, task *model.SystemTask, run
 				break
 			}
 			runErr = process(orders[i].ID, func(ctx context.Context) error { return reconcileHostingAlipayOrder(ctx, client, &orders[i]) })
+		}
+	case siteTaskVibeSweep:
+		client, _ := vibePointSettings()
+		var accounts []model.VibePointAccount
+		// 独立于未决核销扫描，某个买家长期未付款不会挤掉原单补偿。按下次到期时间优先，处理后轮转。
+		runErr = model.DB.WithContext(ctx).Where("merchant = ? AND product = ? AND next_check <= ?", client.Merchant(), hostingpay.VibeProduct, time.Now().Unix()).Order("next_check, id").Limit(25).Find(&accounts).Error
+		count = len(accounts)
+		for _, a := range accounts {
+			if runErr != nil {
+				break
+			}
+			runErr = process(a.ID, func(ctx context.Context) error {
+				// 先安排下次检查，即使网关超时或进程崩溃，记录仍在队列中。
+				if err := model.ScheduleVibePointCheck(ctx, a, time.Now()); err != nil {
+					return err
+				}
+				return sweepVibeBuyer(ctx, client, a)
+			})
 		}
 	case siteTaskVibePoints:
 		client, _ := vibePointSettings()

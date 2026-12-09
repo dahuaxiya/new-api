@@ -39,7 +39,7 @@ import { CreemConfirmDialog } from './components/dialogs/creem-confirm-dialog'
 import { PaymentConfirmDialog } from './components/dialogs/payment-confirm-dialog'
 import { TransferDialog } from './components/dialogs/transfer-dialog'
 import { RechargeFormCard } from './components/recharge-form-card'
-import { VibePoints } from './components/vibe-points'
+import { useVibePayment } from './components/vibe-points'
 import { DEFAULT_DISCOUNT_RATE, PAYMENT_TYPES } from './constants'
 import {
   useTopupInfo,
@@ -76,6 +76,7 @@ interface WalletProps {
 export function Wallet(props: WalletProps) {
   const { t } = useTranslation()
   const { status, loading } = useStatus()
+  const userID = useAuthStore((s) => s.auth.user?.id)
   if (loading) return null
   if (status?.site_mode === 'retail') {
     if (
@@ -84,7 +85,7 @@ export function Wallet(props: WalletProps) {
       props.initialTab === 'referral' ||
       props.initialTab === 'balance'
     ) {
-      return <RetailWallet {...props} />
+      return <RetailWallet key={userID} {...props} />
     }
     return <WalletLedger />
   }
@@ -167,6 +168,9 @@ function RetailWallet(props: WalletProps) {
     }
   }, [])
 
+  const vibe = useVibePayment({ buyer, onCredit: fetchUser })
+  const usingVibe = selectedPaymentMethod?.type === PAYMENT_TYPES.VIBE
+
   useEffect(() => {
     fetchUser()
   }, [fetchUser])
@@ -200,7 +204,10 @@ function RetailWallet(props: WalletProps) {
           (method) => method.type === defaultPaymentType
         )
       )
-      calculatePaymentAmount(initialAmount, defaultPaymentType)
+      // 即刻付档位自带实付金额，不能再套用旧渠道的折扣报价。
+      if (defaultPaymentType !== PAYMENT_TYPES.VIBE) {
+        void calculatePaymentAmount(initialAmount, defaultPaymentType)
+      }
     }
   }, [topupInfo, calculatePaymentAmount])
 
@@ -356,11 +363,10 @@ function RetailWallet(props: WalletProps) {
           >
             <TabsContent value='balance'>
               <div id='wallet-add-funds' className='scroll-mt-4'>
-                {buyer && (
-                  <VibePoints key={buyer} buyer={buyer} onCredit={fetchUser} />
-                )}
                 <RechargeFormCard
                   topupInfo={topupInfo}
+                  vibe={usingVibe ? vibe : undefined}
+                  paymentFeedback={vibe.feedback}
                   presetAmounts={presetAmounts}
                   selectedPreset={selectedPreset}
                   onSelectPreset={handleSelectPreset}
@@ -385,7 +391,9 @@ function RetailWallet(props: WalletProps) {
                   onChooseMethod={(method) => {
                     setSelectedPaymentMethod(method)
                     setSelectedWaffoMethodIndex(null)
-                    void calculatePaymentAmount(topupAmount, method.type)
+                    if (method.type !== PAYMENT_TYPES.VIBE) {
+                      void calculatePaymentAmount(topupAmount, method.type)
+                    }
                   }}
                   creemProducts={topupInfo?.creem_products}
                   enableCreemTopup={topupInfo?.enable_creem_topup}

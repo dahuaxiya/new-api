@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -23,7 +24,7 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// GetTopUpInfo 返回当前可下单的收款方式；官方支付宝只有商户及支付声明均有效时才展示。
+// GetTopUpInfo 公布当前收款方式。切换即刻付后只替换支付宝入口，其余渠道沿用站点配置。
 func GetTopUpInfo(c *gin.Context) {
 	complianceConfirmed := operation_setting.IsPaymentComplianceConfirmed()
 
@@ -33,7 +34,15 @@ func GetTopUpInfo(c *gin.Context) {
 		payMethods = []map[string]string{}
 	}
 
-	if walletAlipayEnabled() {
+	if walletUsesVibePay() {
+		// 独立复制，避免一次请求修改全局的支付配置。
+		payMethods = slices.DeleteFunc(slices.Clone(payMethods), func(m map[string]string) bool {
+			return m["type"] == "alipay" || m["type"] == model.PaymentProviderAlipayOfficial
+		})
+		if _, rate := vibePointSettings(); rate > 0 {
+			payMethods = append([]map[string]string{{"name": "Alipay", "type": "vibe_points"}}, payMethods...)
+		}
+	} else if walletAlipayEnabled() {
 		payMethods = append(append([]map[string]string{}, payMethods...), map[string]string{"name": "Alipay", "type": model.PaymentProviderAlipayOfficial, "color": "#1677ff", "min_topup": strconv.FormatInt(getMinTopup(), 10)})
 	}
 	// 如果启用了 Stripe 支付，添加到支付方法列表
@@ -291,6 +300,11 @@ func RequestEpay(c *gin.Context) {
 	err := c.ShouldBindJSON(&req)
 	if err != nil {
 		paymentError(c, common.NewMessage("Invalid parameters"))
+		return
+	}
+	// 旧页面仍可能提交已缓存的支付宝方式。即刻付只接受独立购买接口校验过的档位。
+	if req.PaymentMethod == "vibe_points" || (walletUsesVibePay() && req.PaymentMethod == "alipay") {
+		paymentError(c, common.NewMessage("Wallet payments are unavailable"))
 		return
 	}
 	if req.PaymentMethod == model.PaymentProviderAlipayOfficial {

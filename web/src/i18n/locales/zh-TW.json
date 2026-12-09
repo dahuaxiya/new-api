@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Alipay top-up": "支付寶儲值",
+    "Your balance is credited automatically after payment.": "付款後自動存入帳戶餘額，關閉頁面也能入帳。",
+    "Last top-up credited": "最近一筆儲值入帳",
+    "Top-up is temporarily unavailable": "暫時無法儲值，請稍後再試",
     "API credit per point": "每積分可兌呼叫額度",
     "Vibe Pay points": "Vibe Pay 積分包",
     "Vibe Pay points are temporarily unavailable": "暫時無法取得或處理 Vibe Pay 積分，請稍後再試",

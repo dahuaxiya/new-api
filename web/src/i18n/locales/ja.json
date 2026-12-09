@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Alipay top-up": "Alipay チャージ",
+    "Your balance is credited automatically after payment.": "お支払い後、自動的に残高に反映されます。",
+    "Last top-up credited": "直近のチャージ額",
+    "Top-up is temporarily unavailable": "現在チャージできません",
     "API credit per point": "1 ポイントあたりの API クレジット",
     "Vibe Pay points": "Vibe Pay ポイント",
     "Vibe Pay points are temporarily unavailable": "Vibe Pay ポイントを一時的に利用できません",
