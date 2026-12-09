@@ -105,7 +105,10 @@ export function useVibePayment({
     return () => window.clearTimeout(timer)
   }, [link])
   const [selectedSKU, setSelectedSKU] = useState<string>()
-  const options = w?.enabled ? (w.options ?? []) : []
+  // 按按钮展示的到账面额排序；复制数组，避免改动查询缓存中的商品目录。
+  const options = w?.enabled
+    ? [...(w.options ?? [])].sort((a, b) => a.quota_amount - b.quota_amount)
+    : []
   const offer =
     options.find((s) => s.sku_id === selectedSKU) ??
     options.find(

@@ -67,6 +67,8 @@ it('shows the provider QR image and keeps the mobile checkout link separate', as
         quota_per_unit: 100,
         quota_per_point: 100,
         options: [
+          { sku_id: 's50', quota_amount: 50, price: '50.00' },
+          { sku_id: 's100', quota_amount: 100, price: '100.00' },
           {
             sku_id: 's1',
             display_name: 'Pack',
@@ -93,7 +95,13 @@ it('shows the provider QR image and keeps the mobile checkout link separate', as
     </QueryClientProvider>
   )
   try {
-    await userEvent.click(await screen.findByRole('button', { name: /¥\s*10/ }))
+    const presets = await screen.findAllByRole('button', { name: /^¥/ })
+    expect(presets.map((button) => button.textContent?.trim())).toEqual([
+      '¥ 10',
+      '¥ 50',
+      '¥ 100',
+    ])
+    await userEvent.click(presets[0])
     expect(post).toHaveBeenCalledTimes(1)
     expect(screen.getByText('Amount Due').nextElementSibling).toHaveTextContent(
       '8.50'
