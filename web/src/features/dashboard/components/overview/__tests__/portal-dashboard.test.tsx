@@ -394,6 +394,7 @@ it('updates both trend charts and recent logs with the same selected range', asy
     .find(([url]) => url.startsWith('/api/log/self?'))?.[0]
   expect(logs).toContain(`start_timestamp=${params.start_timestamp}`)
   expect(logs).toContain(`end_timestamp=${params.end_timestamp}`)
+  expect(logs).toContain('skip_total=true')
 })
 
 /** 同名密钥仍按编号区分；过滤一个密钥会同步更新两图，切换维度清除旧筛选。 */

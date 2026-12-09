@@ -89,9 +89,11 @@ func GetAllLogs(c *gin.Context) {
 	return
 }
 
+// GetUserLogs 返回当前账号的日志；预览可显式跳过计数，分页客户端默认仍取得总数。
 func GetUserLogs(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
 	filter := logFilterFromQuery(c, false)
+	filter.SkipTotal = c.Query("skip_total") == "true"
 	if c.GetInt("role") < common.RoleAdminUser {
 		startTimestamp, err := limitLogTimeRange(filter.StartTimestamp, filter.EndTimestamp)
 		if err != nil {

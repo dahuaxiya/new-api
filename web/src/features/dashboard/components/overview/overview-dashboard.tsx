@@ -178,7 +178,13 @@ function PersonalDashboard(props: { userId: number; sessionId?: string }) {
     queryKey: ['portal-recent', ...identity, range, now],
     queryFn: async () => {
       const result = requireServerSuccess(
-        await getUserLogs({ ...range, p: 1, page_size: 5, type: 2 })
+        await getUserLogs({
+          ...range,
+          p: 1,
+          page_size: 5,
+          type: 2,
+          skip_total: true,
+        })
       )
       return usageLogSchema.array().parse(result.data?.items ?? [])
     },

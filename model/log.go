@@ -494,6 +494,7 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) error {
 // LogFilter is the usage-log search shared by the log list and the log export.
 // Username and Channel are administrator filters.
 type LogFilter struct {
+	SkipTotal         bool // 仅个人日志预览使用；调用方无需分页总数。
 	SessionId         string
 	Type              int
 	StartTimestamp    int64
@@ -505,6 +506,17 @@ type LogFilter struct {
 	Group             string
 	RequestId         string
 	UpstreamRequestId string
+}
+
+// visibleUsageLogs 为有时间边界的 SQLite 查询保留时间索引选择；无时间条件的计数仍可使用软删除索引。
+func visibleUsageLogs(hasTimeRange bool) *gorm.DB {
+	if hasTimeRange && common.UsingLogDatabase(common.DatabaseTypeSQLite) {
+		// SQLite 在缺少统计信息时会优先用 deleted_at 索引遍历几乎所有记录。
+		// 一元 + 只取消此列参与索引选择的资格，IS NULL 仍然严格排除软删除记录。
+		// 显式替换 GORM 的软删除条件，避免它再追加一个可走该索引的相同条件。
+		return LOG_DB.Unscoped().Where("+logs.deleted_at IS NULL")
+	}
+	return LOG_DB
 }
 
 // apply 将日志筛选条件应用到查询，调用方负责限制可访问的用户范围。
@@ -551,7 +563,7 @@ func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, logProductNames, error) {
 
 // GetAllLogs resolves public product names on the returned page without changing saved receipts.
 func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int64, err error) {
-	tx, names, err := filter.apply(LOG_DB)
+	tx, names, err := filter.apply(visibleUsageLogs(filter.StartTimestamp != 0 || filter.EndTimestamp != 0))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -617,16 +629,19 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 
 const logSearchCountLimit = 10000
 
-// GetUserLogs applies the same group semantics within the authenticated user's rows.
+// GetUserLogs 仅返回指定账号的可见日志；预览显式跳过总数时返回 -1，其余调用保留准确分页总数。
 func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*Log, total int64, err error) {
-	tx, names, err := filter.apply(LOG_DB.Where("logs.user_id = ?", userId))
+	tx, names, err := filter.apply(visibleUsageLogs(filter.StartTimestamp != 0 || filter.EndTimestamp != 0).Where("logs.user_id = ?", userId))
 	if err != nil {
 		return nil, 0, err
 	}
-	err = tx.Model(&Log{}).Limit(logSearchCountLimit).Count(&total).Error
-	if err != nil {
-		common.SysError(common.LogText("failed to count user logs: %s", err.Error()))
-		return nil, 0, common.NewMessage("Failed to query logs")
+	total = -1
+	if !filter.SkipTotal {
+		err = tx.Model(&Log{}).Limit(logSearchCountLimit).Count(&total).Error
+		if err != nil {
+			common.SysError(common.LogText("failed to count user logs: %s", err.Error()))
+			return nil, 0, common.NewMessage("Failed to query logs")
+		}
 	}
 	order := "logs.id desc"
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
@@ -730,10 +745,10 @@ func filterLogSession(tx *gorm.DB, id string) *gorm.DB {
 
 // SumUsedQuota 统计匹配的额度与近期速率；个人查询必须提供已认证的账号 ID。
 func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, sessionID string, ownerID *int) (stat Stat, err error) {
-	tx := LOG_DB.Model(&Log{}).Select("COALESCE(sum(quota), 0) quota")
+	tx := visibleUsageLogs(startTimestamp != 0 || endTimestamp != 0).Model(&Log{}).Select("COALESCE(sum(quota), 0) quota")
 
 	// 为rpm和tpm创建单独的查询
-	rpmTpmQuery := LOG_DB.Model(&Log{}).Select("count(*) rpm, COALESCE(sum(prompt_tokens), 0) + COALESCE(sum(completion_tokens), 0) tpm")
+	rpmTpmQuery := visibleUsageLogs(true).Model(&Log{}).Select("count(*) rpm, COALESCE(sum(prompt_tokens), 0) + COALESCE(sum(completion_tokens), 0) tpm")
 
 	if tx, err = applyExplicitLogTextFilter(tx, "username", username); err != nil {
 		return stat, err

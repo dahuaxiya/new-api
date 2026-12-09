@@ -77,8 +77,11 @@ async function fetchLogStats<T>(
 export const getAllLogs = (params: GetLogsParams = {}) =>
   fetchLogs('/api/log', params, true)
 
+/** 个人日志预览可跳过总数查询，此时 total 为 -1，分页列表应使用默认行为。 */
 export const getUserLogs = (
-  params: Omit<GetLogsParams, 'username' | 'channel'> = {}
+  params: Omit<GetLogsParams, 'username' | 'channel'> & {
+    skip_total?: boolean
+  } = {}
 ) => fetchLogs('/api/log', params, false)
 
 export const getLogStats = (params: GetLogStatsParams = {}) =>
