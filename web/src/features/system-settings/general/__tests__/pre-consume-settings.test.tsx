@@ -33,6 +33,12 @@ import { api } from '@/lib/api'
 import { SettingsPageProvider } from '../../components/settings-page-context'
 import { QuotaSettingsSection } from '../quota-settings-section'
 
+const site = vi.hoisted(() => ({
+  site_mode: 'hosting',
+  quota_per_unit: 500000,
+}))
+vi.mock('@/hooks/use-status', () => ({ useStatus: () => ({ status: site }) }))
+
 function Fixture() {
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
   return (
@@ -41,7 +47,7 @@ function Fixture() {
       <SettingsPageProvider actionsContainer={container}>
         <QuotaSettingsSection
           defaultValues={{
-            QuotaForNewUser: 0,
+            QuotaForNewUser: 2,
             QuotaForInviter: 0,
             QuotaForInvitee: 0,
             TopUpLink: '',
@@ -76,6 +82,7 @@ async function renderSettings() {
 }
 
 beforeEach(() => {
+  site.site_mode = 'hosting'
   vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
 })
 
@@ -145,3 +152,19 @@ test.each(['', '-1'])(
     expect(api.put).not.toHaveBeenCalled()
   }
 )
+
+/** 旧值按原单位读回，零售输入 2 元时只更新注册奖励，不重复放大其他字段。 */
+test('retail edits wallet yuan and persists integer grants', async () => {
+  site.site_mode = 'retail'
+  await renderSettings()
+  const field = screen.getByRole('spinbutton', { name: 'New User Quota (¥)' })
+  expect(field).toHaveValue(0.000004)
+  fireEvent.change(field, { target: { value: '2' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+  await waitFor(() =>
+    expect(api.put).toHaveBeenCalledWith('/api/option/', {
+      key: 'QuotaForNewUser',
+      value: 1000000,
+    })
+  )
+})
