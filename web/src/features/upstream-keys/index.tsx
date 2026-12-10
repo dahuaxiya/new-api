@@ -37,6 +37,7 @@ import {
   InputGroupInput,
 } from '@/components/ui/input-group'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { RetailSupplies } from '@/features/channels/components/retail-supplies'
 import type { RetailBindingChannel } from '@/features/channels/retail-pricing-api'
 import { api } from '@/lib/api'
 import {
@@ -253,6 +254,7 @@ export function InventoryPanel({ identity }: { identity: string }) {
           />
         </InputGroup>
         <div className='flex items-center gap-1'>
+          <RetailSupplies onGroupsChanged={refresh} />
           <AddLibraryKey identity={identity} />
           <Button
             variant='outline'

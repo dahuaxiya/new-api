@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/retailprice"
+	"github.com/QuantumNous/new-api/setting/retail_setting"
 	"github.com/stretchr/testify/require"
 )
 
@@ -141,6 +142,58 @@ func TestRetailSupplyGroupsDatabases(t *testing.T) {
 			require.Error(t, (&Channel{Id: parent.Id, BaseURL: &endpoint}).Update())
 			require.NoError(t, db.First(&child, id).Error)
 			require.Equal(t, changed, child.GetBaseURL())
+		})
+	}
+}
+
+// TestRetailManagedSupplySiteEnrollment verifies isolation and the combined file/database limit.
+func TestRetailManagedSupplySiteEnrollment(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			useVM2APIEnrollmentDatabase(t, dialect)
+			require.NoError(t, migrateDB())
+			endpoint := "https://supplier.example"
+			legacy := Channel{Name: "Legacy", Key: "legacy-secret", BaseURL: &endpoint, Type: constant.ChannelTypeOpenAI, Models: "model-a", Group: "retail", Status: common.ChannelStatusEnabled}
+			require.NoError(t, legacy.Insert())
+			site := Channel{Name: "Supplier", Key: "root-secret", BaseURL: &endpoint, Type: constant.ChannelTypeOpenAI, Models: "model-a", Group: "retail", Status: common.ChannelStatusEnabled}
+			require.NoError(t, site.Insert())
+			configPath := filepath.Join(t.TempDir(), "retail.json")
+			raw, err := common.Marshal(retail_setting.Config{
+				Enabled: true,
+				Group:   "retail",
+				Supplies: []retail_setting.Supply{
+					{ChannelID: legacy.Id, Kind: "reseller"},
+				},
+			})
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(configPath, raw, 0600))
+			t.Setenv("RETAIL_RELAY_CONFIG", configPath)
+			require.NoError(t, UpdateOptionsBulk(map[string]string{retail_setting.SupplyRegistryOptionKey: "[]"}))
+			// A hosted account stays private even if its channel metadata matches a reseller.
+			require.NoError(t, DB.Create(&GPTHostingBinding{ChannelID: site.Id, UserID: 991}).Error)
+			candidates, err := RetailSupplySiteCandidates()
+			require.NoError(t, err)
+			require.Empty(t, candidates)
+			require.Error(t, RegisterRetailSupplySite(site.Id))
+			require.NoError(t, DB.Where("channel_id = ?", site.Id).Delete(&GPTHostingBinding{}).Error)
+			// 98 database sites and one file site must still leave room for one new site.
+			var existing []retail_setting.Supply
+			for id := 1000; id < 1098; id++ {
+				existing = append(existing, retail_setting.Supply{ChannelID: id, Kind: "reseller"})
+			}
+			stored, err := common.Marshal(existing)
+			require.NoError(t, err)
+			require.NoError(t, UpdateOptionsBulk(map[string]string{retail_setting.SupplyRegistryOptionKey: string(stored)}))
+			require.NoError(t, RegisterRetailSupplySite(site.Id))
+			effective, err := retail_setting.Load()
+			require.NoError(t, err)
+			require.Contains(t, effective.Supplies, retail_setting.Supply{ChannelID: site.Id, Kind: "reseller"})
+			require.Contains(t, effective.Supplies, retail_setting.Supply{ChannelID: legacy.Id, Kind: "reseller"})
+			require.ErrorIs(t, RegisterRetailSupplySite(site.Id), ErrRetailSupplySiteExists)
+			extra := Channel{Name: "Extra", Key: "extra-key", BaseURL: &endpoint, Type: constant.ChannelTypeOpenAI, Models: "model-a", Group: "retail", Status: common.ChannelStatusEnabled}
+			require.NoError(t, extra.Insert())
+			require.ErrorIs(t, RegisterRetailSupplySite(extra.Id), retail_setting.ErrUnavailable)
+			require.Len(t, effective.Supplies, 100)
 		})
 	}
 }

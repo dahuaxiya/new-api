@@ -1770,7 +1770,7 @@ func TestRetailSupplyGroupManagement(t *testing.T) {
 		r.ServeHTTP(w, req)
 		return w
 	}
-	payload := `{"site_id":101,"name":"Normal","key":"child-secret","models":"gpt-example","base_url":"https://ignored.example","retail_site_id":999}`
+	payload := `{"site_id":101,"name":"Normal","key":"","models":"gpt-example","base_url":"https://ignored.example","retail_site_id":999}`
 	require.Equal(t, 401, request("POST", "/groups", "", "https://example.com", payload).Code)
 	require.Equal(t, 403, request("POST", "/groups", access, "https://example.com", payload).Code)
 	require.NoError(t, model.DB.Model(user).Update("role", common.RoleRootUser).Error)

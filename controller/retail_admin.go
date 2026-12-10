@@ -23,6 +23,11 @@ func RetailSupplies(c *gin.Context) {
 		common.ApiError(c, retail_setting.ErrUnavailable)
 		return
 	}
+	candidates, err := model.RetailSupplySiteCandidates()
+	if err != nil {
+		common.ApiError(c, retail_setting.ErrUnavailable)
+		return
+	}
 	allowed := []int{}
 	if cfg.Enabled {
 		allowed, err = model.RetailSupplyIDs(cfg.Group)
@@ -71,7 +76,19 @@ func RetailSupplies(c *gin.Context) {
 		}
 		items = append(items, item)
 	}
-	c.JSON(200, gin.H{"success": true, "data": gin.H{"state": state, "group": cfg.Group, "items": items}})
+	c.JSON(200, gin.H{"success": true, "data": gin.H{"state": state, "group": cfg.Group, "items": items, "available_sites": candidates}})
+}
+
+// RegisterRetailSupplySite enrolls an existing eligible root channel without editing host configuration.
+func RegisterRetailSupplySite(c *gin.Context) {
+	var input struct {
+		ChannelID int `json:"channel_id"`
+	}
+	if c.ShouldBindJSON(&input) != nil || model.RegisterRetailSupplySite(input.ChannelID) != nil {
+		common.ApiError(c, retail_setting.ErrUnavailable)
+		return
+	}
+	c.JSON(200, gin.H{"success": true})
 }
 
 // RetailAccounting 返回限量账务视图；入口只允许 root 会话，不包含客户请求正文或供货密钥。

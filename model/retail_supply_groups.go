@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -21,6 +22,91 @@ var ErrRetailSupplyGroupName = common.NewMessage("Supply group name already exis
 var ErrRetailSupplyGroupKey = common.NewMessage("This Key is already used by another group at this site")
 var ErrRetailSupplyGroupIncomplete = common.NewMessage("Add a Key and at least one model before enabling it")
 var ErrRetailSupplyGroupAddress = common.NewMessage("Edit the site channel to change the shared address or protocol")
+var ErrRetailSupplySiteExists = common.NewMessage("Supply site is already registered")
+
+var retailSupplyRegistryMu sync.Mutex
+
+// RetailSupplySiteCandidate is the safe channel summary shown when a root session enrolls a site.
+type RetailSupplySiteCandidate struct {
+	ID      int    `json:"id"`
+	Name    string `json:"name"`
+	BaseURL string `json:"base_url"`
+}
+
+// enrollmentChannels excludes customer-bound credentials during both selection and submission.
+func enrollmentChannels() *gorm.DB {
+	occupied := DB.Model(&GPTHostingBinding{}).Select("channel_id").Where("channel_id > 0")
+	return ChannelSiteList(DB.Model(&Channel{})).Where("id NOT IN (?)", occupied)
+}
+
+// RetailSupplySiteCandidates lists enabled root channels that meet the current sales-group rules.
+func RetailSupplySiteCandidates() ([]RetailSupplySiteCandidate, error) {
+	cfg, err := retail_setting.Load()
+	if err != nil {
+		return nil, err
+	}
+	registered := map[int]bool{}
+	for _, supply := range cfg.Supplies {
+		registered[supply.ChannelID] = true
+	}
+	var channels []Channel
+	if err := enrollmentChannels().
+		Select("id", "name", "base_url", "type", "group", "status").
+		Where("status = ? AND type IN ?", common.ChannelStatusEnabled, []int{constant.ChannelTypeOpenAI, constant.ChannelTypeAnthropic}).
+		Order("id").Find(&channels).Error; err != nil {
+		return nil, err
+	}
+	candidates := make([]RetailSupplySiteCandidate, 0, len(channels))
+	for _, channel := range channels {
+		if registered[channel.Id] || !validRetailSupplySite(channel, cfg.Group) {
+			continue
+		}
+		candidates = append(candidates, RetailSupplySiteCandidate{
+			ID:      channel.Id,
+			Name:    channel.Name,
+			BaseURL: channel.GetBaseURL(),
+		})
+	}
+	return candidates, nil
+}
+
+// RegisterRetailSupplySite stores an explicit reseller enrollment in the admin option database.
+// The channel must already be enabled and satisfy the same group and endpoint checks used at runtime.
+func RegisterRetailSupplySite(channelID int) error {
+	retailSupplyRegistryMu.Lock()
+	defer retailSupplyRegistryMu.Unlock()
+	// Count persisted sites and eligible child routes once, as the router does.
+	cfg, err := RetailSupplyConfig(DB)
+	if err != nil || !cfg.Enabled || channelID <= 0 {
+		return retail_setting.ErrUnavailable
+	}
+	if slices.ContainsFunc(cfg.Supplies, func(s retail_setting.Supply) bool { return s.ChannelID == channelID }) {
+		return ErrRetailSupplySiteExists
+	}
+	var channel Channel
+	if err := enrollmentChannels().
+		Select("id", "base_url", "type", "group", "status").
+		Where("id = ? AND status = ?", channelID, common.ChannelStatusEnabled).
+		First(&channel).Error; err != nil || !validRetailSupplySite(channel, cfg.Group) {
+		return retail_setting.ErrUnavailable
+	}
+	var registered []retail_setting.Supply
+	common.OptionMapRWMutex.RLock()
+	raw := common.OptionMap[retail_setting.SupplyRegistryOptionKey]
+	common.OptionMapRWMutex.RUnlock()
+	if raw != "" && common.Unmarshal([]byte(raw), &registered) != nil {
+		return retail_setting.ErrUnavailable
+	}
+	if len(cfg.Supplies) >= 100 {
+		return retail_setting.ErrUnavailable
+	}
+	registered = append(registered, retail_setting.Supply{ChannelID: channelID, Kind: "reseller"})
+	value, err := common.Marshal(registered)
+	if err != nil {
+		return err
+	}
+	return UpdateOptionsBulk(map[string]string{retail_setting.SupplyRegistryOptionKey: string(value)})
+}
 
 // RetailReservedSupplyIDs isolates every site group from legacy wallet/token routing, including
 // disabled, orphaned or manually altered groups that are no longer eligible for retail sales.

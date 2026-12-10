@@ -13,6 +13,8 @@ import (
 var ErrUnavailable = common.NewMessage("Retail API is unavailable")
 var groupName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
+const SupplyRegistryOptionKey = "RetailSupplySites"
+
 // Supply 是站长显式登记的供货渠道，类型用于采购成本归类，不代表账号已通过实测。
 type Supply struct {
 	ChannelID int    `json:"channel_id"`
@@ -31,23 +33,45 @@ type Config struct {
 // 未配置默认关闭，损坏配置拒绝服务，不回退到客户专属组。
 func Load() (Config, error) {
 	path := os.Getenv("RETAIL_RELAY_CONFIG")
-	if path == "" {
-		return Config{}, nil
-	}
-	if !filepath.IsAbs(path) {
-		return Config{}, ErrUnavailable
-	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 64<<10 {
-		return Config{}, ErrUnavailable
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil || len(raw) > 64<<10 {
-		return Config{}, ErrUnavailable
-	}
 	var cfg Config
-	if common.Unmarshal(raw, &cfg) != nil {
-		return Config{}, ErrUnavailable
+	if path != "" {
+		if !filepath.IsAbs(path) {
+			return Config{}, ErrUnavailable
+		}
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 64<<10 {
+			return Config{}, ErrUnavailable
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil || len(raw) > 64<<10 || common.Unmarshal(raw, &cfg) != nil {
+			return Config{}, ErrUnavailable
+		}
+	}
+	// New supply sites are stored in the normal admin option database so adding
+	// a channel does not require editing a host-mounted file. The file remains
+	// the source for existing registrations during migration.
+	common.OptionMapRWMutex.RLock()
+	dynamic := common.OptionMap[SupplyRegistryOptionKey]
+	common.OptionMapRWMutex.RUnlock()
+	if dynamic != "" && dynamic != "[]" {
+		var additions []Supply
+		if common.Unmarshal([]byte(dynamic), &additions) != nil || len(additions) > 100 {
+			return Config{}, ErrUnavailable
+		}
+		for _, supply := range additions {
+			found := false
+			for _, existing := range cfg.Supplies {
+				if existing.ChannelID == supply.ChannelID {
+					if existing.Kind != supply.Kind {
+						return Config{}, ErrUnavailable
+					}
+					found = true
+				}
+			}
+			if !found {
+				cfg.Supplies = append(cfg.Supplies, supply)
+			}
+		}
 	}
 	if len(cfg.Supplies) > 100 {
 		return Config{}, ErrUnavailable

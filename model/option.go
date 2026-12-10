@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/retail_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"gorm.io/gorm"
 )
@@ -37,6 +38,7 @@ func InitOptionMap() {
 	common.OptionMap = make(map[string]string)
 	registrationPolicy, _ := common.Marshal(DefaultRegistrationAbusePolicy())
 	common.OptionMap[RegistrationAbusePolicyKey] = string(registrationPolicy)
+	common.OptionMap[retail_setting.SupplyRegistryOptionKey] = "[]"
 
 	// 添加原有的系统配置
 	common.OptionMap["FileUploadPermission"] = strconv.Itoa(common.FileUploadPermission)
