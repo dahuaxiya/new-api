@@ -431,6 +431,23 @@ export async function getRetailCatalog(
   ).data
 }
 
+/** Load selling prices for the default account group on the public model catalog.
+ * @param signal Cancels the page's own request when the visitor leaves.
+ * @return Published sales offers available to the default group.
+ */
+export async function getPublicRetailCatalog(
+  signal: AbortSignal
+): Promise<RetailCatalog> {
+  return requireServerSuccess(
+    (
+      await api.get('/api/retail/public/catalog', {
+        signal,
+        disableDuplicate: true,
+      })
+    ).data
+  ).data
+}
+
 /** Ownership is revalidated server-side even when a key has no price policy yet. */
 export async function getRetailKeyPolicy(
   id: number,

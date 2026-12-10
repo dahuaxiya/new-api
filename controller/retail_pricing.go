@@ -256,8 +256,23 @@ func PutRetailKeyPricing(c *gin.Context) {
 	c.JSON(200, gin.H{"success": true})
 }
 
-// GetRetailCatalog exposes the published default-group sale prices to visitors; procurement groups, ratios and channel IDs stay private.
+// GetPublicRetailCatalog publishes the default account group's selling prices regardless of session or query parameters.
+func GetPublicRetailCatalog(c *gin.Context) {
+	writeRetailCatalog(c, retailPublicCatalogGroup)
+}
+
+// GetRetailCatalog reads the authenticated account group for key configuration and studio model selection.
 func GetRetailCatalog(c *gin.Context) {
+	var user model.User
+	if err := model.DB.Select("id", "group").First(&user, c.GetInt("id")).Error; err != nil {
+		retailPricingManagementError(c, retailprice.ErrAccess)
+		return
+	}
+	writeRetailCatalog(c, user.Group)
+}
+
+// writeRetailCatalog filters and quotes products for a server-selected group. Both views expose only sales fields.
+func writeRetailCatalog(c *gin.Context, group string) {
 	book, version, err := model.GetQuotableRetailPriceBook()
 	if err != nil {
 		common.ApiError(c, common.NewMessage("Unable to load retail pricing"))
@@ -274,10 +289,7 @@ func GetRetailCatalog(c *gin.Context) {
 		return
 	}
 	for _, p := range book.Products {
-		// The public catalog must have one stable price view for signed-in and
-		// anonymous visitors alike; exposing a caller-selected group would turn
-		// this endpoint into an account-group price oracle.
-		if !p.AllowsGroup(retailPublicCatalogGroup) {
+		if !p.AllowsGroup(group) {
 			continue
 		}
 		models := []gin.H{}
@@ -291,7 +303,7 @@ func GetRetailCatalog(c *gin.Context) {
 			// Synthetic generous caps are only for displaying a price, never a persisted user consent.
 			ceiling := retailprice.Prices{Input: "99999999", Output: "99999999", CacheRead: "99999999", CacheWrite: "99999999", CacheWrite1h: "99999999"}
 			policy := retailprice.KeyPolicy{ProductID: p.ID, AcceptFloating: true, Caps: map[string]retailprice.Prices{official.ID: ceiling}, MaxRequestCNY: "99999999", DailyBudgetCNY: "99999999"}
-			quote, video, quoteErr := book.MakeCatalogQuote(version, retailPublicCatalogGroup, policy, official, eligible, time.Now().Unix())
+			quote, video, quoteErr := book.MakeCatalogQuote(version, group, policy, official, eligible, time.Now().Unix())
 			if quoteErr != nil {
 				continue
 			}

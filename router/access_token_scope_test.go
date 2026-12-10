@@ -27,6 +27,7 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/status",
 	"GET /api/uptime/status",
 	"GET /api/notice",
+	"GET /api/retail/public/catalog",
 	"GET /api/user-agreement",
 	"GET /api/privacy-policy",
 	"GET /api/about",

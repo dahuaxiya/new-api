@@ -24,22 +24,20 @@ import { ErrorState } from '@/components/error-state'
 import { PublicLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
-import { getRetailCatalog } from '@/features/channels/retail-pricing-api'
+import { getPublicRetailCatalog } from '@/features/channels/retail-pricing-api'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { RetailGroupPrices } from './retail-group-prices'
 
-/** Load the signed-in user’s catalog and display the published tariffs in their recorded currencies.
- * @return The retail pricing page with account-scoped loading and error states.
+/** Display default-group selling prices to every visitor in their recorded currencies.
+ * @return The retail pricing page with public catalog loading and error states.
  */
 export function RetailProductPricing() {
   const { t } = useTranslation()
   const user = useAuthStore((s) => s.auth.user)
-  const sid = useAuthStore((s) => s.auth.session?.sid)
   const query = useQuery({
-    queryKey: ['retail-catalog', user?.id, sid],
-    queryFn: ({ signal }) => getRetailCatalog(signal),
-    enabled: Boolean(user),
+    queryKey: ['public-retail-catalog'],
+    queryFn: ({ signal }) => getPublicRetailCatalog(signal),
     refetchInterval: 60_000,
     retry: false,
   })
@@ -61,36 +59,25 @@ export function RetailProductPricing() {
           </div>
           <p className='text-muted-foreground'>{t('Per million tokens')}</p>
         </div>
-        {!user ? (
-          <Button render={<Link to='/sign-in' />}>
-            {t('Sign in to view your model prices')}
-          </Button>
-        ) : (
+        {query.isPending && <LoadingState inline message={t('Loading...')} />}
+        {query.isError && (
+          <ErrorState
+            title={t('Unable to load retail pricing')}
+            onRetry={() => void query.refetch()}
+          />
+        )}
+        {query.data && !query.isError && (
           <>
-            {query.isPending && (
-              <LoadingState inline message={t('Loading...')} />
+            {!query.data.enabled && (
+              <p role='status'>
+                {t('New priced requests are currently paused')}
+              </p>
             )}
-            {query.isError && (
-              <ErrorState
-                title={t('Unable to load retail pricing')}
-                onRetry={() => void query.refetch()}
-              />
-            )}
-            {query.data && !query.isError && (
-              <>
-                {!query.data.enabled && (
-                  <p role='status'>
-                    {t('New priced requests are currently paused')}
-                  </p>
-                )}
-                <RetailGroupPrices
-                  key={`${user.id}:${sid}`}
-                  products={query.data.products}
-                />
-                <Button variant='outline' render={<Link to='/keys' />}>
-                  {t('API key price limits')}
-                </Button>
-              </>
+            <RetailGroupPrices products={query.data.products} />
+            {user && (
+              <Button variant='outline' render={<Link to='/keys' />}>
+                {t('API key price limits')}
+              </Button>
             )}
           </>
         )}
