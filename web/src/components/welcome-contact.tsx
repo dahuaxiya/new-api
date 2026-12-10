@@ -18,13 +18,19 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
+import { create } from 'zustand'
 
+import { Dialog } from '@/components/dialog'
+import { Button } from '@/components/ui/button'
+import { DialogClose } from '@/components/ui/dialog'
 import { useStatus } from '@/hooks/use-status'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
 export const welcomeWeChat = 'kele33669901'
 let documentVisit: { session: string; id: string } | undefined
+// 关闭只对本次访问有效。切换布局共享状态，刷新网页或重新登录时重新判断资格。
+const useDismissal = create<{ sid?: string }>(() => ({}))
 
 /** Share the same visit across SPA routes and request retries; a fresh login starts another visit. */
 function currentVisit(session: string) {
@@ -34,7 +40,7 @@ function currentVisit(session: string) {
   return documentVisit.id
 }
 
-/** Render the same selectable contact text in the banner and the permanent notification. */
+/** Render the same selectable contact text in the dialog and the permanent notification. */
 export function WelcomeContact() {
   const { t } = useTranslation()
   return (
@@ -47,11 +53,13 @@ export function WelcomeContact() {
 }
 
 /** Ask the server once per login and document, after the retail account has been identified. */
-export function WelcomeContactBanner({ home = false }: { home?: boolean }) {
+export function WelcomeContactDialog() {
+  const { t } = useTranslation()
   const userID = useAuthStore((s) => s.auth.user?.id)
   const sid = useAuthStore((s) => s.auth.session?.sid)
   const { status } = useStatus()
   const enabled = status?.site_mode === 'retail' && !!userID && !!sid
+  const dismissed = useDismissal((state) => state.sid === sid)
   const { data } = useQuery({
     queryKey: ['welcome-contact-visit', userID, sid],
     enabled,
@@ -70,12 +78,28 @@ export function WelcomeContactBanner({ home = false }: { home?: boolean }) {
       )
     },
   })
+
   if (!enabled || !data) return null
+
   return (
-    <aside className={home ? 'mt-20 shrink-0' : 'shrink-0'}>
-      <p className='border-border bg-muted text-foreground border-b px-4 py-2 text-center text-sm select-text'>
+    <Dialog
+      open={!dismissed}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) useDismissal.setState({ sid })
+      }}
+      title={t('Notice')}
+      showCloseButton={false}
+      contentClassName='sm:max-w-md'
+      bodyClassName='space-y-2'
+      footer={
+        <DialogClose render={<Button type='button' variant='outline' />}>
+          {t('Close')}
+        </DialogClose>
+      }
+    >
+      <p className='bg-muted text-foreground rounded-lg px-4 py-5 text-center text-base font-medium select-text'>
         <WelcomeContact />
       </p>
-    </aside>
+    </Dialog>
   )
 }

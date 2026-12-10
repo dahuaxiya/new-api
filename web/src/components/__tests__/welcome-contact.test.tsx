@@ -17,11 +17,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 
 import { NotificationPopover } from '@/components/notification-popover'
-import { WelcomeContactBanner } from '@/components/welcome-contact'
+import { WelcomeContactDialog } from '@/components/welcome-contact'
 import { useNotifications } from '@/hooks/use-notifications'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
@@ -82,20 +88,25 @@ it('shares one visible visit between the home page and the signed-in layout', as
     .mockResolvedValue({ data: { success: true, data: { visible: true } } })
   const view = render(
     <QueryClientProvider client={client}>
-      <WelcomeContactBanner home />
+      <WelcomeContactDialog />
     </QueryClientProvider>
   )
   expect(await screen.findByText(/kele33669901/)).toBeVisible()
+  expect(screen.getByRole('dialog')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: /close|关闭/i }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
   view.rerender(
     <QueryClientProvider client={client}>
-      <WelcomeContactBanner key='dashboard' />
+      <WelcomeContactDialog key='dashboard' />
     </QueryClientProvider>
   )
-  expect(screen.getByText(/kele33669901/)).toBeVisible()
+  expect(screen.queryByText(/kele33669901/)).toBeNull()
+  expect(screen.queryByRole('dialog')).toBeNull()
   expect(post).toHaveBeenCalledTimes(1)
 })
 
-it('keeps the contact and admin notice in the bell when the banner has expired', async () => {
+it('keeps the contact and admin notice in the bell when the welcome dialog has expired', async () => {
   // jsdom has no Web Animations API; the real notification scroll area checks it after opening.
   if (!HTMLElement.prototype.getAnimations) {
     Object.defineProperty(HTMLElement.prototype, 'getAnimations', {
@@ -112,7 +123,7 @@ it('keeps the contact and admin notice in the bell when the banner has expired',
   })
   render(
     <QueryClientProvider client={client}>
-      <WelcomeContactBanner />
+      <WelcomeContactDialog />
       <Archive />
     </QueryClientProvider>
   )
@@ -121,7 +132,7 @@ it('keeps the contact and admin notice in the bell when the banner has expired',
       false
     )
   )
-  expect(screen.queryByRole('complementary')).toBeNull()
+  expect(screen.queryByRole('dialog', { name: /notice|通知/i })).toBeNull()
   expect(await screen.findByText(/kele33669901/)).toBeVisible()
   expect(await screen.findByText('Existing admin notice')).toBeVisible()
 })
