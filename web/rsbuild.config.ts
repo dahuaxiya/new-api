@@ -54,6 +54,14 @@ export default defineConfig(({ envMode }) => {
       },
     },
     source: {
+      // 只公开统计站点 ID；没有配置时产物不会加载访客统计脚本。
+      define: {
+        'import.meta.env.VITE_UMAMI_WEBSITE_ID': JSON.stringify(
+          process.env.VITE_UMAMI_WEBSITE_ID ||
+            env.rawPublicVars.VITE_UMAMI_WEBSITE_ID ||
+            ''
+        ),
+      },
       entry: {
         index: './src/main.tsx',
       },

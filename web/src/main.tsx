@@ -26,6 +26,7 @@ import { applyFaviconToDom } from '@/lib/dom-utils'
 import '@/lib/dayjs'
 import { initializeFrontendCache } from '@/lib/frontend-cache'
 import { createAppQueryClient } from '@/lib/query-client'
+import { installRetailPageviews, retailWebsiteId } from '@/lib/retail-pageviews'
 import { readCachedStatus, statusQueryOptions } from '@/lib/status-query'
 
 import { DirectionProvider } from './context/direction-provider'
@@ -54,6 +55,17 @@ const router = createRouter({
   defaultPreload: 'intent',
   defaultPreloadStaleTime: 0,
 })
+
+// 路由解析后才记 PV，避免预加载变成访问量；使用路由模板，不收集查询参数。
+const recordPageview = installRetailPageviews(retailWebsiteId)
+if (recordPageview) {
+  router.subscribe('onResolved', ({ toLocation }) => {
+    const page = router.state.matches.at(-1)
+    if (!page) return
+    const template = page.globalNotFound ? '/404' : page.fullPath
+    recordPageview(toLocation.pathname, template)
+  })
+}
 
 // 成功、错误和已登录分支都要释放首帧。密码表单交给布局，在真实插画解码后接管。
 if (document.getElementById('retail-arrival-frame')) {
