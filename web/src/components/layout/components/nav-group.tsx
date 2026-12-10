@@ -122,18 +122,28 @@ function NavBadge({ children }: { children: ReactNode }) {
  */
 function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
   const { isMobile, setOpenMobile } = useSidebar()
+  // External reports do not belong to the client router and should not receive
+  // a window.opener reference when they open in a new tab.
+  const link = item.external ? (
+    <a
+      href={item.url}
+      target='_blank'
+      rel='noopener noreferrer'
+      onClick={() => setOpenMobile(false)}
+    />
+  ) : (
+    <Link
+      to={item.url}
+      preload={isMobile ? false : undefined}
+      onClick={() => setOpenMobile(false)}
+    />
+  )
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
-        isActive={checkIsActive(href, item)}
+        isActive={!item.external && checkIsActive(href, item)}
         tooltip={item.title}
-        render={
-          <Link
-            to={item.url}
-            preload={isMobile ? false : undefined}
-            onClick={() => setOpenMobile(false)}
-          />
-        }
+        render={link}
       >
         {item.icon && <item.icon className='shrink-0' />}
         <span className='min-w-0 flex-1 truncate'>{item.title}</span>
