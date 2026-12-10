@@ -53,7 +53,9 @@ func SetApiRouter(router *gin.Engine) {
 		retailAdmin.POST("/pricing/rates", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("retail-pricing"), controller.ImportRetailRates)
 		retailUser := apiRouter.Group("/retail", middleware.UserAuth(), middleware.DisableCache())
 		apiRouter.GET("/retail/availability", middleware.DisableCache(), controller.GetRetailAvailability)
-		retailUser.GET("/catalog", controller.GetRetailCatalog)
+		// The model square is public, but its price view is fixed to the default
+		// group in the handler so anonymous callers cannot inspect other groups.
+		apiRouter.GET("/retail/catalog", middleware.DisableCache(), controller.GetRetailCatalog)
 		retailUser.GET("/studio", controller.GetRetailStudio)
 		retailUser.POST("/studio/runs/:id", middleware.SessionCookieOriginGuard(), controller.StartStudioRun(router))
 		retailUser.GET("/studio/runs/:id", controller.GetStudioRun)

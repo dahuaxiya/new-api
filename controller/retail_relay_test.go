@@ -1142,7 +1142,7 @@ func TestRetailAdminGroupMultiplier(t *testing.T) {
 	require.NotContains(t, host.Body.String(), "sale_multipliers")
 }
 
-// TestRetailCatalogPriceColumns verifies native currencies and effective pricing without publishing supplier details.
+// TestRetailCatalogPriceColumns verifies anonymous default-group pricing without publishing supplier details.
 func TestRetailCatalogPriceColumns(t *testing.T) {
 	user, _ := setupSecurityEnrollmentTest(t)
 	t.Setenv("SITE_MODE", "retail")
@@ -1166,10 +1166,10 @@ func TestRetailCatalogPriceColumns(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(w)
-	ctx.Set("id", user.Id)
 	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/retail/catalog", nil)
 	GetRetailCatalog(ctx)
 	require.True(t, gjson.Get(w.Body.String(), "success").Bool(), w.Body.String())
+	require.Equal(t, 0, ctx.GetInt("id"), "catalog access must not depend on a signed-in user")
 	// The catalog returns the same published tier in native currencies and exposes
 	// the effective sale factor without leaking the underlying procurement multiplier.
 	offer := gjson.Get(w.Body.String(), "data.products.0.models.0")
