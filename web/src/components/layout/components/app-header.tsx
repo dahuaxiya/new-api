@@ -169,6 +169,7 @@ export function AppHeader({
               activeTab={notifications.activeTab}
               onTabChange={notifications.setActiveTab}
               notice={notifications.notice}
+              showWelcomeContact={notifications.showWelcomeContact}
               announcements={notifications.announcements}
               loading={notifications.loading}
             />

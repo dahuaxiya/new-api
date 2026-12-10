@@ -104,10 +104,16 @@ export function useNotifications() {
     ? (noticeResponse.data || '').trim()
     : ''
 
+  const showWelcomeContact = status?.site_mode === 'retail'
+  // Keep the archive entry independent of the admin's rich text; use one fingerprint for read receipts.
+  const noticeFingerprint = showWelcomeContact
+    ? `welcome-contact:v1\n${noticeContent}`
+    : noticeContent
+
   // Calculate unread counts
   const unreadCounts = useMemo(() => {
     const noticeUnread =
-      noticeContent && noticeContent !== lastReadNotice ? 1 : 0
+      noticeFingerprint && noticeFingerprint !== lastReadNotice ? 1 : 0
 
     const announcementsUnread = announcements.filter(
       (item: Record<string, unknown>) => {
@@ -121,7 +127,7 @@ export function useNotifications() {
       announcements: announcementsUnread,
       total: noticeUnread + announcementsUnread,
     }
-  }, [noticeContent, lastReadNotice, announcements, isAnnouncementRead])
+  }, [noticeFingerprint, lastReadNotice, announcements, isAnnouncementRead])
 
   const markAnnouncementsAsRead = () => {
     if (announcements.length > 0) {
@@ -137,8 +143,8 @@ export function useNotifications() {
     const nextTab = tab || activeTab
 
     // Mark currently visible content as read when opening the notification center
-    if (noticeContent) {
-      markNoticeRead(noticeContent)
+    if (noticeFingerprint) {
+      markNoticeRead(noticeFingerprint)
     }
     if (nextTab === 'announcements') {
       markAnnouncementsAsRead()
@@ -169,6 +175,7 @@ export function useNotifications() {
   return {
     // Data
     notice: noticeContent,
+    showWelcomeContact,
     announcements,
     loading: noticeLoading || statusLoading,
 

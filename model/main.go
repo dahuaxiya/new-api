@@ -402,6 +402,11 @@ func migrateDB() error {
 	if err != nil {
 		return err
 	}
+	if common.IsRetailSite() {
+		if err := migrateWelcomeNotice(DB, common.GetTimestamp()); err != nil {
+			return err
+		}
+	}
 	if err := migrateArchiveIndexes(DB); err != nil {
 		return err
 	}
