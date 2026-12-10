@@ -282,10 +282,16 @@ func GetRetailCatalog(c *gin.Context) {
 		}
 		models := []gin.H{}
 		for _, official := range book.Models {
+			// 没有可用线路时报价一定失败；先筛掉这些组合，避免反复校验整本价表。
+			// 对外仍保留空分组，剩下的模型走完整报价校验，不复用其他用户的报价。
+			eligible := targets.Eligible(p, official.ID)
+			if len(eligible) == 0 {
+				continue
+			}
 			// Synthetic generous caps are only for displaying a price, never a persisted user consent.
 			ceiling := retailprice.Prices{Input: "99999999", Output: "99999999", CacheRead: "99999999", CacheWrite: "99999999", CacheWrite1h: "99999999"}
 			policy := retailprice.KeyPolicy{ProductID: p.ID, AcceptFloating: true, Caps: map[string]retailprice.Prices{official.ID: ceiling}, MaxRequestCNY: "99999999", DailyBudgetCNY: "99999999"}
-			quote, video, quoteErr := book.MakeCatalogQuote(version, user.Group, policy, official, targets.Eligible(p, official.ID), time.Now().Unix())
+			quote, video, quoteErr := book.MakeCatalogQuote(version, user.Group, policy, official, eligible, time.Now().Unix())
 			if quoteErr != nil {
 				continue
 			}

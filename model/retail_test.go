@@ -178,6 +178,17 @@ func TestRetailDatabases(t *testing.T) {
 			var charge RetailCharge
 			require.NoError(t, db.First(&charge, "id = ?", "zero-delta").Error)
 			require.Equal(t, "settled", charge.Status)
+			// 还原线上旧表的索引集合再升级两次，后续流水断言覆盖这笔既有结算的金额和归属。
+			trendIndexes := []string{"idx_wallet_hold_trend", "idx_wallet_final_trend"}
+			for _, name := range trendIndexes {
+				require.NoError(t, db.Migrator().DropIndex(&RetailCharge{}, name))
+			}
+			for range 2 {
+				require.NoError(t, db.AutoMigrate(&RetailCharge{}))
+				for _, name := range trendIndexes {
+					require.True(t, db.Migrator().HasIndex(&RetailCharge{}, name))
+				}
+			}
 			require.NoError(t, ReserveRetailCharge("crash-reservation", user.Id, token.Id, 100, "{}"))
 			require.NoError(t, ChangeRetailCharge("crash-reservation", user.Id, token.Id, 0, "refunded"))
 			require.NoError(t, ChangeRetailCharge("crash-reservation", user.Id, token.Id, 0, "refunded"))

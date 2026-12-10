@@ -55,10 +55,11 @@ func sanitizeClickHouseLikePattern(input string) (string, error) {
 }
 
 type Log struct {
-	DeletedAt         gorm.DeletedAt `json:"-" gorm:"index"`
-	Id                int            `json:"id" gorm:"index:idx_created_at_id,priority:2;index:idx_user_id_id,priority:2;index:idx_username_created_at_id,priority:3"`
-	UserId            int            `json:"user_id" gorm:"index;index:idx_user_id_id,priority:1"`
-	CreatedAt         int64          `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:1;index:idx_created_at_type;index:idx_username_created_at_id,priority:2"`
+	// 把时间和删除标记放在账号、ID 后面：个人页可沿 ID 倒序取记录，统计时也能直接在索引上过滤，不必读取日志正文。
+	DeletedAt         gorm.DeletedAt `json:"-" gorm:"index;index:idx_user_log_page_cover,priority:4"`
+	Id                int            `json:"id" gorm:"index:idx_created_at_id,priority:2;index:idx_user_id_id,priority:2;index:idx_username_created_at_id,priority:3;index:idx_user_log_page_cover,priority:2"`
+	UserId            int            `json:"user_id" gorm:"index;index:idx_user_id_id,priority:1;index:idx_user_log_page_cover,priority:1"`
+	CreatedAt         int64          `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:1;index:idx_created_at_type;index:idx_username_created_at_id,priority:2;index:idx_user_log_page_cover,priority:3"`
 	Type              int            `json:"type" gorm:"index:idx_created_at_type"`
 	Content           string         `json:"content"`
 	Username          string         `json:"username" gorm:"index;index:index_username_model_name,priority:2;index:idx_username_created_at_id,priority:1;default:''"`

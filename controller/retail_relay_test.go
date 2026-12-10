@@ -1182,6 +1182,16 @@ func TestRetailCatalogPriceColumns(t *testing.T) {
 	for _, private := range []string{"channel_id", "multiplier", "receipt_ratio", "supplier/standard", "margin_bps", "example.com", "test-only"} {
 		require.NotContains(t, w.Body.String(), private)
 	}
+	// 最后一条可用线路被禁用时，分组仍可展示，但不能留下之前可报价的模型。
+	require.NoError(t, model.DB.Model(&model.Ability{}).Where("channel_id = ?", channel.Id).Update("enabled", false).Error)
+	empty := httptest.NewRecorder()
+	ctx, _ = gin.CreateTestContext(empty)
+	ctx.Set("id", user.Id)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/retail/catalog", nil)
+	GetRetailCatalog(ctx)
+	require.True(t, gjson.Get(empty.Body.String(), "success").Bool())
+	require.Equal(t, book.Products[0].ID, gjson.Get(empty.Body.String(), "data.products.0.id").String())
+	require.Equal(t, "[]", gjson.Get(empty.Body.String(), "data.products.0.models").Raw)
 }
 
 // TestRetailPricingManagement uses real login sessions to exercise root access, ownership, CSRF and version conflicts.

@@ -29,10 +29,12 @@ func TestUsageLogPreviewAndStats(t *testing.T) {
 			require.NoError(t, db.Delete(&rows[3]).Error)
 			// 上一版日志表只有旧索引。保留数据和软删除标记，模拟升级及再次启动。
 			require.NoError(t, db.Migrator().DropIndex(&Log{}, "idx_username_created_at_id"))
+			require.NoError(t, db.Migrator().DropIndex(&Log{}, "idx_user_log_page_cover"))
 			for range 2 {
 				require.NoError(t, db.AutoMigrate(&Log{}))
 				require.True(t, db.Migrator().HasIndex(&Log{}, "idx_username_created_at_id"))
 				require.True(t, db.Migrator().HasIndex(&Log{}, "idx_logs_username"))
+				require.True(t, db.Migrator().HasIndex(&Log{}, "idx_user_log_page_cover"))
 			}
 			filter := LogFilter{StartTimestamp: now - 300, EndTimestamp: now}
 			page, total, err := GetAllLogs(filter, 0, 2)

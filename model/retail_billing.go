@@ -17,8 +17,8 @@ type RetailCharge struct {
 	// 与钱包结算同时设置，独立日志库恢复后可按订单号补记一次。
 	VideoLogPending  bool   `json:"-" gorm:"default:false;index"`
 	InitialHold      *int   `json:"-"`
-	HeldBalance      *int64 `json:"-"`
-	FinalBalance     *int64 `json:"-"`
+	HeldBalance      *int64 `json:"-" gorm:"index:idx_wallet_hold_trend,priority:3"`
+	FinalBalance     *int64 `json:"-" gorm:"index:idx_wallet_final_trend,priority:4"`
 	PricingVersion   int64  `json:"pricing_version"`
 	WalletCNYPerUnit string `json:"wallet_cny_per_unit" gorm:"type:varchar(40)"`
 	ReservedCNY      string `json:"reserved_cny" gorm:"type:varchar(40)"`
@@ -27,14 +27,14 @@ type RetailCharge struct {
 	ReviewedBy       int    `json:"reviewed_by"`
 	ReviewReason     string `json:"review_reason" gorm:"type:text"`
 	ID               string `json:"id" gorm:"primaryKey;type:varchar(80)"`
-	UserID           int    `json:"user_id" gorm:"index"`
+	UserID           int    `json:"user_id" gorm:"index;index:idx_wallet_hold_trend,priority:1;index:idx_wallet_final_trend,priority:1"`
 	TokenID          int    `json:"token_id"`
 	Reserved         int    `json:"reserved"`
 	Actual           int    `json:"actual"`
-	Status           string `json:"status" gorm:"type:varchar(24);index"`
+	Status           string `json:"status" gorm:"type:varchar(24);index;index:idx_wallet_final_trend,priority:2"`
 	PriceSnapshot    string `json:"-" gorm:"type:text"`
-	CreatedAt        int64  `json:"created_at" gorm:"index"`
-	UpdatedAt        int64  `json:"updated_at"`
+	CreatedAt        int64  `json:"created_at" gorm:"index;index:idx_wallet_hold_trend,priority:2"`
+	UpdatedAt        int64  `json:"updated_at" gorm:"index:idx_wallet_final_trend,priority:3"`
 }
 
 // ReserveRetailCharge 同时检查并预留钱包及 Key 额度，任何一步失败均回滚。
