@@ -22,6 +22,7 @@ import { CommandMenu } from '@/components/command-menu'
 import { AnimatedOutlet } from '@/components/page-transition'
 import { SkipToMain } from '@/components/skip-to-main'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
+import { WelcomeContactBanner } from '@/components/welcome-contact'
 import { LayoutProvider } from '@/context/layout-provider'
 import { SearchProvider } from '@/context/search-provider'
 import { usePhoneHeader } from '@/hooks/use-phone-header'
@@ -72,6 +73,7 @@ export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
                 'peer-data-[variant=inset]:h-[calc(100svh-var(--app-header-height,0px)-(var(--spacing)*4))]'
               )}
             >
+              <WelcomeContactBanner />
               {retired ? (
                 <Navigate to='/dashboard' replace />
               ) : (

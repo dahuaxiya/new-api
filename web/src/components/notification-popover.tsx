@@ -40,6 +40,7 @@ import {
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { WelcomeContact } from '@/components/welcome-contact'
 import { getAnnouncementColorClass } from '@/lib/colors'
 import { formatDateTimeObject } from '@/lib/time'
 import { cn } from '@/lib/utils'
@@ -59,6 +60,7 @@ interface NotificationPopoverProps {
   activeTab: 'notice' | 'announcements'
   onTabChange: (tab: 'notice' | 'announcements') => void
   notice: string
+  showWelcomeContact?: boolean
   announcements: AnnouncementItem[]
   loading: boolean
   className?: string
@@ -180,14 +182,16 @@ function EmptyState({
  */
 function NoticeContent({
   notice,
+  showWelcomeContact,
   loading,
   t,
 }: {
   notice: string
+  showWelcomeContact?: boolean
   loading: boolean
   t: TFunction
 }) {
-  if (loading) {
+  if (loading && !showWelcomeContact) {
     return (
       <EmptyState
         icon={<Bell />}
@@ -197,7 +201,7 @@ function NoticeContent({
     )
   }
 
-  if (!notice) {
+  if (!notice && !showWelcomeContact) {
     return (
       <EmptyState icon={<Bell />} title={t('No announcements at this time')} />
     )
@@ -205,7 +209,12 @@ function NoticeContent({
 
   return (
     <ScrollArea className='h-[min(52vh,28rem)] pr-3'>
-      <RichContent breaks content={notice} />
+      {showWelcomeContact && (
+        <p className='mb-3 text-sm select-text'>
+          <WelcomeContact />
+        </p>
+      )}
+      {notice && <RichContent breaks content={notice} />}
     </ScrollArea>
   )
 }
@@ -297,6 +306,7 @@ export function NotificationPopover({
   activeTab,
   onTabChange,
   notice,
+  showWelcomeContact,
   announcements,
   loading,
   className,
@@ -353,7 +363,12 @@ export function NotificationPopover({
           </TabsList>
 
           <TabsContent value='notice' className='mt-2'>
-            <NoticeContent notice={notice} loading={loading} t={t} />
+            <NoticeContent
+              showWelcomeContact={showWelcomeContact}
+              notice={notice}
+              loading={loading}
+              t={t}
+            />
           </TabsContent>
 
           <TabsContent value='announcements' className='mt-2'>
