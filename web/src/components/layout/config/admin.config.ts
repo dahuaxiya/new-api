@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import {
+  Activity,
   Box,
   ClipboardList,
   FileWarning,
@@ -47,7 +48,11 @@ export const ADMIN_VIEW: SidebarView = {
       id: 'admin',
       title: t('Administration'),
       items: [
-        { title: t('Request and response logs'), url: '/failure-logs', icon: FileWarning },
+        {
+          title: t('Request and response logs'),
+          url: '/failure-logs',
+          icon: FileWarning,
+        },
         { title: t('Usage Logs'), url: '/usage-logs/common', icon: FileText },
         {
           title: t('Audit Logs'),
@@ -58,6 +63,12 @@ export const ADMIN_VIEW: SidebarView = {
           title: t('Model Call Analytics'),
           url: '/dashboard/models',
           icon: LayoutDashboard,
+        },
+        {
+          title: t('Website Analytics'),
+          url: 'https://cloud.umami.is/analytics/us/websites/d0833c68-f65a-41de-8ad5-10a7c4f989f4',
+          icon: Activity,
+          external: true,
         },
         {
           title: t('Channels'),

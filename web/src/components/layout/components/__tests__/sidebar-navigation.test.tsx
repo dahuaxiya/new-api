@@ -131,6 +131,19 @@ it('分组管理在管理后台内打开，切换后仍保留管理侧栏', asyn
   ).toBeVisible()
 })
 
+/** 访问统计只在管理员工作区出现，且通过安全的新标签页外链打开 Umami。 */
+it('管理员可以从侧栏安全打开网站访问统计报表', async () => {
+  await mountSidebar()
+  const link = screen.getByRole('link', { name: 'Website Analytics' })
+
+  expect(link).toHaveAttribute(
+    'href',
+    'https://cloud.umami.is/analytics/us/websites/d0833c68-f65a-41de-8ad5-10a7c4f989f4'
+  )
+  expect(link).toHaveAttribute('target', '_blank')
+  expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+})
+
 it('手机在桌面已折叠时仍能展开完整导航，选择菜单后关闭抽屉', async () => {
   const { user, router } = await mountSidebar({ mobile: true, collapsed: true })
   await user.click(screen.getByRole('button', { name: 'Toggle navigation' }))
@@ -176,6 +189,7 @@ it('普通用户在管理地址也只看到用户菜单，样式调整不扩大�
   expect(screen.getByRole('link', { name: 'Hosted accounts' })).toBeVisible()
   expect(screen.queryByRole('link', { name: 'Users' })).toBeNull()
   expect(screen.queryByRole('link', { name: 'Administration' })).toBeNull()
+  expect(screen.queryByRole('link', { name: 'Website Analytics' })).toBeNull()
 })
 
 /** 固定入口在普通用户工作区也可使用，子项导航沿用真实路由。 */
