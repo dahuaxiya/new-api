@@ -27,6 +27,7 @@ import { ProfileDropdown } from '@/components/profile-dropdown'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { WelcomeContactPromotion } from '@/components/welcome-contact'
 import { SiteSwitcher } from '@/features/auth/components/unified-account'
 import { useHomeLogin } from '@/features/home/lib/use-home-login'
 import { useNotifications } from '@/hooks/use-notifications'
@@ -225,14 +226,14 @@ export function PublicHeader(props: PublicHeaderProps) {
         >
           <nav
             className={cn(
-              'flex items-center justify-between gap-2 transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] phone-header:h-14 phone-header:rounded-none phone-header:border-b phone-header:bg-background phone-header:px-3 phone-header:shadow-none phone-header:ring-0',
+              'relative flex items-center justify-between gap-2 transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] phone-header:h-14 phone-header:rounded-none phone-header:border-b phone-header:bg-background phone-header:px-3 phone-header:shadow-none phone-header:ring-0',
               scrolled
                 ? 'bg-background/60 ring-border/50 h-12 rounded-2xl pr-1.5 pl-4 shadow-[0_2px_16px_-6px_rgba(0,0,0,0.08),0_0_0_0.5px_rgba(0,0,0,0.02)] ring-[0.5px] backdrop-blur-2xl dark:shadow-[0_2px_16px_-6px_rgba(0,0,0,0.4)]'
                 : 'luobo-public-nav h-20 px-2'
             )}
           >
             {/* Logo */}
-            <div className='@container/system-brand flex min-w-0 flex-1 items-center gap-1 lg:min-w-36'>
+            <div className='@container/system-brand flex min-w-0 flex-1 items-center gap-1 lg:min-w-36 xl:gap-4'>
               <Link
                 to={homeUrl}
                 className='group flex min-w-0 items-center gap-2.5'
@@ -257,6 +258,17 @@ export function PublicHeader(props: PublicHeaderProps) {
                   </>
                 )}
               </Link>
+              {pathname === '/' && notifications.showWelcomeContact && (
+                // 窄屏推广独占下一行，展开菜单时隐藏，避免盖住菜单的首个入口。
+                <div
+                  className={cn(
+                    'max-xl:absolute max-xl:inset-x-0 max-xl:top-full max-xl:flex max-xl:justify-center max-xl:pt-2',
+                    mobileOpen && 'invisible'
+                  )}
+                >
+                  <WelcomeContactPromotion />
+                </div>
+              )}
             </div>
 
             {/* 登录前也保留服务入口；放在响应式分支之外，手机无需展开菜单即可进入账号托管。 */}
@@ -378,6 +390,11 @@ export function PublicHeader(props: PublicHeaderProps) {
           </nav>
         </div>
       </header>
+
+      {/* 固定导航的推广行需要额外占位，防止窄屏首屏标题紧贴或被覆盖。 */}
+      {pathname === '/' && notifications.showWelcomeContact && (
+        <div aria-hidden='true' className='h-12 xl:hidden' />
+      )}
 
       {/* 隐藏菜单同时退出焦点顺序，避免键盘用户进入不可见链接。 */}
       <div

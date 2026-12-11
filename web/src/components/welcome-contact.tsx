@@ -20,6 +20,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { create } from 'zustand'
 
+import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { DialogClose } from '@/components/ui/dialog'
@@ -49,6 +50,49 @@ export function WelcomeContact() {
         id: welcomeWeChat,
       })}
     </>
+  )
+}
+
+/**
+ * 首页推广入口主动展示微信联系方式，访客也可以复制，无需登录或消耗欢迎弹窗的访问次数。
+ * @return 使用共享弹窗和复制反馈的微信赠送额度入口。
+ */
+export function WelcomeContactPromotion() {
+  const { t } = useTranslation()
+  const title = t('Add us on WeChat for ¥3 credit')
+
+  return (
+    <Dialog
+      title={title}
+      description={t('Add the site admin on WeChat to claim your credit.')}
+      contentClassName='sm:max-w-sm'
+      bodyClassName='space-y-4'
+      trigger={
+        <Button
+          variant='outline'
+          size='sm'
+          className='border-primary/20 bg-background text-primary hover:bg-primary/5 h-8 rounded-full px-3 text-xs whitespace-nowrap'
+        >
+          {title}
+        </Button>
+      }
+    >
+      <div className='bg-muted rounded-xl px-4 py-5 text-center'>
+        <p className='text-muted-foreground mb-2 text-xs'>{t('WeChat')}</p>
+        <p className='text-lg font-medium tracking-wide select-text'>
+          {welcomeWeChat}
+        </p>
+      </div>
+      <CopyButton
+        value={welcomeWeChat}
+        size='default'
+        variant='default'
+        className='w-full'
+        aria-label={t('Copy WeChat ID')}
+      >
+        {t('Copy WeChat ID')}
+      </CopyButton>
+    </Dialog>
   )
 }
 
