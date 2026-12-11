@@ -21,7 +21,6 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
-	"github.com/QuantumNous/new-api/setting/retail_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -1589,11 +1588,11 @@ func CopyChannel(c *gin.Context) {
 		}
 		clone.Setting = &settings
 	}
-	cfg, cfgErr := retail_setting.Load()
+	reserved, cfgErr := model.RetailReservedSupplyIDs()
 	// Generic copy can turn a root into a new independent channel. Clear credentials before insertion,
 	// including legacy inline tokens. If the registry cannot be read, copying settings is still safe,
 	// but custody cannot be verified, so any such copy starts without credentials and disabled.
-	if cfgErr != nil || origin.RetailSiteID != 0 || origin.RetailKeyID != 0 || slices.ContainsFunc(cfg.Supplies, func(site retail_setting.Supply) bool { return site.ChannelID == origin.Id }) {
+	if cfgErr != nil || origin.RetailSiteID != 0 || origin.RetailKeyID != 0 || slices.Contains(reserved, origin.Id) {
 		clone.Key, clone.Keys, clone.RetailKeyID, clone.RetailKeyTarget = "", nil, 0, ""
 		clone.Status = common.ChannelStatusManuallyDisabled
 	}

@@ -631,9 +631,11 @@ func TestRetailModelSyncListContract(t *testing.T) {
 		require.Error(t, err)
 	}
 	body = `{"object":"list","data":[{"id":"z"},{"id":"a"},{"id":"a"}]}`
-	ids, err := readRetailSiteModelList(t.Context(), constant.ChannelTypeOpenAI, "https://aixingxing.pro", "openai-test-key")
-	require.NoError(t, err)
-	require.Equal(t, []string{"a", "z"}, ids)
+	for _, channelType := range []int{constant.ChannelTypeOpenAI, constant.ChannelTypeSub2API, constant.ChannelTypeNewAPI} {
+		ids, err := readRetailSiteModelList(t.Context(), channelType, "https://aixingxing.pro", "openai-test-key")
+		require.NoError(t, err)
+		require.Equal(t, []string{"a", "z"}, ids)
+	}
 }
 
 // TestRetailAnthropicModelList checks the native wire contract and all-or-nothing pagination.

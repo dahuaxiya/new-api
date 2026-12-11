@@ -146,54 +146,60 @@ func TestRetailSupplyGroupsDatabases(t *testing.T) {
 	}
 }
 
-// TestRetailManagedSupplySiteEnrollment verifies isolation and the combined file/database limit.
-func TestRetailManagedSupplySiteEnrollment(t *testing.T) {
+// TestRetailAutomaticSupplySites covers existing and newly created channels without a registry write.
+func TestRetailAutomaticSupplySites(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
-			useVM2APIEnrollmentDatabase(t, dialect)
+			db := useVM2APIEnrollmentDatabase(t, dialect)
 			require.NoError(t, migrateDB())
 			endpoint := "https://supplier.example"
-			legacy := Channel{Name: "Legacy", Key: "legacy-secret", BaseURL: &endpoint, Type: constant.ChannelTypeOpenAI, Models: "model-a", Group: "retail", Status: common.ChannelStatusEnabled}
-			require.NoError(t, legacy.Insert())
-			site := Channel{Name: "Supplier", Key: "root-secret", BaseURL: &endpoint, Type: constant.ChannelTypeOpenAI, Models: "model-a", Group: "retail", Status: common.ChannelStatusEnabled}
+			site := Channel{Name: "Sub2API", Type: constant.ChannelTypeSub2API, Group: "default,retail", BaseURL: &endpoint, Status: common.ChannelStatusEnabled, Key: "test", Models: "model-a"}
 			require.NoError(t, site.Insert())
-			configPath := filepath.Join(t.TempDir(), "retail.json")
-			raw, err := common.Marshal(retail_setting.Config{
-				Enabled: true,
-				Group:   "retail",
-				Supplies: []retail_setting.Supply{
-					{ChannelID: legacy.Id, Kind: "reseller"},
-				},
-			})
-			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(configPath, raw, 0600))
-			t.Setenv("RETAIL_RELAY_CONFIG", configPath)
+			cfgPath := filepath.Join(t.TempDir(), "retail.json")
+			require.NoError(t, os.WriteFile(cfgPath, []byte(`{"enabled":true,"group":"retail"}`), 0600))
+			t.Setenv("RETAIL_RELAY_CONFIG", cfgPath)
 			require.NoError(t, UpdateOptionsBulk(map[string]string{retail_setting.SupplyRegistryOptionKey: "[]"}))
-			// A hosted account stays private even if its channel metadata matches a reseller.
-			require.NoError(t, DB.Create(&GPTHostingBinding{ChannelID: site.Id, UserID: 991}).Error)
-			candidates, err := RetailSupplySiteCandidates()
-			require.NoError(t, err)
-			require.Empty(t, candidates)
-			require.Error(t, RegisterRetailSupplySite(site.Id))
-			require.NoError(t, DB.Where("channel_id = ?", site.Id).Delete(&GPTHostingBinding{}).Error)
-			// 98 database sites and one file site must still leave room for one new site.
-			var existing []retail_setting.Supply
-			for id := 1000; id < 1098; id++ {
-				existing = append(existing, retail_setting.Supply{ChannelID: id, Kind: "reseller"})
+			next := site
+			next.Id = 0
+			next.Type = constant.ChannelTypeNewAPI
+			require.NoError(t, next.Insert())
+			for _, other := range []Channel{{Group: "retail,acct_private", Type: site.Type}, {Group: "default", Type: site.Type}, {Group: "retail", Type: constant.ChannelTypeTaskPlugin}} {
+				other.BaseURL = &endpoint
+				other.Status = common.ChannelStatusEnabled
+				require.NoError(t, other.Insert())
 			}
-			stored, err := common.Marshal(existing)
+			ids, err := RetailSupplyIDs("retail")
 			require.NoError(t, err)
-			require.NoError(t, UpdateOptionsBulk(map[string]string{retail_setting.SupplyRegistryOptionKey: string(stored)}))
-			require.NoError(t, RegisterRetailSupplySite(site.Id))
-			effective, err := retail_setting.Load()
+			require.ElementsMatch(t, []int{site.Id, next.Id}, ids)
+			reserved, err := RetailReservedSupplyIDs()
 			require.NoError(t, err)
-			require.Contains(t, effective.Supplies, retail_setting.Supply{ChannelID: site.Id, Kind: "reseller"})
-			require.Contains(t, effective.Supplies, retail_setting.Supply{ChannelID: legacy.Id, Kind: "reseller"})
-			require.ErrorIs(t, RegisterRetailSupplySite(site.Id), ErrRetailSupplySiteExists)
-			extra := Channel{Name: "Extra", Key: "extra-key", BaseURL: &endpoint, Type: constant.ChannelTypeOpenAI, Models: "model-a", Group: "retail", Status: common.ChannelStatusEnabled}
-			require.NoError(t, extra.Insert())
-			require.ErrorIs(t, RegisterRetailSupplySite(extra.Id), retail_setting.ErrUnavailable)
-			require.Len(t, effective.Supplies, 100)
+			require.Contains(t, reserved, site.Id)
+			choices, err := RetailRateSiteChannels(db)
+			require.NoError(t, err)
+			require.True(t, slices.ContainsFunc(choices, func(c RetailBindingChannel) bool {
+				return c.ID == site.Id && c.AllowNewCredential && c.ModelSyncSupported
+			}))
+			child, err := CreateRetailSupplyGroup(t.Context(), site.Id, "Child", "child-key", "model-a")
+			require.NoError(t, err)
+			require.NoError(t, db.Model(&site).Update("status", common.ChannelStatusManuallyDisabled).Error)
+			ids, err = RetailSupplyIDs("retail")
+			require.NoError(t, err)
+			require.Contains(t, ids, child)
+			require.NotContains(t, ids, site.Id)
+			require.NoError(t, db.Model(&site).Update("status", common.ChannelStatusEnabled).Error)
+			require.NoError(t, db.Create(&GPTHostingBinding{ChannelID: site.Id, UserID: 991}).Error)
+			ids, err = RetailSupplyIDs("retail")
+			require.NoError(t, err)
+			require.ElementsMatch(t, []int{next.Id}, ids)
+			// Crossing the legacy config limit cannot disable the pre-existing routes.
+			for range 100 {
+				extra := next
+				extra.Id = 0
+				require.NoError(t, db.Create(&extra).Error)
+			}
+			ids, err = RetailSupplyIDs("retail")
+			require.NoError(t, err)
+			require.Len(t, ids, 101)
 		})
 	}
 }
@@ -1049,10 +1055,15 @@ func TestRetailSiteRatesDatabases(t *testing.T) {
 			_, err = book.BoundRate(retailprice.GroupBinding{ChannelID: first.Id, UpstreamGroup: "shared"})
 			require.ErrorIs(t, err, retailprice.ErrExpired)
 
-			// 将冻结站点移出部署授权后，即使只引用其价格而通过其他渠道供货，来源也必须失效。
+			// 仅移除历史登记不会撤销销售组中的站点；移出销售组才撤销报价资格。
 			onlyOne, err := common.Marshal(map[string]any{"enabled": true, "group": "retail", "supplies": []map[string]any{{"channel_id": first.Id, "kind": "reseller"}}})
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(path, onlyOne, 0600))
+			book, _, err = GetQuotableRetailPriceBook()
+			require.NoError(t, err)
+			_, err = book.BoundRate(retailprice.GroupBinding{ChannelID: second.Id, UpstreamGroup: "shared"})
+			require.NoError(t, err)
+			require.NoError(t, DB.Model(&second).Update("group", "default").Error)
 			book, _, err = GetQuotableRetailPriceBook()
 			require.NoError(t, err)
 			_, err = book.BoundRate(retailprice.GroupBinding{ChannelID: second.Id, UpstreamGroup: "shared"})

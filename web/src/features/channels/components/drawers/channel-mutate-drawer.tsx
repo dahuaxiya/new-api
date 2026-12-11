@@ -1082,6 +1082,27 @@ export function ChannelMutateDrawer({
     }
   }, [isEditing, channelId, channelData, form, open])
 
+  // Group metadata can arrive after the form opens. Preserve an operator's explicit selection.
+  const salesGroup = groupsData?.retail_supply_group
+  useEffect(() => {
+    if (
+      !open ||
+      isEditing ||
+      !salesGroup ||
+      form.getFieldState('group').isDirty
+    ) {
+      return
+    }
+    const groups = form.getValues('group')
+    if (
+      groups.length === 1 &&
+      groups[0] === 'default' &&
+      salesGroup !== 'default'
+    ) {
+      form.setValue('group', ['default', salesGroup])
+    }
+  }, [form, isEditing, open, salesGroup])
+
   // Handle type change - set default values for specific types
   useEffect(() => {
     if (isEditing) return // Don't auto-set defaults when editing
@@ -1508,6 +1529,15 @@ export function ChannelMutateDrawer({
   // Handle successful submission
   const handleSuccess = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+    // Creating or editing a channel also changes which sites the supply pickers can offer.
+    for (const key of [
+      'retail-key-library',
+      'retail-supplies',
+      'upstream-keys',
+      'retail-group-bindings',
+    ]) {
+      void queryClient.invalidateQueries({ queryKey: [key] })
+    }
     if (channelId) {
       queryClient.invalidateQueries({
         queryKey: channelsQueryKeys.detail(channelId),

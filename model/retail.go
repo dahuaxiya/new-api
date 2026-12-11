@@ -3,10 +3,10 @@ package model
 import (
 	"gorm.io/gorm"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/retail_setting"
 )
@@ -86,8 +86,8 @@ func retailSupplyIDsIn(db *gorm.DB, group string) ([]int, error) {
 		if channel.RetailKeyID != 0 && !channel.hasSupplyKey(owners) {
 			continue
 		}
-		// 首版仅验收 OpenAI 兼容和 Claude 适配器；其他厂商的用量与退款语义需单独验证。
-		if channel.Type != constant.ChannelTypeOpenAI && channel.Type != constant.ChannelTypeAnthropic {
+		// 与站点登记共用类型范围，避免已登记渠道在报价和转发时又被旧名单过滤。
+		if !slices.Contains(retailSupplyChannelTypes, channel.Type) {
 			continue
 		}
 		matches, private := false, false

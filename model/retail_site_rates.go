@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/retailprice"
-	"github.com/QuantumNous/new-api/setting/retail_setting"
 	"gorm.io/gorm"
 )
 
@@ -53,7 +53,8 @@ func RetailRateSiteChannels(tx *gorm.DB) ([]RetailBindingChannel, error) {
 		hasKey := ch.hasSupplyKey(owners)
 		// A price-only subscription, custom auth or mismatched child does not authorize sending a Key.
 		// Status is checked at dispatch, so operators can set a preference while a route is paused.
-		canSync := hasKey && enrolled && resellers[ch.Id] && owner.Type == ch.Type && owner.GetBaseURL() == ch.GetBaseURL() && ch.BaseURL != nil && *ch.BaseURL != "" && retailprice.RateFeedOrigin(*ch.BaseURL) != "" && (ch.HeaderOverride == nil || *ch.HeaderOverride == "" || *ch.HeaderOverride == "{}")
+		supportsCatalog := ch.Type == constant.ChannelTypeOpenAI || ch.Type == constant.ChannelTypeSub2API || ch.Type == constant.ChannelTypeNewAPI || ch.Type == constant.ChannelTypeAnthropic
+		canSync := supportsCatalog && hasKey && enrolled && resellers[ch.Id] && owner.Type == ch.Type && owner.GetBaseURL() == ch.GetBaseURL() && ch.BaseURL != nil && *ch.BaseURL != "" && retailprice.RateFeedOrigin(*ch.BaseURL) != "" && (ch.HeaderOverride == nil || *ch.HeaderOverride == "" || *ch.HeaderOverride == "{}")
 		out = append(out, RetailBindingChannel{LibraryID: ch.RetailKeyID, credentialStamp: credentialMAC([]byte(ch.Key + "\x00" + ch.GetModelMapping())), AllowNewCredential: ch.Id == id && resellers[id], ModelSyncSupported: canSync, ID: ch.Id, SiteID: id, Type: ch.Type, Name: ch.Name, BaseURL: ch.GetBaseURL(), Models: ch.Models, Status: ch.Status, HasKey: hasKey, ModelMapping: ch.GetModelMapping()})
 	}
 	return out, nil
@@ -198,7 +199,7 @@ func checkRetailRateAccess(db *gorm.DB, book *retailprice.Book) error {
 	if len(book.RateSiteByChannel) == 0 {
 		return nil
 	}
-	cfg, err := retail_setting.Load()
+	cfg, _, err := retailSupplyRoots(db)
 	if err != nil {
 		return err
 	}

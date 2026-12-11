@@ -16,10 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 
 import {
   sideDrawerContentClassName,
@@ -31,7 +30,6 @@ import { LoadingState } from '@/components/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import {
   Sheet,
   SheetContent,
@@ -40,10 +38,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { api } from '@/lib/api'
-import {
-  getServerErrorMessage,
-  requireServerSuccess,
-} from '@/lib/server-error-message'
+import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { RetailSupplyGroupForm } from './retail-supply-group-form'
@@ -60,7 +55,6 @@ type SupplyOverview = {
     kind: string
     status: string
   }>
-  available_sites?: Array<{ id: number; name: string; base_url: string }>
 }
 
 /** 超级管理员打开抽屉后读取供货资格快照；缓存按登录会话隔离。 */
@@ -70,8 +64,6 @@ export function RetailSupplies(
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const [addingSite, setAddingSite] = useState<number | null>(null)
-  const [selectedSite, setSelectedSite] = useState('')
-  const queryClient = useQueryClient()
   const identity = useAuthStore(
     (s) => `${s.auth.user?.id}:${s.auth.session?.sid}`
   )
@@ -87,26 +79,7 @@ export function RetailSupplies(
     enabled: open,
     retry: false,
   })
-  const registerSite = useMutation({
-    mutationFn: async () => {
-      const response = await api.post<{ success: boolean }>(
-        '/api/retail/admin/supplies',
-        { channel_id: Number(selectedSite) }
-      )
-      requireServerSuccess(response.data)
-    },
-    onError: (error) => toast.error(t(getServerErrorMessage(error))),
-    onSuccess: async () => {
-      props.onGroupsChanged?.()
-      setSelectedSite('')
-      toast.success(t('Supply site registered'))
-      await queryClient.invalidateQueries({
-        queryKey: ['retail-supplies', identity],
-      })
-    },
-  })
   const roots = query.data?.items.filter((supply) => !supply.site_id) ?? []
-  const availableSites = query.data?.available_sites ?? []
   const stateLabels: Record<string, string> = {
     ready: t('Supply routing configured'),
     disabled: t('Retail sales disabled'),
@@ -169,32 +142,7 @@ export function RetailSupplies(
                   {stateLabels[query.data.state] ?? t('Unknown')}
                 </Badge>
                 {query.data.items.length === 0 && (
-                  <EmptyState title={t('No supply channels registered')} />
-                )}
-                {!props.readOnly && (
-                  <div className='flex flex-wrap items-center gap-2 rounded-lg border p-3'>
-                    <NativeSelect
-                      aria-label={t('Channel to register')}
-                      value={selectedSite}
-                      onChange={(event) => setSelectedSite(event.target.value)}
-                      className='min-w-64 flex-1'
-                    >
-                      <NativeSelectOption value=''>
-                        {t('Select an eligible channel')}
-                      </NativeSelectOption>
-                      {availableSites.map((site) => (
-                        <NativeSelectOption key={site.id} value={site.id}>
-                          {site.name} · #{site.id} · {site.base_url}
-                        </NativeSelectOption>
-                      ))}
-                    </NativeSelect>
-                    <Button
-                      disabled={!selectedSite || registerSite.isPending}
-                      onClick={() => registerSite.mutate()}
-                    >
-                      {t('Register supply site')}
-                    </Button>
-                  </div>
+                  <EmptyState title={t('No eligible supply channels')} />
                 )}
                 {roots.map((supply) => (
                   <Card key={supply.channel_id} size='sm' className='shrink-0'>

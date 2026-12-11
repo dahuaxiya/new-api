@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -22,96 +21,44 @@ var ErrRetailSupplyGroupName = common.NewMessage("Supply group name already exis
 var ErrRetailSupplyGroupKey = common.NewMessage("This Key is already used by another group at this site")
 var ErrRetailSupplyGroupIncomplete = common.NewMessage("Add a Key and at least one model before enabling it")
 var ErrRetailSupplyGroupAddress = common.NewMessage("Edit the site channel to change the shared address or protocol")
-var ErrRetailSupplySiteExists = common.NewMessage("Supply site is already registered")
 
-var retailSupplyRegistryMu sync.Mutex
-
-// RetailSupplySiteCandidate is the safe channel summary shown when a root session enrolls a site.
-type RetailSupplySiteCandidate struct {
-	ID      int    `json:"id"`
-	Name    string `json:"name"`
-	BaseURL string `json:"base_url"`
-}
-
-// enrollmentChannels excludes customer-bound credentials during both selection and submission.
-func enrollmentChannels() *gorm.DB {
-	occupied := DB.Model(&GPTHostingBinding{}).Select("channel_id").Where("channel_id > 0")
-	return ChannelSiteList(DB.Model(&Channel{})).Where("id NOT IN (?)", occupied)
-}
-
-// RetailSupplySiteCandidates lists enabled root channels that meet the current sales-group rules.
-func RetailSupplySiteCandidates() ([]RetailSupplySiteCandidate, error) {
+// retailSupplyRoots combines legacy procurement classifications with eligible root channels.
+// Only routing metadata is read. Using the caller's transaction makes new sites visible immediately.
+func retailSupplyRoots(db *gorm.DB) (retail_setting.Config, map[int]Channel, error) {
 	cfg, err := retail_setting.Load()
-	if err != nil {
-		return nil, err
+	if err != nil || cfg.Group == "" {
+		return cfg, nil, err
 	}
-	registered := map[int]bool{}
-	for _, supply := range cfg.Supplies {
-		registered[supply.ChannelID] = true
+	kinds := make(map[int]string, len(cfg.Supplies))
+	for _, site := range cfg.Supplies {
+		kinds[site.ChannelID] = site.Kind
 	}
-	var channels []Channel
-	if err := enrollmentChannels().
-		Select("id", "name", "base_url", "type", "group", "status").
-		Where("status = ? AND type IN ?", common.ChannelStatusEnabled, []int{constant.ChannelTypeOpenAI, constant.ChannelTypeAnthropic}).
-		Order("id").Find(&channels).Error; err != nil {
-		return nil, err
+	occupied := db.Model(&GPTHostingBinding{}).Select("channel_id").Where("channel_id > 0")
+	var roots []Channel
+	if err := ChannelSiteList(db.Model(&Channel{})).Select("id", "base_url", "group", "type", "status").Where("type IN ? AND id NOT IN (?)", retailSupplyChannelTypes, occupied).Order("id").Find(&roots).Error; err != nil {
+		return cfg, nil, err
 	}
-	candidates := make([]RetailSupplySiteCandidate, 0, len(channels))
-	for _, channel := range channels {
-		if registered[channel.Id] || !validRetailSupplySite(channel, cfg.Group) {
+	parents := map[int]Channel{}
+	for _, root := range roots {
+		if !validRetailSupplySite(root, cfg.Group) {
 			continue
 		}
-		candidates = append(candidates, RetailSupplySiteCandidate{
-			ID:      channel.Id,
-			Name:    channel.Name,
-			BaseURL: channel.GetBaseURL(),
-		})
+		// Explicit subscriptions retain their accounting category. Paused channels remain reserved for retail.
+		if kinds[root.Id] == "" {
+			cfg.Supplies = append(cfg.Supplies, retail_setting.Supply{ChannelID: root.Id, Kind: "reseller"})
+		}
+		// A root channel owns one credential. Pausing it must not pause other keys at the site.
+		if kinds[root.Id] != "subscription" {
+			parents[root.Id] = root
+		}
 	}
-	return candidates, nil
-}
-
-// RegisterRetailSupplySite stores an explicit reseller enrollment in the admin option database.
-// The channel must already be enabled and satisfy the same group and endpoint checks used at runtime.
-func RegisterRetailSupplySite(channelID int) error {
-	retailSupplyRegistryMu.Lock()
-	defer retailSupplyRegistryMu.Unlock()
-	// Count persisted sites and eligible child routes once, as the router does.
-	cfg, err := RetailSupplyConfig(DB)
-	if err != nil || !cfg.Enabled || channelID <= 0 {
-		return retail_setting.ErrUnavailable
-	}
-	if slices.ContainsFunc(cfg.Supplies, func(s retail_setting.Supply) bool { return s.ChannelID == channelID }) {
-		return ErrRetailSupplySiteExists
-	}
-	var channel Channel
-	if err := enrollmentChannels().
-		Select("id", "base_url", "type", "group", "status").
-		Where("id = ? AND status = ?", channelID, common.ChannelStatusEnabled).
-		First(&channel).Error; err != nil || !validRetailSupplySite(channel, cfg.Group) {
-		return retail_setting.ErrUnavailable
-	}
-	var registered []retail_setting.Supply
-	common.OptionMapRWMutex.RLock()
-	raw := common.OptionMap[retail_setting.SupplyRegistryOptionKey]
-	common.OptionMapRWMutex.RUnlock()
-	if raw != "" && common.Unmarshal([]byte(raw), &registered) != nil {
-		return retail_setting.ErrUnavailable
-	}
-	if len(cfg.Supplies) >= 100 {
-		return retail_setting.ErrUnavailable
-	}
-	registered = append(registered, retail_setting.Supply{ChannelID: channelID, Kind: "reseller"})
-	value, err := common.Marshal(registered)
-	if err != nil {
-		return err
-	}
-	return UpdateOptionsBulk(map[string]string{retail_setting.SupplyRegistryOptionKey: string(value)})
+	return cfg, parents, nil
 }
 
 // RetailReservedSupplyIDs isolates every site group from legacy wallet/token routing, including
 // disabled, orphaned or manually altered groups that are no longer eligible for retail sales.
 func RetailReservedSupplyIDs() ([]int, error) {
-	cfg, err := retail_setting.Load()
+	cfg, _, err := retailSupplyRoots(DB)
 	if err != nil {
 		return nil, err
 	}
@@ -127,34 +74,12 @@ func RetailReservedSupplyIDs() ([]int, error) {
 	return ids, nil
 }
 
-// RetailSupplyConfig expands only groups created under an explicitly approved reseller site.
-// The database relationship alone never enrolls an arbitrary or customer-hosted channel.
+// RetailSupplyConfig discovers channels in the configured sales group and their eligible children.
+// A private or hosted parent cannot authorize a child to serve retail requests.
 func RetailSupplyConfig(db *gorm.DB) (retail_setting.Config, error) {
-	cfg, err := retail_setting.Load()
-	if err != nil || len(cfg.Supplies) == 0 {
+	cfg, parents, err := retailSupplyRoots(db)
+	if err != nil {
 		return cfg, err
-	}
-	parents := map[int]Channel{}
-	for _, supply := range cfg.Supplies {
-		if supply.Kind != "reseller" {
-			continue
-		}
-		var parent Channel
-		if err := db.First(&parent, supply.ChannelID).Error; err == gorm.ErrRecordNotFound {
-			continue
-		} else if err != nil {
-			return cfg, err
-		}
-		if validRetailSupplySite(parent, cfg.Group) {
-			var occupied int64
-			if err := db.Model(&GPTHostingBinding{}).Where("channel_id = ?", parent.Id).Count(&occupied).Error; err != nil {
-				return cfg, err
-			}
-			if occupied != 0 {
-				continue
-			}
-			parents[parent.Id] = parent
-		}
 	}
 	if len(parents) == 0 {
 		return cfg, nil
@@ -164,17 +89,18 @@ func RetailSupplyConfig(db *gorm.DB) (retail_setting.Config, error) {
 		ids = append(ids, id)
 	}
 	var children []Channel
-	if err := db.Where("retail_site_id IN ?", ids).Order("id").Limit(101).Find(&children).Error; err != nil {
+	if err := db.Select("id", "retail_site_id", "type", "base_url", "group").Where("retail_site_id IN ?", ids).Order("id").Find(&children).Error; err != nil {
 		return cfg, err
 	}
-	if len(children)+len(cfg.Supplies) > 100 {
-		return cfg, retail_setting.ErrUnavailable
+	known := make(map[int]bool, len(cfg.Supplies))
+	for _, supply := range cfg.Supplies {
+		known[supply.ChannelID] = true
 	}
 	for _, child := range children {
 		parent := parents[child.RetailSiteID]
 		// A manual child address/protocol edit cannot use a trusted site's enrollment.
 		// Hosting occupancy is checked again by RetailSupplyIDs before request routing.
-		if child.Type != parent.Type || child.GetBaseURL() != parent.GetBaseURL() || !validRetailSupplySite(child, cfg.Group) || slices.ContainsFunc(cfg.Supplies, func(s retail_setting.Supply) bool { return s.ChannelID == child.Id }) {
+		if child.Type != parent.Type || child.GetBaseURL() != parent.GetBaseURL() || !validRetailSupplySite(child, cfg.Group) || known[child.Id] {
 			continue
 		}
 		cfg.Supplies = append(cfg.Supplies, retail_setting.Supply{ChannelID: child.Id, Kind: "reseller"})
@@ -182,14 +108,52 @@ func RetailSupplyConfig(db *gorm.DB) (retail_setting.Config, error) {
 	return cfg, nil
 }
 
-// validRetailSupplySite limits this editor to approved HTTPS OpenAI/Claude supply sites.
+// validRetailSupplySite checks that a supplier can use the supported text API adapters.
 // It deliberately rejects private groups; creation never copies custom authentication overrides.
 func validRetailSupplySite(ch Channel, group string) bool {
 	u, err := url.Parse(ch.GetBaseURL())
 	groups := strings.Split(ch.Group, ",")
 	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" &&
-		(ch.Type == constant.ChannelTypeOpenAI || ch.Type == constant.ChannelTypeAnthropic) && slices.Contains(groups, group) &&
+		slices.Contains(retailSupplyChannelTypes, ch.Type) && slices.Contains(groups, group) &&
 		!slices.ContainsFunc(groups, func(g string) bool { return strings.HasPrefix(g, "acct_") })
+}
+
+// 零售登记和实际选路共用此表。列入具有同步 Chat、Messages 或 Responses 路径的适配器，
+// 具体模型和请求仍须通过出站计费校验。任务、专用协议和未知类型不能继承默认 OpenAI 适配器。
+var retailSupplyChannelTypes = []int{
+	constant.ChannelTypeOpenAI,
+	constant.ChannelTypeAzure,
+	constant.ChannelTypeOpenAIMax,
+	constant.ChannelTypeOhMyGPT,
+	constant.ChannelTypeCustom,
+	constant.ChannelTypeAILS,
+	constant.ChannelTypeAIProxy,
+	constant.ChannelTypeAPI2GPT,
+	constant.ChannelTypeAIGC2D,
+	constant.ChannelTypeAnthropic,
+	constant.ChannelTypeAli,
+	constant.ChannelType360,
+	constant.ChannelTypeOpenRouter,
+	constant.ChannelTypeFastGPT,
+	constant.ChannelTypeMoonshot,
+	constant.ChannelTypeZhipu_v4,
+	constant.ChannelTypePerplexity,
+	constant.ChannelTypeLingYiWanWu,
+	constant.ChannelTypeMiniMax,
+	constant.ChannelTypeSiliconFlow,
+	constant.ChannelTypeMistral,
+	constant.ChannelTypeDeepSeek,
+	constant.ChannelTypeVolcEngine,
+	constant.ChannelTypeBaiduV2,
+	constant.ChannelTypeXinference,
+	constant.ChannelTypeXai,
+	constant.ChannelTypeSubmodel,
+	constant.ChannelTypeCodex,
+	constant.ChannelTypeAdvancedCustom,
+	constant.ChannelTypeSub2API,
+	constant.ChannelTypeNewAPI,
+	constant.ChannelTypeVLLM,
+	constant.ChannelTypeSGLang,
 }
 
 // CreateRetailSupplyGroup adds a separate credential under an approved site, never copies its Key.
@@ -220,7 +184,7 @@ func createRetailSupplyGroupIn(db *gorm.DB, ctx context.Context, siteID int, nam
 			return retail_setting.ErrUnavailable
 		}
 		cfg, err := RetailSupplyConfig(tx)
-		if err != nil || !slices.ContainsFunc(cfg.Supplies, func(s retail_setting.Supply) bool { return s.ChannelID == siteID && s.Kind == "reseller" }) || site.RetailSiteID != 0 || !validRetailSupplySite(site, cfg.Group) || len(cfg.Supplies) >= 100 {
+		if err != nil || !slices.ContainsFunc(cfg.Supplies, func(s retail_setting.Supply) bool { return s.ChannelID == siteID && s.Kind == "reseller" }) || site.RetailSiteID != 0 || !validRetailSupplySite(site, cfg.Group) {
 			return retail_setting.ErrUnavailable
 		}
 		var occupied int64
