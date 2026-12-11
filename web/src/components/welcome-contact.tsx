@@ -54,7 +54,8 @@ export function WelcomeContact() {
 }
 
 /**
- * 首页推广入口主动展示微信联系方式，访客也可以复制，无需登录或消耗欢迎弹窗的访问次数。
+ * 进入零售首页时自动展示微信活动，关闭后仍可从页头重新打开。
+ * 由首页导航唯一挂载，无需登录，也不消耗控制台欢迎弹窗的访问次数。
  * @return 使用共享弹窗和复制反馈的微信赠送额度入口。
  */
 export function WelcomeContactPromotion() {
@@ -63,6 +64,7 @@ export function WelcomeContactPromotion() {
 
   return (
     <Dialog
+      defaultOpen
       title={title}
       description={t('Add the site admin on WeChat to claim your credit.')}
       contentClassName='sm:max-w-sm'

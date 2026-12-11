@@ -16,14 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { WelcomeContactDialog } from '@/components/welcome-contact'
-
 import type { TopNavLink } from '../types'
 import { Footer } from './footer'
 import { PublicHeader, type PublicHeaderProps } from './public-header'
 
 type PublicLayoutProps = {
-  showWelcomeContact?: boolean
   children: React.ReactNode
   showMainContainer?: boolean
   navContent?: React.ReactNode
@@ -57,7 +54,6 @@ export function PublicLayout(props: PublicLayoutProps) {
         {...props.headerProps}
       />
 
-      {props.showWelcomeContact && <WelcomeContactDialog />}
       {props.showMainContainer !== false ? (
         <main className='container flex-1 px-4 py-6 pt-20 md:px-4'>
           {props.children}

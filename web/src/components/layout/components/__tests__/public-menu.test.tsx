@@ -19,7 +19,7 @@ import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
-import { PublicHeader } from '../public-header'
+import { PublicLayout } from '../public-layout'
 
 let client: QueryClient
 afterEach(() => {
@@ -30,7 +30,7 @@ afterEach(() => {
 })
 
 /**
- * 渲染真实公共页头，状态缓存隔离站点模式，确保推广走游客入口。
+ * 渲染真实公开布局，连同页头一起验证活动弹窗不会重复挂载。
  * @param siteMode 站点模式，只有零售站首页显示微信推广。
  * @param pathname 当前公共页面路径。
  * @return 已装载的内存路由。
@@ -46,11 +46,13 @@ async function renderHeader(siteMode = '', pathname = '/') {
   const router = createRouter({
     routeTree: createRootRoute({
       component: () => (
-        <PublicHeader
+        <PublicLayout
           showNotifications={false}
-          showLanguageSwitcher={false}
           showThemeSwitch={false}
-        />
+          headerProps={{ showLanguageSwitcher: false }}
+        >
+          <p>Home content</p>
+        </PublicLayout>
       ),
     }),
     history: createMemoryHistory({ initialEntries: [pathname] }),
@@ -82,40 +84,70 @@ it('keeps a closed mobile menu inert and restores it when opened', async () => {
   expect(document.body.style.overflow).toBe('')
 })
 
-/** 游客可以从首页推广复制微信号，只有真实复制成功才出现成功反馈。 */
-it('lets a retail visitor open the credit promotion and copy the WeChat ID', async () => {
-  const user = userEvent.setup()
-  const write = vi
-    .spyOn(navigator.clipboard, 'writeText')
-    .mockResolvedValue(undefined)
-  const post = vi.spyOn(api, 'post')
-  await renderHeader('retail')
+/** 零售首页自动弹出活动，游客可复制、关闭并从页头重新打开。 */
+it.each([false, true])(
+  'automatically opens a single retail promotion with signed-in=%s and allows copying and reopening',
+  async (signedIn) => {
+    const user = userEvent.setup()
+    const write = vi
+      .spyOn(navigator.clipboard, 'writeText')
+      .mockResolvedValue(undefined)
+    const post = vi.spyOn(api, 'post')
+    if (signedIn) {
+      useAuthStore.getState().auth.setBundle({
+        access_token: 'test',
+        token_type: 'Bearer',
+        access_expires_at: 1,
+        user: { id: 23, username: 'test', role: 1 },
+        session: {
+          sid: 'promotion-test',
+          current: true,
+          login_method: 'password',
+          ip: '',
+          user_agent: '',
+          created_at: 1,
+          last_active_at: 1,
+          expires_at: 2,
+        },
+      })
+    }
+    await renderHeader('retail')
 
-  await user.click(
-    screen.getByRole('button', { name: 'Add us on WeChat for ¥3 credit' })
-  )
-  expect(
-    screen.getByRole('dialog', { name: 'Add us on WeChat for ¥3 credit' })
-  ).toBeVisible()
-  expect(screen.getByText('kele33669901')).toBeVisible()
-  await user.click(screen.getByRole('button', { name: 'Copy WeChat ID' }))
-  await waitFor(() =>
-    expect(screen.getByRole('status')).toHaveTextContent('Copied')
-  )
-  expect(write).toHaveBeenCalledWith('kele33669901')
-  expect(post).not.toHaveBeenCalled()
+    expect(
+      await screen.findByRole('dialog', {
+        name: 'Add us on WeChat for ¥3 credit',
+      })
+    ).toBeVisible()
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(screen.getByText('kele33669901')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Copy WeChat ID' }))
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent('Copied')
+    )
+    expect(write).toHaveBeenCalledWith('kele33669901')
+    expect(post).not.toHaveBeenCalled()
 
-  await user.click(screen.getByRole('button', { name: 'Close' }))
-  const promotion = screen.getByRole('button', {
-    name: 'Add us on WeChat for ¥3 credit',
-  })
-  const toggle = screen.getByRole('button', { name: 'Toggle navigation menu' })
-  await user.click(toggle)
-  // 单元测试不加载 Tailwind 样式，校验隐藏状态类，实际可见性由浏览器验证。
-  expect(promotion.parentElement).toHaveClass('invisible')
-  await user.click(toggle)
-  expect(promotion.parentElement).not.toHaveClass('invisible')
-})
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    const promotion = screen.getByRole('button', {
+      name: 'Add us on WeChat for ¥3 credit',
+    })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await user.click(promotion)
+    expect(
+      screen.getByRole('dialog', { name: 'Add us on WeChat for ¥3 credit' })
+    ).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    const toggle = screen.getByRole('button', {
+      name: 'Toggle navigation menu',
+    })
+    await user.click(toggle)
+    // 单元测试不加载 Tailwind 样式，校验隐藏状态类，实际可见性由浏览器验证。
+    expect(promotion.parentElement).toHaveClass('invisible')
+    await user.click(toggle)
+    expect(promotion.parentElement).not.toHaveClass('invisible')
+  }
+)
 
 /** 托管站和其他公共页不展示仅适用于零售首页的活动。 */
 it.each([

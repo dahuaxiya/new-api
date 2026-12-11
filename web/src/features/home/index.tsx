@@ -64,7 +64,7 @@ export function Home() {
 
   if (!isLoaded) {
     return (
-      <PublicLayout showWelcomeContact showMainContainer={false}>
+      <PublicLayout showMainContainer={false}>
         <main className='flex min-h-screen items-center justify-center'>
           <div className='text-muted-foreground'>{t('Loading...')}</div>
         </main>
@@ -75,7 +75,7 @@ export function Home() {
   if (content) {
     if (isUrl) {
       return (
-        <PublicLayout showWelcomeContact showMainContainer={false}>
+        <PublicLayout showMainContainer={false}>
           {/*
             allow-top-navigation-by-user-activation: the custom home page URL is
             admin-configured (trusted); this lets its target="_top" nav/menu links
@@ -100,7 +100,7 @@ export function Home() {
 
     if (contentIsHtml) {
       return (
-        <PublicLayout showWelcomeContact showMainContainer={false}>
+        <PublicLayout showMainContainer={false}>
           <RichContent
             mode='html'
             htmlVariant='isolated'
@@ -112,7 +112,7 @@ export function Home() {
     }
 
     return (
-      <PublicLayout showWelcomeContact>
+      <PublicLayout>
         <div className='mx-auto max-w-6xl px-4 py-8'>
           <RichContent
             mode='markdown'
@@ -125,11 +125,7 @@ export function Home() {
   }
 
   return (
-    <PublicLayout
-      showWelcomeContact
-      showMainContainer={false}
-      footer={<Footer />}
-    >
+    <PublicLayout showMainContainer={false} footer={<Footer />}>
       <PortalWelcome isAuthenticated={isAuthenticated} />
     </PublicLayout>
   )
