@@ -326,6 +326,7 @@ func retailDispatchModels(book retailprice.Book, productID string, channelID int
 
 // GuardRetailUpstream validates the final serialized body after model/parameter overrides, immediately before I/O.
 // Rates must still support the original sale quote; publishing a new version never reprices this request.
+// 搜索按最终出站协议校验工具与预算，允许所有渠道类型转发已报价的搜索工具。
 func GuardRetailUpstream(c *gin.Context, req *http.Request, info *relaycommon.RelayInfo) error {
 	if c.GetBool("retail_client_discovery") && !strings.HasSuffix(req.URL.Path, "/responses") {
 		return responsesParameterError("tools", "客户端工具发现需要支持原生 Responses 的线路。")
@@ -418,8 +419,8 @@ func GuardRetailUpstream(c *gin.Context, req *http.Request, info *relaycommon.Re
 		return retailRejection(c, "dispatch", "gemini_endpoint", retailprice.ErrConfig)
 	}
 	reference := studioReferencePath(c.Request, c.Request.URL.Path == "/v1/images/edits")
-	// 只认可本次 Responses 搜索报价经官方 Messages 适配器转换出的工具，不扩展原生入口。
-	claudeSearch := quote.SearchLimit > 0 && info.ChannelMeta != nil && info.ChannelType == constant.ChannelTypeAnthropic && info.RelayFormat == types.RelayFormatOpenAIResponses && strings.HasSuffix(req.URL.Path, "/messages")
+	// Responses 搜索转为 Messages 时，按出站工具的 max_uses 核对原报价。
+	claudeSearch := quote.SearchLimit > 0 && info.RelayFormat == types.RelayFormatOpenAIResponses && strings.HasSuffix(req.URL.Path, "/messages")
 	if err := validateRetailRequest(c, raw, quote.Model.Kind, req.URL.Path, claudeSearch); err != nil {
 		return retailRejection(c, "dispatch", "request_contract", err)
 	}
@@ -466,13 +467,10 @@ func GuardRetailUpstream(c *gin.Context, req *http.Request, info *relaycommon.Re
 		if err != nil || outgoingLimit != quote.ImageToolLimit {
 			return retailRejection(c, "dispatch", "image_tool_limit", retailprice.ErrConfig)
 		}
-		// 只把已报价的原生搜索转给有同一种调用计数语义的渠道；不能在协议转换时丢掉工具。
+		// 渠道类型不决定搜索能力；按最终协议核对已报价的工具和次数，避免转换丢失工具或超出预算。
 		searchLimit, err := retailToolLimit(raw, req.URL.Path, dto.BuildInToolWebSearch)
 		if err != nil || searchLimit != quote.SearchLimit {
 			return retailRejection(c, "dispatch", "search_tool_limit", retailprice.ErrConfig)
-		}
-		if searchLimit > 0 && !claudeSearch && (info.ChannelMeta == nil || (info.ChannelType != constant.ChannelTypeOpenAI && info.ChannelType != constant.ChannelTypeCodex)) {
-			return retailprice.ErrAccess
 		}
 		outgoingLimit = max(outgoingLimit, searchLimit)
 		setOutput := !gjson.GetBytes(raw, limitField).Exists()

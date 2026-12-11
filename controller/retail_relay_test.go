@@ -161,6 +161,9 @@ func TestRetailHTTPRelay(t *testing.T) {
 			{"chat", "/v1/chat/completions", `{"model":"gpt-4o","messages":[{"role":"user","content":"hello"}],"max_tokens":20}`, `{"id":"chat-1","object":"chat.completion","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`, types.RelayFormatOpenAI, 1, true},
 			{"chat_image_allowed", "/v1/chat/completions", chatImage, chatImageResult, types.RelayFormatOpenAI, 1, true},
 			{"chat_image_unavailable", "/v1/chat/completions", chatImage, chatImageResult, types.RelayFormatOpenAI, 1, false},
+			// Sub2API 走原生 Responses；同一工具声明要能出站，并按实际发生的搜索次数结算。
+			{"tool_search_compat_sub2api_idle", "/v1/responses", compatBody, compatDone, types.RelayFormatOpenAIResponses, constant.ChannelTypeSub2API, true},
+			{"tool_search_compat_sub2api_used", "/v1/responses", compatBody, startedSearch + searchCompleted + compatDone, types.RelayFormatOpenAIResponses, constant.ChannelTypeSub2API, true},
 			{"tool_search_compat_idle", "/v1/responses", compatBody, compatDone, types.RelayFormatOpenAIResponses, 1, true},
 			{"tool_search_claude_used", "/v1/responses", claudeSearch, claudeResult, types.RelayFormatOpenAIResponses, 14, true},
 			{"tool_search_claude_stream", "/v1/responses", strings.Replace(claudeSearch, `"max_output_tokens"`, `"stream":true,"max_output_tokens"`, 1), claudeSearchStream, types.RelayFormatOpenAIResponses, 14, true},
@@ -549,7 +552,7 @@ func TestRetailHTTPRelay(t *testing.T) {
 						expected = 21
 					}
 					switch scenario.name {
-					case "tool_search_compat_used", "tool_search_compat_status_only", "tool_search_used", "tool_search_stream", "tool_search_claude_used", "tool_search_claude_stream":
+					case "tool_search_compat_sub2api_used", "tool_search_compat_used", "tool_search_compat_status_only", "tool_search_used", "tool_search_stream", "tool_search_claude_used", "tool_search_claude_stream":
 						expected += 1500 // 每次 0.01 乘下单时本站销售倍率 0.30。
 					case "tool_search_compat_multi":
 						expected += 2 * 1500
