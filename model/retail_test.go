@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/retailprice"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -128,10 +129,10 @@ func TestRetailDatabases(t *testing.T) {
 			ids, err := RetailSupplyIDs("retail")
 			require.NoError(t, err)
 			require.Equal(t, []int{101}, ids)
-			require.NoError(t, db.Model(&Channel{}).Where("id = ?", 101).Update("type", 3).Error)
+			require.NoError(t, db.Model(&Channel{}).Where("id = ?", 101).Update("type", constant.ChannelTypeTaskPlugin).Error)
 			ids, err = RetailSupplyIDs("retail")
 			require.NoError(t, err)
-			require.Empty(t, ids, "未验收的适配器不能加入商业供货")
+			require.Empty(t, ids, "异步任务插件不能作为普通零售供货渠道")
 			require.NoError(t, db.Model(&Channel{}).Where("id = ?", 101).Update("type", 1).Error)
 			_, err = NormalizeTokenService(user.Id, "retail", "existing-seat")
 			require.Error(t, err)

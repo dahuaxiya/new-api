@@ -155,7 +155,7 @@ func TestRetailManagedSupplySiteEnrollment(t *testing.T) {
 			endpoint := "https://supplier.example"
 			legacy := Channel{Name: "Legacy", Key: "legacy-secret", BaseURL: &endpoint, Type: constant.ChannelTypeOpenAI, Models: "model-a", Group: "retail", Status: common.ChannelStatusEnabled}
 			require.NoError(t, legacy.Insert())
-			site := Channel{Name: "Supplier", Key: "root-secret", BaseURL: &endpoint, Type: constant.ChannelTypeOpenAI, Models: "model-a", Group: "retail", Status: common.ChannelStatusEnabled}
+			site := Channel{Name: "Sub2API Supplier", Key: "root-secret", BaseURL: &endpoint, Type: constant.ChannelTypeSub2API, Models: "model-a", Group: "retail", Status: common.ChannelStatusEnabled}
 			require.NoError(t, site.Insert())
 			configPath := filepath.Join(t.TempDir(), "retail.json")
 			raw, err := common.Marshal(retail_setting.Config{
@@ -169,6 +169,12 @@ func TestRetailManagedSupplySiteEnrollment(t *testing.T) {
 			require.NoError(t, os.WriteFile(configPath, raw, 0600))
 			t.Setenv("RETAIL_RELAY_CONFIG", configPath)
 			require.NoError(t, UpdateOptionsBulk(map[string]string{retail_setting.SupplyRegistryOptionKey: "[]"}))
+			// 即使同组且已启用，任务插件和未知类型也不能通过直接提交登记。
+			for _, unsupported := range []int{constant.ChannelTypeTaskPlugin, 9876} {
+				other := Channel{Name: "Unsupported", Key: "other", Type: unsupported, Group: "retail", Status: common.ChannelStatusEnabled, BaseURL: &endpoint}
+				require.NoError(t, other.Insert())
+				require.Error(t, RegisterRetailSupplySite(other.Id))
+			}
 			// A hosted account stays private even if its channel metadata matches a reseller.
 			require.NoError(t, DB.Create(&GPTHostingBinding{ChannelID: site.Id, UserID: 991}).Error)
 			candidates, err := RetailSupplySiteCandidates()
@@ -176,6 +182,9 @@ func TestRetailManagedSupplySiteEnrollment(t *testing.T) {
 			require.Empty(t, candidates)
 			require.Error(t, RegisterRetailSupplySite(site.Id))
 			require.NoError(t, DB.Where("channel_id = ?", site.Id).Delete(&GPTHostingBinding{}).Error)
+			candidates, err = RetailSupplySiteCandidates()
+			require.NoError(t, err)
+			require.Contains(t, candidates, RetailSupplySiteCandidate{ID: site.Id, Name: site.Name, BaseURL: endpoint})
 			// 98 database sites and one file site must still leave room for one new site.
 			var existing []retail_setting.Supply
 			for id := 1000; id < 1098; id++ {
@@ -187,6 +196,9 @@ func TestRetailManagedSupplySiteEnrollment(t *testing.T) {
 			require.NoError(t, RegisterRetailSupplySite(site.Id))
 			effective, err := retail_setting.Load()
 			require.NoError(t, err)
+			routed, err := RetailSupplyIDs("retail")
+			require.NoError(t, err)
+			require.Contains(t, routed, site.Id)
 			require.Contains(t, effective.Supplies, retail_setting.Supply{ChannelID: site.Id, Kind: "reseller"})
 			require.Contains(t, effective.Supplies, retail_setting.Supply{ChannelID: legacy.Id, Kind: "reseller"})
 			require.ErrorIs(t, RegisterRetailSupplySite(site.Id), ErrRetailSupplySiteExists)

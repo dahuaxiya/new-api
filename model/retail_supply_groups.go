@@ -52,7 +52,7 @@ func RetailSupplySiteCandidates() ([]RetailSupplySiteCandidate, error) {
 	var channels []Channel
 	if err := enrollmentChannels().
 		Select("id", "name", "base_url", "type", "group", "status").
-		Where("status = ? AND type IN ?", common.ChannelStatusEnabled, []int{constant.ChannelTypeOpenAI, constant.ChannelTypeAnthropic}).
+		Where("status = ? AND type IN ?", common.ChannelStatusEnabled, retailSupplyChannelTypes).
 		Order("id").Find(&channels).Error; err != nil {
 		return nil, err
 	}
@@ -182,14 +182,52 @@ func RetailSupplyConfig(db *gorm.DB) (retail_setting.Config, error) {
 	return cfg, nil
 }
 
-// validRetailSupplySite limits this editor to approved HTTPS OpenAI/Claude supply sites.
+// validRetailSupplySite checks that a supplier can use the supported text API adapters.
 // It deliberately rejects private groups; creation never copies custom authentication overrides.
 func validRetailSupplySite(ch Channel, group string) bool {
 	u, err := url.Parse(ch.GetBaseURL())
 	groups := strings.Split(ch.Group, ",")
 	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" &&
-		(ch.Type == constant.ChannelTypeOpenAI || ch.Type == constant.ChannelTypeAnthropic) && slices.Contains(groups, group) &&
+		slices.Contains(retailSupplyChannelTypes, ch.Type) && slices.Contains(groups, group) &&
 		!slices.ContainsFunc(groups, func(g string) bool { return strings.HasPrefix(g, "acct_") })
+}
+
+// 零售登记和实际选路共用此表。列入具有同步 Chat、Messages 或 Responses 路径的适配器，
+// 具体模型和请求仍须通过出站计费校验。任务、专用协议和未知类型不能继承默认 OpenAI 适配器。
+var retailSupplyChannelTypes = []int{
+	constant.ChannelTypeOpenAI,
+	constant.ChannelTypeAzure,
+	constant.ChannelTypeOpenAIMax,
+	constant.ChannelTypeOhMyGPT,
+	constant.ChannelTypeCustom,
+	constant.ChannelTypeAILS,
+	constant.ChannelTypeAIProxy,
+	constant.ChannelTypeAPI2GPT,
+	constant.ChannelTypeAIGC2D,
+	constant.ChannelTypeAnthropic,
+	constant.ChannelTypeAli,
+	constant.ChannelType360,
+	constant.ChannelTypeOpenRouter,
+	constant.ChannelTypeFastGPT,
+	constant.ChannelTypeMoonshot,
+	constant.ChannelTypeZhipu_v4,
+	constant.ChannelTypePerplexity,
+	constant.ChannelTypeLingYiWanWu,
+	constant.ChannelTypeMiniMax,
+	constant.ChannelTypeSiliconFlow,
+	constant.ChannelTypeMistral,
+	constant.ChannelTypeDeepSeek,
+	constant.ChannelTypeVolcEngine,
+	constant.ChannelTypeBaiduV2,
+	constant.ChannelTypeXinference,
+	constant.ChannelTypeXai,
+	constant.ChannelTypeSubmodel,
+	constant.ChannelTypeCodex,
+	constant.ChannelTypeAdvancedCustom,
+	constant.ChannelTypeSub2API,
+	constant.ChannelTypeNewAPI,
+	constant.ChannelTypeVLLM,
+	constant.ChannelTypeSGLang,
 }
 
 // CreateRetailSupplyGroup adds a separate credential under an approved site, never copies its Key.

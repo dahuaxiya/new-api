@@ -34,7 +34,8 @@ func readRetailSiteModelList(ctx context.Context, channelType int, base, key str
 	}
 	var headers http.Header
 	switch channelType {
-	case constant.ChannelTypeOpenAI:
+	case constant.ChannelTypeOpenAI, constant.ChannelTypeSub2API, constant.ChannelTypeNewAPI:
+		// 这两种中转站与 OpenAI 共用 Bearer /v1/models；其他适配器可能需要专属目录协议。
 		headers = GetAuthHeader(key)
 	case constant.ChannelTypeAnthropic:
 		headers = GetClaudeAuthHeader(key)
