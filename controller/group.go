@@ -3,24 +3,29 @@ package controller
 import (
 	"net/http"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/retail_setting"
 
 	"github.com/gin-gonic/gin"
 )
 
+// GetGroups lists channel groups and the default procurement group for new retail channels.
 func GetGroups(c *gin.Context) {
 	groupNames := make([]string, 0)
 	for groupName := range ratio_setting.GetGroupRatioCopy() {
 		groupNames = append(groupNames, groupName)
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data":    groupNames,
-	})
+	result := gin.H{"success": true, "message": "", "data": groupNames}
+	if common.IsRetailSite() {
+		if cfg, err := retail_setting.Load(); err == nil && cfg.Enabled {
+			result["retail_supply_group"] = cfg.Group
+		}
+	}
+	c.JSON(http.StatusOK, result)
 }
 
 func GetUserGroups(c *gin.Context) {

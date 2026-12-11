@@ -82,40 +82,31 @@ it('opens on demand and distinguishes eligible, disabled and isolated channels',
   ).toBeInTheDocument()
 })
 
-it('registers an eligible channel from the supply overview without host configuration edits', async () => {
-  const get = vi.spyOn(api, 'get').mockResolvedValue({
+it('shows an existing channel as a supply site without a second write', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
     data: {
       success: true,
       data: {
         state: 'ready',
         group: 'retail',
-        items: [],
-        available_sites: [
+        items: [
           {
-            id: 9,
+            channel_id: 16,
             name: 'Sub2API',
             base_url: 'https://api.example.com',
+            kind: 'reseller',
+            status: 'eligible',
           },
         ],
       },
     },
   })
-  const post = vi
-    .spyOn(api, 'post')
-    .mockResolvedValue({ data: { success: true } })
+  const post = vi.spyOn(api, 'post')
   renderSupplies()
   fireEvent.click(screen.getByRole('button', { name: 'Supply overview' }))
-  await screen.findByText('Select an eligible channel')
-  fireEvent.change(screen.getByLabelText('Channel to register'), {
-    target: { value: '9' },
-  })
-  fireEvent.click(screen.getByRole('button', { name: 'Register supply site' }))
-  await waitFor(() =>
-    expect(post).toHaveBeenCalledWith('/api/retail/admin/supplies', {
-      channel_id: 9,
-    })
-  )
-  await waitFor(() => expect(get).toHaveBeenCalledTimes(2))
+  expect(await screen.findByText('Sub2API')).toBeInTheDocument()
+  expect(screen.queryByText('Register supply site')).not.toBeInTheDocument()
+  expect(post).not.toHaveBeenCalled()
 })
 
 it('hides stale eligibility after refresh fails and lets the operator retry', async () => {
@@ -128,7 +119,7 @@ it('hides stale eligibility after refresh fails and lets the operator retry', as
   renderSupplies()
   fireEvent.click(screen.getByRole('button', { name: 'Supply overview' }))
   expect(
-    await screen.findByText('No supply channels registered')
+    await screen.findByText('No eligible supply channels')
   ).toBeInTheDocument()
   get.mockRejectedValueOnce(new Error('unavailable'))
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))

@@ -185,8 +185,9 @@ func (ch *Channel) SupplySecret(db *gorm.DB) (string, error) {
 	// A cached channel cannot keep access after either site is moved to a customer hosting account.
 	cfg, err := retail_setting.Load()
 	anchor := ch.supplySiteID()
-	if err != nil || !cfg.Enabled || !validRetailSupplySite(*ch, cfg.Group) || !slices.ContainsFunc(cfg.Supplies, func(site retail_setting.Supply) bool {
-		return site.ChannelID == anchor && (ch.Id == anchor || site.Kind == "reseller")
+	if err != nil || !cfg.Enabled || !validRetailSupplySite(*ch, cfg.Group) || slices.ContainsFunc(cfg.Supplies, func(site retail_setting.Supply) bool {
+		// The joined rows below establish automatic reseller membership. Explicit subscriptions cannot own child routes.
+		return site.ChannelID == anchor && ch.Id != anchor && site.Kind != "reseller"
 	}) {
 		return "", ErrRetailLibraryUnavailable
 	}

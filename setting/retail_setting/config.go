@@ -47,9 +47,7 @@ func Load() (Config, error) {
 			return Config{}, ErrUnavailable
 		}
 	}
-	// New supply sites are stored in the normal admin option database so adding
-	// a channel does not require editing a host-mounted file. The file remains
-	// the source for existing registrations during migration.
+	// Preserve earlier classifications. The model discovers new sites directly from channels.
 	common.OptionMapRWMutex.RLock()
 	dynamic := common.OptionMap[SupplyRegistryOptionKey]
 	common.OptionMapRWMutex.RUnlock()
@@ -76,7 +74,7 @@ func Load() (Config, error) {
 	if len(cfg.Supplies) > 100 {
 		return Config{}, ErrUnavailable
 	}
-	if cfg.Enabled && (!groupName.MatchString(cfg.Group) || cfg.Group == "auto" || len(cfg.Group) >= 5 && cfg.Group[:5] == "acct_" || len(cfg.Supplies) == 0) {
+	if cfg.Enabled && (!groupName.MatchString(cfg.Group) || cfg.Group == "auto" || len(cfg.Group) >= 5 && cfg.Group[:5] == "acct_") {
 		return Config{}, ErrUnavailable
 	}
 	// 停售时供货仍需隔离，不能跳过条目校验，否则拼错 ID 会重新暴露给旧 Key。
