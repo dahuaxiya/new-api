@@ -1,5 +1,12 @@
 {
   "translation": {
+    "Peak and off-peak pricing": "Giá giờ cao điểm và thấp điểm",
+    "Off-peak prices apply at all other times.": "Giá thấp điểm áp dụng vào các thời điểm còn lại.",
+    "Peak price": "Giá cao điểm",
+    "Off-peak price": "Giá thấp điểm",
+    "Peak hours (Beijing time, Mon–Fri)": "Giờ cao điểm (giờ Bắc Kinh, thứ Hai đến thứ Sáu)",
+    "Off-peak holiday dates": "Ngày lễ áp dụng giá thấp điểm",
+    "Next price change (Beijing time)": "Lần đổi giá tiếp theo (giờ Bắc Kinh)",
     "To claim free credit, add the site admin on WeChat: {{id}}": "Để nhận tín dụng miễn phí, hãy thêm quản trị viên trang web trên WeChat: {{id}}",
     "Alipay top-up": "Nạp tiền qua Alipay",
     "Your balance is credited automatically after payment.": "Số dư sẽ tự động được cộng sau khi thanh toán.",

@@ -16,9 +16,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { HelpCircle } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import {
+  Popover,
+  PopoverContent,
+  PopoverTitle,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import {
   Select,
   SelectContent,
@@ -34,7 +41,7 @@ import { retailModelBrand } from "../lib/retail-model-brand";
 
 type RetailOffer = RetailCatalog["products"][number]["models"][number];
 
-/** Show base and billed unit prices for the same context tier.
+/** Show tier prices and on-demand timing rules for this model.
  * @param props Offer from the retail catalog. Legacy responses may have only selling prices.
  * @return A model card with a keyboard-accessible context selector when applicable.
  */
@@ -66,6 +73,60 @@ export function RetailModelCard(props: { model: RetailOffer }) {
     value: entry.up_to,
     label: `${index ? `${format.format(model.tiers[index - 1].up_to + 1)} – ` : "≤ "}${format.format(entry.up_to)}`,
   }));
+
+  // Both price columns share the same calendar for this model.
+  const periodHelp = periods && (
+    <Popover>
+      <PopoverTrigger
+        aria-label={`${model.id} · ${t("Peak and off-peak pricing")}`}
+        className="text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex size-6 shrink-0 items-center justify-center rounded-full focus-visible:ring-2"
+      >
+        <HelpCircle aria-hidden="true" className="size-3.5" />
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        collisionPadding={12}
+        className="w-72 max-w-[calc(100vw-1.5rem)] p-4 text-xs leading-relaxed"
+      >
+        <PopoverTitle className="text-sm">
+          {t("Peak and off-peak pricing")}
+        </PopoverTitle>
+        <p>
+          {t("Peak hours (Beijing time, Mon–Fri)")} ·{" "}
+          {[0, 2]
+            .map((i) =>
+              periods.hours
+                .slice(i, i + 2)
+                .map((hour) => `${hour}:00`)
+                .join("–")
+            )
+            .join(" / ")}
+        </p>
+        <p>{t("Off-peak prices apply at all other times.")}</p>
+        {!!periods.holidays?.length && (
+          <p>
+            {t("Off-peak holiday dates")} ·{" "}
+            {periods.holidays
+              .map(([m, start, end]) => `${m}/${start}–${m}/${end}`)
+              .join("、")}
+          </p>
+        )}
+        {periods.next_change > 0 && (
+          <p>
+            {t("Next price change (Beijing time)")} ·{" "}
+            {new Intl.DateTimeFormat(locale, {
+              timeZone: "Asia/Shanghai",
+              month: "numeric",
+              day: "numeric",
+              hour: "2-digit",
+              minute: "2-digit",
+              hourCycle: "h23",
+            }).format(periods.next_change * 1000)}
+          </p>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
 
   return (
     <article
@@ -136,9 +197,10 @@ export function RetailModelCard(props: { model: RetailOffer }) {
                           scope="col"
                           className="py-2 ps-1 text-end font-medium"
                         >
-                          {period === "peak"
-                            ? t("Peak price")
-                            : t("Off-peak price")}
+                          <div className="flex items-center justify-end">
+                            <span>{period === "peak" ? t("Peak price") : t("Off-peak price")}</span>
+                            {period === "off_peak" && periodHelp}
+                          </div>
                           {periods.is_peak === (period === "peak") && (
                             <span className="text-primary block">
                               {t("Current")}
@@ -199,42 +261,6 @@ export function RetailModelCard(props: { model: RetailOffer }) {
                 </tbody>
               </table>
             </div>
-            {periods && (
-              <div className="text-muted-foreground mb-3 space-y-1 text-xs">
-                <p>
-                  {t("Peak hours (Beijing time, Mon–Fri)")} ·{" "}
-                  {[0, 2]
-                    .map((i) =>
-                      periods.hours
-                        .slice(i, i + 2)
-                        .map((hour) => `${hour}:00`)
-                        .join("–"),
-                    )
-                    .join(" / ")}
-                </p>
-                {!!periods.holidays?.length && (
-                  <details>
-                    <summary>{t("Off-peak holiday dates")}</summary>
-                    {periods.holidays
-                      .map(([m, start, end]) => `${m}/${start}–${m}/${end}`)
-                      .join("、")}
-                  </details>
-                )}
-                {periods.next_change > 0 && (
-                  <p>
-                    {t("Next price change (Beijing time)")} ·{" "}
-                    {new Intl.DateTimeFormat(locale, {
-                      timeZone: "Asia/Shanghai",
-                      month: "numeric",
-                      day: "numeric",
-                      hour: "2-digit",
-                      minute: "2-digit",
-                      hourCycle: "h23",
-                    }).format(periods.next_change * 1000)}
-                  </p>
-                )}
-              </div>
-            )}
             <dl className="text-muted-foreground grid gap-2 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <dt>{t("Context")}</dt>

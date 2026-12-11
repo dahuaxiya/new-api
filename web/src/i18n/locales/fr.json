@@ -1,5 +1,12 @@
 {
   "translation": {
+    "Peak and off-peak pricing": "Tarifs en heures pleines et creuses",
+    "Off-peak prices apply at all other times.": "Le tarif heures creuses s’applique le reste du temps.",
+    "Peak price": "Heures pleines",
+    "Off-peak price": "Heures creuses",
+    "Peak hours (Beijing time, Mon–Fri)": "Heures pleines (heure de Pékin, du lundi au vendredi)",
+    "Off-peak holiday dates": "Jours fériés au tarif heures creuses",
+    "Next price change (Beijing time)": "Prochain changement (heure de Pékin)",
     "To claim free credit, add the site admin on WeChat: {{id}}": "Pour recevoir du crédit gratuit, ajoutez l’administrateur du site sur WeChat : {{id}}",
     "Alipay top-up": "Recharge Alipay",
     "Your balance is credited automatically after payment.": "Votre solde est crédité automatiquement après le paiement.",

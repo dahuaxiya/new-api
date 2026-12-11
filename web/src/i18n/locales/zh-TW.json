@@ -1,5 +1,12 @@
 {
   "translation": {
+    "Peak and off-peak pricing": "尖離峰計價說明",
+    "Off-peak prices apply at all other times.": "其餘時段按離峰價計費。",
+    "Peak price": "尖峰價",
+    "Off-peak price": "離峰價",
+    "Peak hours (Beijing time, Mon–Fri)": "尖峰時段（北京時間，週一至週五）",
+    "Off-peak holiday dates": "按離峰價計費的假期",
+    "Next price change (Beijing time)": "下次切換（北京時間）",
     "To claim free credit, add the site admin on WeChat: {{id}}": "領取免費額度加站長：{{id}}",
     "Alipay top-up": "支付寶儲值",
     "Your balance is credited automatically after payment.": "付款後自動存入帳戶餘額，關閉頁面也能入帳。",

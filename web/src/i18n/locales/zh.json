@@ -1,5 +1,7 @@
 {
   "translation": {
+    "Peak and off-peak pricing": "峰谷计价说明",
+    "Off-peak prices apply at all other times.": "其余时段按低谷价计费。",
     "Peak price": "高峰价",
     "Off-peak price": "低谷价",
     "Peak hours (Beijing time, Mon–Fri)": "高峰时段（北京时间，周一至周五）",

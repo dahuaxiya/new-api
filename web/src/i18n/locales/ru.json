@@ -1,5 +1,12 @@
 {
   "translation": {
+    "Peak and off-peak pricing": "Пиковые и внепиковые тарифы",
+    "Off-peak prices apply at all other times.": "В остальное время действует внепиковый тариф.",
+    "Peak price": "Пиковая цена",
+    "Off-peak price": "Внепиковая цена",
+    "Peak hours (Beijing time, Mon–Fri)": "Пиковые часы (по Пекину, пн–пт)",
+    "Off-peak holiday dates": "Праздники с внепиковым тарифом",
+    "Next price change (Beijing time)": "Следующая смена тарифа (по Пекину)",
     "To claim free credit, add the site admin on WeChat: {{id}}": "Чтобы получить бесплатный кредит, добавьте администратора сайта в WeChat: {{id}}",
     "Alipay top-up": "Пополнение через Alipay",
     "Your balance is credited automatically after payment.": "После оплаты средства автоматически поступят на ваш баланс.",
