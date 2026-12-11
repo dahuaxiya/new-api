@@ -97,7 +97,7 @@ RETAIL_RELAY_CONFIG=/run/new-api/retail.json
 | 官方基价 `models[]` | `id` 客户模型名；`official_model` 官方型号；`currency` 只能是 USD/CNY；`source` HTTPS 官方说明链接；`verified_at` / `valid_until` Unix 秒，有效期最多 366 天；`max_output`；按 `up_to` 递增的 `tiers` |
 | 阶梯 `tiers[]` | `up_to` 最大输入上下文；`prices` 必须完整包含 `input`、`output`、`cache_read`、`cache_write`、`cache_write_1h` 五个十进制字符串，不适用项经核实后明确填 `"0"` |
 | 产品 `products[]` | `id`、`name`、`user_groups`、`routes`；每条 route 包含已登记的 `channel_id`、`rate_id` 和 `{客户模型名: 上游模型名}` 的 `models` 映射 |
-| 上游倍率 `rates[]` | `id` 必须对应 route 的 `rate_id`，支持中文；`multiplier` 正十进制字符串；`verified_at` / `valid_until` Unix 秒，有效期最多七天 |
+| 上游倍率 `rates[]` | `id` 必须对应 route 的 `rate_id`，支持中文；`multiplier` 正十进制字符串；`verified_at` / `valid_until` Unix 秒，限时报价有效期最多七天；长期手工报价设 `until_changed: true`、`valid_until: 0`，直到管理员修改 |
 
 倍率文件是数组，可选择 JSON 文件或粘贴。下面仅演示结构：两个时间的 0 必须替换为实际核验时间和到期时间，倍率也必须核对当前上游账号；原样导入会被拒绝。
 

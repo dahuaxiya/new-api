@@ -784,7 +784,9 @@ function LaunchForm({
                           </NativeSelectOption>
                           {book?.rates
                             .filter(
-                              (rate) => rate.valid_until > data.server_time
+                              (rate) =>
+                                rate.until_changed ||
+                                rate.valid_until > data.server_time
                             )
                             .map((rate) => (
                               <NativeSelectOption key={rate.id} value={rate.id}>

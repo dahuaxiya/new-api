@@ -8465,7 +8465,7 @@
     "Import valid JSON arrays before previewing": "请填写有效的 JSON 数组后再预览",
     "Enter nonnegative prices with up to eight decimals and positive budgets": "单价不能为负数，最多保留 8 位小数。预算须大于 0",
     "Official prices and upstream multipliers are maintained separately. Expired prices pause new requests.": "官方价表与上游倍率分别维护。过期后暂停新请求。",
-    "Import a complete group snapshot with id, multiplier, verified_at and valid_until. Times use Unix seconds; validity is at most seven days.": "导入完整分组快照：id、multiplier、verified_at、valid_until。时间用 Unix 秒，有效期最长 7 天。",
+    "Include id, multiplier and verified_at (Unix seconds). Set valid_until within seven days, or use until_changed=true and valid_until=0 for a standing rate.": "填写 id、multiplier 和 verified_at（Unix 秒）。限时报价的 valid_until 最多为核实后七天。长期报价填 until_changed=true 和 valid_until=0。",
     "Models require official_model, currency, source, verified_at, valid_until, max_output and tiers. Products bind authorized user_groups to channel_id, rate_id and model mappings.": "模型需填写官方名称、币种、来源、核验与到期时间、输出上限及档位。产品配置用户权限组、渠道、倍率组和模型映射。",
     "New requests use this version. Existing requests keep their accepted price. Disabled or expired pricing pauses new requests.": "新请求使用此版本；已接单请求按原报价结算。停用或过期后暂停新请求。",
     "Prices follow upstream changes within your CNY ceilings. Requests above a ceiling pause before reaching the upstream.": "售价会随上游倍率调整，超过你设定的人民币上限时，请求会在发送前被拦截。",

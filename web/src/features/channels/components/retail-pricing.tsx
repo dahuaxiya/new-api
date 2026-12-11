@@ -474,7 +474,7 @@ function RetailPricingEditor(props: {
             </Label>
             <p className='text-muted-foreground text-sm'>
               {t(
-                'Import a complete group snapshot with id, multiplier, verified_at and valid_until. Times use Unix seconds; validity is at most seven days.'
+                'Include id, multiplier and verified_at (Unix seconds). Set valid_until within seven days, or use until_changed=true and valid_until=0 for a standing rate.'
               )}
             </p>
             <Input

@@ -117,10 +117,19 @@ func (v VideoRequest) Validate() error {
 
 // Rate is an account-specific upstream group multiplier, imported independently of official tariffs.
 type Rate struct {
-	ID         string `json:"id"`
-	Multiplier string `json:"multiplier"`
-	VerifiedAt int64  `json:"verified_at"`
-	ValidUntil int64  `json:"valid_until"`
+	ID           string `json:"id"`
+	Multiplier   string `json:"multiplier"`
+	VerifiedAt   int64  `json:"verified_at"`
+	ValidUntil   int64  `json:"valid_until"`
+	UntilChanged bool   `json:"until_changed,omitempty"` // 仅管理员显式选用，遗漏截止时间仍视为无效。
+}
+
+// ActiveAt 判断采购倍率在指定 Unix 秒是否可用。长期报价必须显式声明且不带截止日期。
+func (r Rate) ActiveAt(now int64) bool {
+	if r.UntilChanged {
+		return r.ValidUntil == 0
+	}
+	return r.ValidUntil > now
 }
 
 // Route binds one supplier group credential to a channel and an explicit upstream model name.
@@ -400,8 +409,13 @@ func (b Book) Validate(now int64) error {
 	}
 	for _, r := range b.Rates {
 		value, err := Amount(r.Multiplier)
+		// 旧格式的限时报价仍受七天限制，避免漏填截止时间时意外变为长期报价。
+		validTerm := r.ValidUntil > r.VerifiedAt && r.ValidUntil-r.VerifiedAt <= 7*86400
+		if r.UntilChanged {
+			validTerm = r.ValidUntil == 0
+		}
 		// Supplier group names may contain Chinese; they are identifiers, never executable paths.
-		if r.ID == "" || strings.TrimSpace(r.ID) != r.ID || len(r.ID) > 200 || strings.ContainsFunc(r.ID, unicode.IsControl) || rates[r.ID] || err != nil || !value.IsPositive() || value.GreaterThan(decimal.NewFromInt(100)) || r.VerifiedAt <= 0 || r.VerifiedAt > now+30 || r.ValidUntil <= r.VerifiedAt || r.ValidUntil-r.VerifiedAt > 7*86400 {
+		if r.ID == "" || strings.TrimSpace(r.ID) != r.ID || len(r.ID) > 200 || strings.ContainsFunc(r.ID, unicode.IsControl) || rates[r.ID] || err != nil || !value.IsPositive() || value.GreaterThan(decimal.NewFromInt(100)) || r.VerifiedAt <= 0 || r.VerifiedAt > now+30 || !validTerm {
 			return ConfigRule("rate_definition")
 		}
 		rates[r.ID] = true
@@ -735,8 +749,13 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 			rateID = rate.Group
 		}
 		for _, r := range routeRates {
-			if r.ID != rateID || r.ValidUntil <= now {
+			if r.ID != rateID || !r.ActiveAt(now) {
 				continue
+			}
+			// 手工倍率可以长期使用，但冻结报价始终受官方模型价格的截止时间约束。
+			deadline := official.ValidUntil
+			if !r.UntilChanged {
+				deadline = min(deadline, r.ValidUntil)
 			}
 			factor, err := routeFloor.SaleFactor(r.Multiplier)
 			if err != nil {
@@ -753,14 +772,14 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 						}
 					}
 					channels = append(channels, route.ChannelID)
-					expires = min(expires, r.ValidUntil)
+					expires = min(expires, deadline)
 				}
 			} else if len(channels) == 0 || factor.LessThan(saleFactor) {
 				groupMultiplier = r.Multiplier
-				saleFactor, channels, expires = factor, []int{route.ChannelID}, min(official.ValidUntil, r.ValidUntil)
+				saleFactor, channels, expires = factor, []int{route.ChannelID}, deadline
 			} else if factor.Equal(saleFactor) {
 				channels = append(channels, route.ChannelID)
-				expires = min(expires, r.ValidUntil)
+				expires = min(expires, deadline)
 			}
 		}
 	}

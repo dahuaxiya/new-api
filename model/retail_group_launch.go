@@ -304,7 +304,7 @@ func launchRetailGroupIn(db *gorm.DB, ctx context.Context, in RetailGroupLaunch,
 						route.RateID = book.SiteGroupRates[site][route.UpstreamGroup]
 					}
 					if slices.ContainsFunc(book.GroupBindings, func(b retailprice.GroupBinding) bool { return b.ChannelID == route.ChannelID }) ||
-						!slices.ContainsFunc(book.Rates, func(rate retailprice.Rate) bool { return rate.ID == route.RateID && rate.ValidUntil > now }) {
+						!slices.ContainsFunc(book.Rates, func(rate retailprice.Rate) bool { return rate.ID == route.RateID && rate.ActiveAt(now) }) {
 						return retailprice.ErrConfig
 					}
 					if err := registerRetailGroupRate(book, site, route.UpstreamGroup, route.RateID); err != nil {

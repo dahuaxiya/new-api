@@ -720,7 +720,8 @@ func TestRetailGroupLaunchDatabases(t *testing.T) {
 			price.ValidUntil = now + 3600
 			legacy := retailprice.Product{ID: "legacy", Name: "legacy", UserGroups: []string{"default"}, Routes: []retailprice.Route{{ChannelID: site.Id, Models: map[string]string{price.ID: price.ID}}}}
 			v, err = PublishRetailPriceBook(v, retailprice.Book{Enabled: true, WalletCNYPerUnit: "1", ReceiptRatio: "1", Models: []retailprice.Model{price}, Products: []retailprice.Product{legacy}, Rates: []retailprice.Rate{
-				{ID: "pool-standard", Multiplier: "0.55", VerifiedAt: now - 30, ValidUntil: now + 3600},
+				// 已确认超过七天的长期采购倍率仍应能预览、保存，并承接新请求。
+				{ID: "pool-standard", Multiplier: "0.55", VerifiedAt: now - 8*86400, UntilChanged: true},
 				{ID: "pool-cheap", Multiplier: "0.15", VerifiedAt: now - 30, ValidUntil: now + 3600},
 			}}, nil, 1)
 			require.NoError(t, err)

@@ -578,3 +578,29 @@ func TestXingTariffQuote(t *testing.T) {
 		require.Equal(t, "1", m.Tiers[0].Prices.Input)
 	}
 }
+
+// TestStandingManualRate 验证只有显式长期采购价能跨过原到期日，模型价到期仍停止接单。
+func TestStandingManualRate(t *testing.T) {
+	book, key := fixture(t)
+	rate := &book.Rates[0]
+	dayEight := rate.VerifiedAt + 8*86400
+	book.Models[0].ValidUntil = dayEight + 3600
+	rate.ValidUntil = rate.VerifiedAt + 7*86400
+	require.NoError(t, book.Validate(dayEight))
+	_, err := book.MakeQuote(1, "default", key, "gpt-4o", 1, []int{101}, dayEight)
+	require.ErrorIs(t, err, retailprice.ErrExpired)
+	rate.ValidUntil++
+	require.Error(t, book.Validate(dayEight))
+	rate.UntilChanged = true
+	require.Error(t, book.Validate(dayEight))
+	rate.ValidUntil = 0
+	require.NoError(t, book.Validate(dayEight))
+	q, err := book.MakeQuote(2, "default", key, "gpt-4o", 1, []int{101}, dayEight)
+	require.NoError(t, err)
+	require.Equal(t, []int{101}, q.Channels)
+	require.Equal(t, book.Models[0].ValidUntil, q.ValidUntil)
+	_, err = book.MakeQuote(2, "default", key, "gpt-4o", 1, []int{101}, q.ValidUntil)
+	require.ErrorIs(t, err, retailprice.ErrExpired)
+	rate.UntilChanged = false
+	require.Error(t, book.Validate(dayEight))
+}

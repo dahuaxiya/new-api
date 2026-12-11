@@ -778,7 +778,7 @@ func setRetailKeyGroupIn(tx *gorm.DB, ctx context.Context, price *RetailPriceSta
 					if route.RateID != "" && b.Binding(product.BindingGroup, route.ChannelID) == nil {
 						// A manually priced supplier must have its own current tariff. Never carry an old group's rate into the new one.
 						rateID := b.SiteGroupRates[siteID][group]
-						if rateID == "" || !slices.ContainsFunc(b.Rates, func(rate retailprice.Rate) bool { return rate.ID == rateID && rate.ValidUntil > time.Now().Unix() }) {
+						if rateID == "" || !slices.ContainsFunc(b.Rates, func(rate retailprice.Rate) bool { return rate.ID == rateID && rate.ActiveAt(time.Now().Unix()) }) {
 							return retailprice.ErrExpired
 						}
 						route.RateID = rateID

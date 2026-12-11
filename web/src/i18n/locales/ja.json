@@ -8413,7 +8413,7 @@
     "Import valid JSON arrays before previewing": "有効な JSON 配列を入力してください",
     "Enter nonnegative prices with up to eight decimals and positive budgets": "単価は非負で小数点以下8桁以内、予算は正の数にしてください",
     "Official prices and upstream multipliers are maintained separately. Expired prices pause new requests.": "公式料金と上流倍率は別々に管理します。期限切れで新規リクエストを停止します。",
-    "Import a complete group snapshot with id, multiplier, verified_at and valid_until. Times use Unix seconds; validity is at most seven days.": "全グループの id、multiplier、verified_at、valid_until をインポートします。Unix 秒、最大7日間有効です。",
+    "Include id, multiplier and verified_at (Unix seconds). Set valid_until within seven days, or use until_changed=true and valid_until=0 for a standing rate.": "id、multiplier、verified_at（Unix 秒）を指定します。valid_until は確認後7日以内に設定します。無期限の場合は until_changed=true と valid_until=0 を指定します。",
     "Models require official_model, currency, source, verified_at, valid_until, max_output and tiers. Products bind authorized user_groups to channel_id, rate_id and model mappings.": "モデルには公式名、通貨、出典、確認・期限、出力上限、段階料金が必要です。プランにユーザーグループ、チャネル、倍率、モデル対応を設定します。",
     "New requests use this version. Existing requests keep their accepted price. Disabled or expired pricing pauses new requests.": "新規リクエストに適用します。受付済みの料金は固定です。無効化や期限切れで新規受付を停止します。",
     "Prices follow upstream changes within your CNY ceilings. Requests above a ceiling pause before reaching the upstream.": "上流倍率に応じて料金が変わります。人民元の上限を超えるリクエストは送信前に停止します。",

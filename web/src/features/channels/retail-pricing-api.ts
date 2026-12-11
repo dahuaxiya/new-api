@@ -37,6 +37,7 @@ export type RetailRate = {
   multiplier: string
   verified_at: number
   valid_until: number
+  until_changed?: boolean
 }
 export type RetailPublicRates = {
   source: string
