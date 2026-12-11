@@ -1142,7 +1142,7 @@ func TestRetailAdminGroupMultiplier(t *testing.T) {
 	require.NotContains(t, host.Body.String(), "sale_multipliers")
 }
 
-// TestRetailCatalogPriceColumns verifies native currencies and effective pricing without publishing supplier details.
+// TestRetailCatalogPriceColumns verifies anonymous default-group pricing without publishing supplier details.
 func TestRetailCatalogPriceColumns(t *testing.T) {
 	user, _ := setupSecurityEnrollmentTest(t)
 	t.Setenv("SITE_MODE", "retail")
@@ -1161,15 +1161,18 @@ func TestRetailCatalogPriceColumns(t *testing.T) {
 	book.Models[0].VerifiedAt, book.Models[0].ValidUntil = now, now+86400
 	book.Rates[0].VerifiedAt, book.Rates[0].ValidUntil = now, now+3600
 	book.Rates[0].Multiplier = "0.4"
+	private := book.Products[0]
+	private.ID, private.Name, private.UserGroups = "vip-only", "VIP", []string{"vip"}
+	book.Products = append(book.Products, private)
 	_, err = model.PublishRetailPriceBook(0, book, nil, user.Id)
 	require.NoError(t, err)
 
 	w := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(w)
-	ctx.Set("id", user.Id)
-	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/retail/catalog", nil)
-	GetRetailCatalog(ctx)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/retail/public/catalog?group=vip", nil)
+	GetPublicRetailCatalog(ctx)
 	require.True(t, gjson.Get(w.Body.String(), "success").Bool(), w.Body.String())
+	require.Equal(t, 0, ctx.GetInt("id"), "catalog access must not depend on a signed-in user")
 	// The catalog returns the same published tier in native currencies and exposes
 	// the effective sale factor without leaking the underlying procurement multiplier.
 	offer := gjson.Get(w.Body.String(), "data.products.0.models.0")
@@ -1179,7 +1182,7 @@ func TestRetailCatalogPriceColumns(t *testing.T) {
 	require.Equal(t, "CNY", offer.Get("currency").String())
 	require.Equal(t, "5", offer.Get("tiers.0.prices.input").String())
 	require.Equal(t, "0.5", offer.Get("sale_factor").String())
-	for _, private := range []string{"channel_id", "multiplier", "receipt_ratio", "supplier/standard", "margin_bps", "example.com", "test-only"} {
+	for _, private := range []string{"vip-only", "channel_id", "multiplier", "receipt_ratio", "supplier/standard", "margin_bps", "example.com", "test-only"} {
 		require.NotContains(t, w.Body.String(), private)
 	}
 	// 最后一条可用线路被禁用时，分组仍可展示，但不能留下之前可报价的模型。
@@ -1187,8 +1190,8 @@ func TestRetailCatalogPriceColumns(t *testing.T) {
 	empty := httptest.NewRecorder()
 	ctx, _ = gin.CreateTestContext(empty)
 	ctx.Set("id", user.Id)
-	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/retail/catalog", nil)
-	GetRetailCatalog(ctx)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/retail/public/catalog?group=vip", nil)
+	GetPublicRetailCatalog(ctx)
 	require.True(t, gjson.Get(empty.Body.String(), "success").Bool())
 	require.Equal(t, book.Products[0].ID, gjson.Get(empty.Body.String(), "data.products.0.id").String())
 	require.Equal(t, "[]", gjson.Get(empty.Body.String(), "data.products.0.models").Raw)

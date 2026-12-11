@@ -12,6 +12,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const retailPublicCatalogGroup = "default"
+
 // RetailGroupListing 在单组上下架之前以同一接口核对版本和绑定数量，不修改账号分组。
 func RetailGroupListing(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
@@ -254,8 +256,23 @@ func PutRetailKeyPricing(c *gin.Context) {
 	c.JSON(200, gin.H{"success": true})
 }
 
-// GetRetailCatalog exposes only authorized selling prices; procurement groups, ratios and channel IDs stay private.
+// GetPublicRetailCatalog publishes the default account group's selling prices regardless of session or query parameters.
+func GetPublicRetailCatalog(c *gin.Context) {
+	writeRetailCatalog(c, retailPublicCatalogGroup)
+}
+
+// GetRetailCatalog reads the authenticated account group for key configuration and studio model selection.
 func GetRetailCatalog(c *gin.Context) {
+	var user model.User
+	if err := model.DB.Select("id", "group").First(&user, c.GetInt("id")).Error; err != nil {
+		retailPricingManagementError(c, retailprice.ErrAccess)
+		return
+	}
+	writeRetailCatalog(c, user.Group)
+}
+
+// writeRetailCatalog filters and quotes products for a server-selected group. Both views expose only sales fields.
+func writeRetailCatalog(c *gin.Context, group string) {
 	book, version, err := model.GetQuotableRetailPriceBook()
 	if err != nil {
 		common.ApiError(c, common.NewMessage("Unable to load retail pricing"))
@@ -266,18 +283,13 @@ func GetRetailCatalog(c *gin.Context) {
 		c.JSON(200, gin.H{"success": true, "data": gin.H{"enabled": false, "version": version, "products": products}})
 		return
 	}
-	var user model.User
-	if err := model.DB.Select("id", "group").First(&user, c.GetInt("id")).Error; err != nil {
-		retailPricingManagementError(c, retailprice.ErrAccess)
-		return
-	}
 	targets, err := model.RetailDisplayTargets()
 	if err != nil {
 		retailPricingManagementError(c, err)
 		return
 	}
 	for _, p := range book.Products {
-		if !p.AllowsGroup(user.Group) {
+		if !p.AllowsGroup(group) {
 			continue
 		}
 		models := []gin.H{}
@@ -291,7 +303,7 @@ func GetRetailCatalog(c *gin.Context) {
 			// Synthetic generous caps are only for displaying a price, never a persisted user consent.
 			ceiling := retailprice.Prices{Input: "99999999", Output: "99999999", CacheRead: "99999999", CacheWrite: "99999999", CacheWrite1h: "99999999"}
 			policy := retailprice.KeyPolicy{ProductID: p.ID, AcceptFloating: true, Caps: map[string]retailprice.Prices{official.ID: ceiling}, MaxRequestCNY: "99999999", DailyBudgetCNY: "99999999"}
-			quote, video, quoteErr := book.MakeCatalogQuote(version, user.Group, policy, official, eligible, time.Now().Unix())
+			quote, video, quoteErr := book.MakeCatalogQuote(version, group, policy, official, eligible, time.Now().Unix())
 			if quoteErr != nil {
 				continue
 			}
