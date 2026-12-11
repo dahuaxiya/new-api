@@ -320,6 +320,21 @@ func (p Prices) Values() []string {
 // pricesFromValues preserves category identity after decimal calculations.
 func pricesFromValues(v []string) Prices { return Prices{v[0], v[1], v[2], v[3], v[4]} }
 
+// saleUnit 把已验证的基价折算成本站售价，冻结和展示共用相同的八位向上舍入规则。
+func (q Quote) saleUnit(raw string) decimal.Decimal {
+	base, _ := Amount(raw)
+	return base.Mul(q.SaleFactor).RoundCeil(8)
+}
+
+// salePrices 把完整分时基价转成目录售价，保留缓存等各计费维度。
+func (q Quote) salePrices(p Prices) Prices {
+	v := p.Values()
+	for i, raw := range v {
+		v[i] = q.saleUnit(raw).String()
+	}
+	return pricesFromValues(v)
+}
+
 // Validate checks complete tariffs before publication; empty disabled configuration is allowed for first setup.
 func (b Book) Validate(now int64) error {
 	if err := b.ValidateBindings(now); err != nil {
@@ -772,15 +787,14 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 	}
 	maxInput, maxOutput := decimal.Zero, decimal.Zero
 	for _, tier := range official.Tiers {
-		values := make([]string, 5)
-		for i, raw := range tier.Prices.Values() {
-			base, _ := Amount(raw)
-			price := base.Mul(saleFactor).RoundCeil(8)
+		values := tier.Prices.Values()
+		for i, raw := range values {
+			price := quote.saleUnit(raw)
+			values[i] = price.String()
 			limit, _ := Amount(cap.Values()[i])
 			if !key.StudioCurrent && !key.GroupCurrent && price.GreaterThan(limit) {
 				return nil, ErrCap
 			}
-			values[i] = price.String()
 			if i == 1 {
 				maxOutput = decimal.Max(maxOutput, price)
 			} else {

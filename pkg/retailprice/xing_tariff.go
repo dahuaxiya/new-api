@@ -89,7 +89,7 @@ func ParseXingTariff(expression string) (XingTariff, error) {
 
 // XingTarget returns the single priced route; do not accidentally apply one supplier's price to a backup.
 func (b Book) XingTarget(p Product, name string) (int, string, string, bool) {
-	if name != "deepseek-flash" && name != "deepseek-v4.1-flash" {
+	if name != "deepseek-flash" && name != "deepseek-v4.1-flash" && name != "deepseek-v4-pro" {
 		return 0, "", "", false
 	}
 	ch := p.RateSourceChannelID
@@ -114,12 +114,8 @@ func (s XingTariff) Effective(m Model, now int64) (Model, error) {
 	if s.Checked <= 0 || s.Checked > now+30 || now >= s.Checked+XingTariffTTL || len(m.Tiers) != 1 || (m.Kind != "" && m.Kind != "text") {
 		return m, ErrExpired
 	}
-	local := time.Unix(now, 0).UTC().Add(8 * time.Hour)
-	h := local.Hour()
-	a := s.Hours
-	peak := local.Weekday() >= time.Monday && local.Weekday() <= time.Friday && ((h >= a[0] && h < a[1]) || (h >= a[2] && h < a[3])) && !slices.ContainsFunc(s.Holidays, func(r [3]int) bool { return r[0] == int(local.Month()) && local.Day() >= r[1] && local.Day() <= r[2] })
 	prices := s.OffPeak
-	if peak {
+	if s.isPeak(now) {
 		prices = s.Peak
 	}
 	for _, v := range prices.Values() {
@@ -135,4 +131,26 @@ func (s XingTariff) Effective(m Model, now int64) (Model, error) {
 	m.VerifiedAt = s.Checked
 	m.ValidUntil = min(s.Checked+XingTariffTTL, (now/3600+1)*3600)
 	return m, nil
+}
+
+// isPeak 按供应商的北京时间日历判断请求时刻；节假日例外只适用于声明它的模型。
+func (s XingTariff) isPeak(now int64) bool {
+	local := time.Unix(now, 0).UTC().Add(8 * time.Hour)
+	h := local.Hour()
+	a := s.Hours
+	return local.Weekday() >= time.Monday && local.Weekday() <= time.Friday && ((h >= a[0] && h < a[1]) || (h >= a[2] && h < a[3])) && !slices.ContainsFunc(s.Holidays, func(r [3]int) bool { return r[0] == int(local.Month()) && local.Day() >= r[1] && local.Day() <= r[2] })
+}
+
+// CatalogPeriods 只返回客户售价及生效日历。调用方须先完成同一时刻的渠道报价校验。
+func (s XingTariff) CatalogPeriods(q *Quote, now int64) map[string]any {
+	peak := s.isPeak(now)
+	next := int64(0)
+	// 供应商按整点切换。跨周末和长假继续找，全年不切换的规则用零表示。
+	for hour := (now/3600 + 1) * 3600; hour <= now+366*86400; hour += 3600 {
+		if s.isPeak(hour) != peak {
+			next = hour
+			break
+		}
+	}
+	return map[string]any{"is_peak": peak, "hours": s.Hours, "holidays": s.Holidays, "next_change": next, "peak": q.salePrices(s.Peak), "off_peak": q.salePrices(s.OffPeak)}
 }

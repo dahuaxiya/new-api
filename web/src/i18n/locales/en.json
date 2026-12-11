@@ -1,5 +1,10 @@
 {
   "translation": {
+    "Peak price": "Peak price",
+    "Off-peak price": "Off-peak price",
+    "Peak hours (Beijing time, Mon–Fri)": "Peak hours (Beijing time, Mon–Fri)",
+    "Off-peak holiday dates": "Off-peak holiday dates",
+    "Next price change (Beijing time)": "Next price change (Beijing time)",
     "To claim free credit, add the site admin on WeChat: {{id}}": "To claim free credit, add the site admin on WeChat: {{id}}",
     "Alipay top-up": "Alipay top-up",
     "Your balance is credited automatically after payment.": "Your balance is credited automatically after payment.",

@@ -16,8 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState } from 'react'
-import { useTranslation } from 'react-i18next'
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
 
 import {
   Select,
@@ -25,152 +25,220 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
-import type { RetailCatalog } from '@/features/channels/retail-pricing-api'
-import { toIntlLocale } from '@/i18n/languages'
-import { getLobeIcon } from '@/lib/lobe-icon'
+} from "@/components/ui/select";
+import type { RetailCatalog } from "@/features/channels/retail-pricing-api";
+import { toIntlLocale } from "@/i18n/languages";
+import { getLobeIcon } from "@/lib/lobe-icon";
 
-import { retailModelBrand } from '../lib/retail-model-brand'
+import { retailModelBrand } from "../lib/retail-model-brand";
 
-type RetailOffer = RetailCatalog['products'][number]['models'][number]
+type RetailOffer = RetailCatalog["products"][number]["models"][number];
 
 /** Show base and billed unit prices for the same context tier.
  * @param props Offer from the retail catalog. Legacy responses may have only selling prices.
  * @return A model card with a keyboard-accessible context selector when applicable.
  */
 export function RetailModelCard(props: { model: RetailOffer }) {
-  const { t, i18n } = useTranslation()
-  const [context, setContext] = useState<number>()
-  const model = props.model
-  const locale = toIntlLocale(i18n.resolvedLanguage)
-  const format = new Intl.NumberFormat(locale)
-  const image = model.kind === 'image'
+  const { t, i18n } = useTranslation();
+  const [context, setContext] = useState<number>();
+  const model = props.model;
+  const locale = toIntlLocale(i18n.resolvedLanguage);
+  const format = new Intl.NumberFormat(locale);
+  const periods = model.periods;
+  const image = model.kind === "image";
   const tier =
-    model.tiers.find((entry) => entry.up_to === context) ?? model.tiers[0]
+    model.tiers.find((entry) => entry.up_to === context) ?? model.tiers[0];
   // Match by the actual context ceiling so a missing tier never shows a price
   // from a different context band, including after a price book update.
   const base = model.base_price?.tiers.find(
-    (entry) => entry.up_to === tier?.up_to
-  )
-  const currency = model.base_price?.currency
-  const icon = retailModelBrand(model.official_model)?.[2]
+    (entry) => entry.up_to === tier?.up_to,
+  );
+  const currency = model.base_price?.currency;
+  const icon = retailModelBrand(model.official_model)?.[2];
   const fields = [
-    ['input', t('Input')],
-    ['output', t('Output')],
-    ['cache_read', t('Cache read')],
-    ['cache_write', t('Cache write')],
-    ['cache_write_1h', t('Cache write (1h)')],
-  ] as const
+    ["input", t("Input")],
+    ["output", t("Output")],
+    ["cache_read", t("Cache read")],
+    ["cache_write", t("Cache write")],
+    ["cache_write_1h", t("Cache write (1h)")],
+  ] as const;
   const tiers = model.tiers.map((entry, index) => ({
     value: entry.up_to,
-    label: `${index ? `${format.format(model.tiers[index - 1].up_to + 1)} – ` : '≤ '}${format.format(entry.up_to)}`,
-  }))
+    label: `${index ? `${format.format(model.tiers[index - 1].up_to + 1)} – ` : "≤ "}${format.format(entry.up_to)}`,
+  }));
 
   return (
     <article
       aria-label={model.id}
-      className='border-border bg-card text-card-foreground min-w-0 rounded-2xl border p-4 shadow-xs sm:p-5 xl:p-6'
+      className="border-border bg-card text-card-foreground min-w-0 rounded-2xl border p-4 shadow-xs sm:p-5 xl:p-6"
     >
-      <div className='flex items-center gap-3'>
-        <span className='shrink-0' aria-hidden='true'>
+      <div className="flex items-center gap-3">
+        <span className="shrink-0" aria-hidden="true">
           {getLobeIcon(icon, 34)}
         </span>
-        <div className='min-w-0'>
-          <h3 className='text-xl font-semibold tracking-tight [overflow-wrap:anywhere]'>
+        <div className="min-w-0">
+          <h3 className="text-xl font-semibold tracking-tight [overflow-wrap:anywhere]">
             {model.id}
           </h3>
-          <p className='text-muted-foreground text-xs'>
-            {model.video ? t('Video generation') : null}
-            {!model.video && (image ? t('Image') : t('Text'))}
+          <p className="text-muted-foreground text-xs">
+            {model.video ? t("Video generation") : null}
+            {!model.video && (image ? t("Image") : t("Text"))}
           </p>
         </div>
       </div>
       {model.video && (
-        <dl className='mt-4 grid grid-cols-[1fr_auto] gap-3 tabular-nums'>
+        <dl className="mt-4 grid grid-cols-[1fr_auto] gap-3 tabular-nums">
           {Object.entries(model.video.prices).map(([resolution, price]) => (
-            <div className='contents' key={resolution}>
+            <div className="contents" key={resolution}>
               <dt>{resolution}</dt>
               <dd>
-                ¥{price} / {t('second')}
+                ¥{price} / {t("second")}
               </dd>
             </div>
           ))}
-          <dt>{t('Duration (seconds)')}</dt>
+          <dt>{t("Duration (seconds)")}</dt>
           <dd>1–{model.video.max_duration}</dd>
         </dl>
       )}
       {!model.video &&
         (tier ? (
           <>
-            <div className='my-4 border-y py-2.5' aria-live='polite'>
+            <div className="my-4 border-y py-2.5" aria-live="polite">
               <table
-                aria-label={t('Per million tokens')}
-                className='w-full table-fixed tabular-nums'
+                aria-label={t("Per million tokens")}
+                className="w-full table-fixed tabular-nums"
               >
-                <thead className='text-muted-foreground border-b text-xs'>
+                <thead className="text-muted-foreground border-b text-xs">
                   <tr>
                     <th
-                      scope='col'
-                      className='w-[31%] py-2 text-start font-medium'
+                      scope="col"
+                      className="w-[31%] py-2 text-start font-medium"
                     >
-                      {t('Usage')}
+                      {t("Usage")}
                     </th>
                     {currency && (
                       <th
-                        scope='col'
-                        className='px-1 py-2 text-end font-medium'
+                        scope="col"
+                        className="px-1 py-2 text-end font-medium"
                       >
                         {model.base_price?.official
-                          ? t('Official price')
-                          : t('Base Price')}{' '}
-                        <span className='ms-1 inline-block text-[10px]'>
+                          ? t("Official price")
+                          : t("Base Price")}{" "}
+                        <span className="ms-1 inline-block text-[10px]">
                           {currency}
                         </span>
                       </th>
                     )}
-                    <th scope='col' className='py-2 ps-1 text-end font-medium'>
-                      {t('Group price')}{' '}
-                      <span className='ms-1 inline-block text-[10px]'>
-                        {model.currency}
-                      </span>
-                    </th>
+                    {periods ? (
+                      (["peak", "off_peak"] as const).map((period) => (
+                        <th
+                          key={period}
+                          scope="col"
+                          className="py-2 ps-1 text-end font-medium"
+                        >
+                          {period === "peak"
+                            ? t("Peak price")
+                            : t("Off-peak price")}
+                          {periods.is_peak === (period === "peak") && (
+                            <span className="text-primary block">
+                              {t("Current")}
+                            </span>
+                          )}
+                        </th>
+                      ))
+                    ) : (
+                      <th
+                        scope="col"
+                        className="py-2 ps-1 text-end font-medium"
+                      >
+                        {t("Group price")}{" "}
+                        <span className="ms-1 inline-block text-[10px]">
+                          {model.currency}
+                        </span>
+                      </th>
+                    )}
                   </tr>
                 </thead>
                 <tbody>
                   {fields
                     .filter(
                       ([key]) =>
-                        !key.startsWith('cache_write') ||
+                        !key.startsWith("cache_write") ||
                         Number(tier.prices[key]) > 0 ||
-                        Number(base?.prices[key]) > 0
+                        Number(base?.prices[key]) > 0,
                     )
                     .map(([key, label]) => (
                       <tr key={key}>
                         <th
-                          scope='row'
-                          className='text-muted-foreground py-1.5 text-start text-xs font-medium'
+                          scope="row"
+                          className="text-muted-foreground py-1.5 text-start text-xs font-medium"
                         >
                           {label}
                         </th>
                         {currency && (
-                          <td className='text-muted-foreground px-1 text-end text-sm [overflow-wrap:anywhere]'>
+                          <td className="text-muted-foreground px-1 text-end text-sm [overflow-wrap:anywhere]">
                             {base
-                              ? `${currency === 'USD' ? '$' : '¥'}${base.prices[key]}`
-                              : '—'}
+                              ? `${currency === "USD" ? "$" : "¥"}${base.prices[key]}`
+                              : "—"}
                           </td>
                         )}
-                        <td className='py-1.5 ps-1 text-end text-base font-semibold tracking-tight [overflow-wrap:anywhere]'>
-                          ¥{tier.prices[key]}
-                        </td>
+                        {periods ? (
+                          (["peak", "off_peak"] as const).map((period) => (
+                            <td
+                              key={period}
+                              className="py-1.5 ps-1 text-end text-sm tabular-nums [overflow-wrap:anywhere]"
+                            >{`¥${periods[period][key]}`}</td>
+                          ))
+                        ) : (
+                          <td className="py-1.5 ps-1 text-end text-base font-semibold tracking-tight [overflow-wrap:anywhere]">
+                            ¥{tier.prices[key]}
+                          </td>
+                        )}
                       </tr>
                     ))}
                 </tbody>
               </table>
             </div>
-            <dl className='text-muted-foreground grid gap-2 text-xs'>
-              <div className='flex flex-wrap items-center justify-between gap-2'>
-                <dt>{t('Context')}</dt>
-                <dd className='text-foreground min-w-0 tabular-nums'>
+            {periods && (
+              <div className="text-muted-foreground mb-3 space-y-1 text-xs">
+                <p>
+                  {t("Peak hours (Beijing time, Mon–Fri)")} ·{" "}
+                  {[0, 2]
+                    .map((i) =>
+                      periods.hours
+                        .slice(i, i + 2)
+                        .map((hour) => `${hour}:00`)
+                        .join("–"),
+                    )
+                    .join(" / ")}
+                </p>
+                {!!periods.holidays?.length && (
+                  <details>
+                    <summary>{t("Off-peak holiday dates")}</summary>
+                    {periods.holidays
+                      .map(([m, start, end]) => `${m}/${start}–${m}/${end}`)
+                      .join("、")}
+                  </details>
+                )}
+                {periods.next_change > 0 && (
+                  <p>
+                    {t("Next price change (Beijing time)")} ·{" "}
+                    {new Intl.DateTimeFormat(locale, {
+                      timeZone: "Asia/Shanghai",
+                      month: "numeric",
+                      day: "numeric",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      hourCycle: "h23",
+                    }).format(periods.next_change * 1000)}
+                  </p>
+                )}
+              </div>
+            )}
+            <dl className="text-muted-foreground grid gap-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <dt>{t("Context")}</dt>
+                <dd className="text-foreground min-w-0 tabular-nums">
                   {tiers.length > 1 ? (
                     <Select
                       items={tiers}
@@ -178,13 +246,13 @@ export function RetailModelCard(props: { model: RetailOffer }) {
                       onValueChange={(value) => setContext(value ?? undefined)}
                     >
                       <SelectTrigger
-                        size='sm'
-                        aria-label={`${model.id} ${t('Context')}`}
-                        className='max-w-full text-xs'
+                        size="sm"
+                        aria-label={`${model.id} ${t("Context")}`}
+                        className="max-w-full text-xs"
                       >
                         <SelectValue />
                       </SelectTrigger>
-                      <SelectContent align='end' alignItemWithTrigger={false}>
+                      <SelectContent align="end" alignItemWithTrigger={false}>
                         {tiers.map((item) => (
                           <SelectItem key={item.value} value={item.value}>
                             {item.label}
@@ -198,9 +266,9 @@ export function RetailModelCard(props: { model: RetailOffer }) {
                 </dd>
               </div>
               {!image && (
-                <div className='flex justify-between gap-2'>
-                  <dt>{t('Max output')}</dt>
-                  <dd className='text-foreground tabular-nums'>
+                <div className="flex justify-between gap-2">
+                  <dt>{t("Max output")}</dt>
+                  <dd className="text-foreground tabular-nums">
                     {format.format(model.max_output)} Token
                   </dd>
                 </div>
@@ -208,10 +276,10 @@ export function RetailModelCard(props: { model: RetailOffer }) {
             </dl>
           </>
         ) : (
-          <p className='text-muted-foreground mt-4 text-sm'>
-            {t('No models have a current verified price')}
+          <p className="text-muted-foreground mt-4 text-sm">
+            {t("No models have a current verified price")}
           </p>
         ))}
     </article>
-  )
+  );
 }

@@ -1,5 +1,10 @@
 {
   "translation": {
+    "Peak price": "高峰价",
+    "Off-peak price": "低谷价",
+    "Peak hours (Beijing time, Mon–Fri)": "高峰时段（北京时间，周一至周五）",
+    "Off-peak holiday dates": "按低谷价计费的假期",
+    "Next price change (Beijing time)": "下次切换（北京时间）",
     "To claim free credit, add the site admin on WeChat: {{id}}": "领取免费额度加站长：{{id}}",
     "Alipay top-up": "支付宝充值",
     "Your balance is credited automatically after payment.": "付款后自动充入账户余额，关闭页面也能到账。",

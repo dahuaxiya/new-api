@@ -514,7 +514,7 @@ func TestGroupTextDeposit(t *testing.T) {
 // TestXingTariffQuote exercises a real cap-checked quote on either side of the Shanghai peak boundary.
 func TestXingTariffQuote(t *testing.T) {
 	const expr = `weekday("Asia/Shanghai") >= 1 && weekday("Asia/Shanghai") <= 5 && ((hour("Asia/Shanghai") >= 9 && hour("Asia/Shanghai") < 12) || (hour("Asia/Shanghai") >= 14 && hour("Asia/Shanghai") < 18)) && !((month("Asia/Shanghai") == 11 && day("Asia/Shanghai") >= 25 && day("Asia/Shanghai") <= 25)) ? tier("peak", p * 2 + cr * 0.04 + c * 8) : tier("off_peak", p * 1 + cr * 0.02 + c * 4)`
-	const name = "deepseek-v4.1-flash"
+	const name = "deepseek-v4-pro"
 	const group = "满血ds官key"
 	b, k := fixture(t)
 	base := time.Date(2026, 11, 30, 0, 59, 59, 0, time.UTC).Unix()
@@ -552,6 +552,15 @@ func TestXingTariffQuote(t *testing.T) {
 	require.Equal(t, "1.376", late.Sale[0].Prices.Input)
 	require.Equal(t, "0.02752", late.Sale[0].Prices.CacheRead)
 	require.Equal(t, "5.504", late.Sale[0].Prices.Output)
+	// 目录必须沿用实际渠道报价；到午休时当前档位和下一次切换时间同步变化。
+	periods := rule.CatalogPeriods(late, base+1)
+	require.Equal(t, late.Sale[0].Prices, periods["peak"])
+	require.Equal(t, early.Sale[0].Prices, periods["off_peak"])
+	noon := base + 1 + 3*3600
+	require.Equal(t, noon, periods["next_change"])
+	require.Equal(t, false, rule.CatalogPeriods(late, noon)["is_peak"])
+	require.Equal(t, noon+2*3600, rule.CatalogPeriods(late, noon)["next_change"])
+
 	// A completed off-peak request settles at its accepted price even after the new peak quote exists.
 	fee, e := early.Charge(100, [5]int{100, 5, 0, 0, 0})
 	require.NoError(t, e)

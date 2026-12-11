@@ -288,6 +288,8 @@ func writeRetailCatalog(c *gin.Context, group string) {
 		retailPricingManagementError(c, err)
 		return
 	}
+	// 同一份目录跨整点生成时也要使用同一个计价时刻。
+	now := time.Now().Unix()
 	for _, p := range book.Products {
 		if !p.AllowsGroup(group) {
 			continue
@@ -303,7 +305,7 @@ func writeRetailCatalog(c *gin.Context, group string) {
 			// Synthetic generous caps are only for displaying a price, never a persisted user consent.
 			ceiling := retailprice.Prices{Input: "99999999", Output: "99999999", CacheRead: "99999999", CacheWrite: "99999999", CacheWrite1h: "99999999"}
 			policy := retailprice.KeyPolicy{ProductID: p.ID, AcceptFloating: true, Caps: map[string]retailprice.Prices{official.ID: ceiling}, MaxRequestCNY: "99999999", DailyBudgetCNY: "99999999"}
-			quote, video, quoteErr := book.MakeCatalogQuote(version, group, policy, official, eligible, time.Now().Unix())
+			quote, video, quoteErr := book.MakeCatalogQuote(version, group, policy, official, eligible, now)
 			if quoteErr != nil {
 				continue
 			}
@@ -317,13 +319,17 @@ func writeRetailCatalog(c *gin.Context, group string) {
 			}
 			// Use the same quote for both columns. Only publish the effective sale factor;
 			// the underlying route multiplier, fees and procurement data stay private.
-			models = append(models, gin.H{
+			offer := gin.H{
 				"id": official.ID, "kind": official.Kind, "official_model": official.OfficialModel,
 				"currency": "CNY", "tiers": sale, "video": video, "sale_factor": quote.SaleFactorText(),
 				"base_price":  gin.H{"currency": quote.Model.Currency, "tiers": base, "official": quote.Model.PriceMode == "official", "video": quote.Model.Video},
 				"valid_until": quote.ValidUntil, "max_output": official.MaxOutput,
 				"reference_image": official.Kind == "image" && service.RetailReferenceModel(official.ID),
-			})
+			}
+			if rule, ok := book.XingTariffs[p.ID][official.ID]; ok {
+				offer["periods"] = rule.CatalogPeriods(quote, now)
+			}
+			models = append(models, offer)
 		}
 		products = append(products, gin.H{"id": p.ID, "name": p.Name, "models": models})
 	}
