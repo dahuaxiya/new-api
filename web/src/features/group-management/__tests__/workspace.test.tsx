@@ -40,13 +40,18 @@ const settings = { ...defaultBillingSettings, GroupRatio: '{"default":1}' }
  * @return 当前测试登录会话的分组工作区。
  */
 function Workspace() {
+  const [section, setSection] = useState<'pricing' | 'routes'>('routes')
   const [tab, setTab] =
     useState<ComponentProps<typeof GroupWorkspace>['tab']>('routes')
   return (
     <GroupWorkspace
       identity='11:undefined'
       tab={tab}
-      onTabChange={setTab}
+      section={section}
+      onTabChange={(next, view) => {
+        setTab(next)
+        setSection(view ?? 'routes')
+      }}
       settings={settings}
     />
   )
@@ -242,4 +247,109 @@ it('rechecks both admin snapshots once when the public version advances', async 
   await waitFor(() => expect(calls).toEqual({ pricing: 2, supply: 2 }))
   expect(await screen.findByText('Price version 2')).toBeVisible()
   client.clear()
+})
+
+/** 未归因的缺价跳到精确商品和模型，同一渠道上相近名称的其他商品不会混入。 */
+it('opens only the affected model and product from an unexplained missing quote', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  })
+  client.setQueryData(['status'], { site_mode: 'retail' })
+  useAuthStore.getState().auth.setUser({ id: 11, username: 'staff', role: 100 })
+  const channel = {
+    id: 11,
+    site_id: 11,
+    name: 'Site',
+    status: 1,
+    has_key: true,
+    library_id: 10,
+  }
+  const product = {
+    id: 'one',
+    name: 'Gemini-螃蟹',
+    public: true,
+    binding_group: 'gemini-ultra',
+    routes: [
+      { channel_id: 11, models: { local: 'expected', normal: 'normal' } },
+    ],
+  }
+  const products = [
+    product,
+    {
+      ...product,
+      id: 'two',
+      name: 'Gemini-Ultra',
+      binding_group: 'gemini ultra',
+      public: false,
+    },
+  ]
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    let data: unknown = {
+      version: 1,
+      enabled: true,
+      products: [{ id: 'one', models: [{ id: 'normal' }] }],
+    }
+    if (url.endsWith('/pricing')) {
+      data = {
+        version: 1,
+        book: {
+          enabled: true,
+          products,
+          models: [],
+          rates: [],
+          group_bindings: [],
+          receipt_ratio: '1',
+          margin_bps: 0,
+          fee_bps: 0,
+          buffer_bps: 0,
+        },
+      }
+    }
+    if (url.endsWith('/group-bindings')) {
+      data = { version: 1, channels: [channel] }
+    }
+    if (url.endsWith('/credentials')) {
+      data = {
+        version: 1,
+        channels: [channel],
+        targets: { local: { 11: 'actual' }, normal: { 11: 'normal' } },
+        groups: {},
+        products,
+      }
+    }
+    return { data: { success: true, data } }
+  })
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={client}>
+      <Workspace />
+    </QueryClientProvider>
+  )
+  await user.click(
+    await screen.findByRole('button', { name: /Quotable.*Gemini-螃蟹/ })
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Supply routes · local' })
+  )
+  const row = within(
+    await screen.findByRole('article', { name: 'Channel #11' })
+  )
+  expect(row.getByText('actual')).toBeVisible()
+  expect(row.queryByText('normal')).toBeNull()
+  expect(row.queryByText(/Gemini-Ultra/)).toBeNull()
+  // 无同步绑定时不展示空入口。返回仍应保留原定位。
+  expect(screen.queryByRole('button', { name: 'Sync bindings' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Automatic pricing' }))
+  expect(
+    await screen.findByRole('tab', { name: 'Automatic pricing' })
+  ).toHaveAttribute('aria-selected', 'true')
+  expect(
+    within(screen.getByRole('region', { name: 'Rates and sync' })).getByText(
+      'Gemini-螃蟹 · local'
+    )
+  ).toBeVisible()
+  await user.click(screen.getByRole('tab', { name: 'Upstream Keys' }))
+  expect(row.getByText('actual')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+  expect(row.getByText(/Gemini-Ultra/)).toBeVisible()
 })

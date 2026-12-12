@@ -1,5 +1,10 @@
 {
   "translation": {
+    "Mapping issues": "マッピング異常",
+    "No matching backup": "代替経路なし",
+    "No usable Key": "使用可能なキーなし",
+    "No active mapping": "有効なマッピングなし",
+    "Mapping mismatch": "マッピング不一致",
     "No enabled route after disabling": "無効化後に有効な経路なし",
     "Backup status unknown": "予備経路の状態が不明",
     "Reloading will discard unsaved changes.": "再読み込みすると未保存の変更は破棄されます。",

@@ -601,9 +601,11 @@ function routeSummary(
 export function KeyLibrary({
   identity,
   search = '',
+  onRoute,
 }: {
   identity: string
   search?: string
+  onRoute?: (channel: number) => void
 }) {
   const { t } = useTranslation()
   const query = useQuery(libraryOptions(identity))
@@ -636,7 +638,11 @@ export function KeyLibrary({
       entry.name,
       `Key #${entry.id}`,
       channels.find((c) => c.id === entry.owner_site_id)?.name,
-      ...(data.uses[entry.id] ?? []).map((id) => `${t('Channel')} #${id}`),
+      ...(data.uses[entry.id] ?? []).flatMap((id) => [
+        `${t('Channel')} #${id}`,
+        channels.find((c) => c.id === id)?.name,
+        data.groups[id],
+      ]),
       entry.upstream_group,
       ...(data.uses[entry.id] ?? []).flatMap(
         (id) => data.consumers?.[id] ?? []
@@ -773,11 +779,28 @@ export function KeyLibrary({
                             {uses.length
                               ? uses.map((id) => (
                                   <div key={id}>
-                                    {routeSummary(
-                                      data,
-                                      id,
-                                      t('Channel'),
-                                      root?.base_url
+                                    {onRoute &&
+                                    channels.some((c) => c.id === id) ? (
+                                      <Button
+                                        variant='link'
+                                        className='h-auto max-w-full p-0 text-start text-xs whitespace-normal underline decoration-dotted underline-offset-4'
+                                        aria-label={`${t('Supply routes')} · ${t('Channel')} #${id}`}
+                                        onClick={() => onRoute(id)}
+                                      >
+                                        {routeSummary(
+                                          data,
+                                          id,
+                                          t('Channel'),
+                                          root?.base_url
+                                        )}
+                                      </Button>
+                                    ) : (
+                                      routeSummary(
+                                        data,
+                                        id,
+                                        t('Channel'),
+                                        root?.base_url
+                                      )
                                     )}
                                   </div>
                                 ))

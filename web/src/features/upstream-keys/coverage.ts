@@ -77,31 +77,76 @@ export function credentialCoverage(
   channels: RetailBindingChannel[],
   targets: Inventory['targets']
 ) {
-  const required = Object.keys(
-    (p.routes ?? []).find((r) => r.channel_id === id)?.models ?? {}
-  )
-  const covered = new Set<string>()
+  const rows = routeReport(p, id, channels, targets)
   const candidates: string[] = []
   for (const route of p.routes ?? []) {
-    const c = channels.find((c) => c.id === route.channel_id)
-    if (!c || c.id === id || c.status !== 1 || !c.has_key) continue
-    const matches = required.filter(
-      (m) =>
-        Boolean(route.models?.[m]) && targets[m]?.[c.id] === route.models[m]
-    )
-    if (matches.length) {
+    const count = rows.filter((r) =>
+      r.alternatives.includes(route.channel_id)
+    ).length
+    const channel = channels.find((c) => c.id === route.channel_id)
+    if (count && channel) {
       candidates.push(
-        c.name +
-          ' #' +
-          c.id +
-          ' (' +
-          matches.length +
-          '/' +
-          required.length +
-          ')'
+        `${channel.name} #${channel.id} (${count}/${rows.length})`
       )
-      matches.forEach((m) => covered.add(m))
     }
   }
-  return { candidates, missing: required.filter((m) => !covered.has(m)) }
+  return {
+    candidates,
+    unknown: rows.filter((r) => r.uncertain).map((r) => r.model),
+    missing: rows
+      .filter((r) => !r.alternatives.length && !r.uncertain)
+      .map((r) => r.model),
+  }
+}
+
+type Product = NonNullable<Inventory['products']>[number]
+
+/** 仅核对配置和出站模型，不推断价格、剩余额度或请求成功率。缺失的渠道不能充当备份。 */
+function mappingState(
+  channel: RetailBindingChannel | undefined,
+  expected: string,
+  actual: string | undefined
+) {
+  if (!channel || ![1, 2, 3].includes(channel.status)) return 'unknown'
+  if (channel.status !== 1) return 'disabled'
+  if (!channel.has_key) return 'key'
+  if (!actual) return 'absent'
+  return actual === expected ? 'matched' : 'mismatch'
+}
+
+/** 对每个商品单独核对本站模型与出站映射。同名模型在其他分组可用，不能替本分组承接流量。 */
+export function routeReport(
+  product: Product,
+  id: number,
+  channels: RetailBindingChannel[],
+  targets: Inventory['targets']
+) {
+  const route = product.routes?.find((r) => r.channel_id === id)
+  const byId = new Map(channels.map((c) => [c.id, c]))
+  return Object.entries(route?.models ?? {}).map(([model, expected]) => {
+    const actual = targets[model]?.[id]
+    const state = mappingState(byId.get(id), expected, actual)
+    const alternatives: number[] = []
+    let uncertain = false
+    for (const other of product.routes) {
+      if (other.channel_id === id || !Object.hasOwn(other.models, model)) {
+        continue
+      }
+      const status = mappingState(
+        byId.get(other.channel_id),
+        other.models[model],
+        targets[model]?.[other.channel_id]
+      )
+      if (status === 'matched') alternatives.push(other.channel_id)
+      if (status === 'unknown') uncertain = true
+    }
+    return {
+      model,
+      expected,
+      actual,
+      state,
+      alternatives,
+      uncertain: uncertain && !alternatives.length,
+    } as const
+  })
 }

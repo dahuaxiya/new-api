@@ -65,7 +65,14 @@ export const channelsQueryKeys = {
 function refreshChannelRoutes(client?: QueryClient) {
   if (!client) return
   void client.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
-  void client.invalidateQueries({ queryKey: ['retail-group-bindings'] })
+  // 渠道编辑可单独改变模型映射，不能只刷新开关而保留旧的备用判断。
+  for (const key of [
+    'retail-group-bindings',
+    'upstream-keys',
+    'retail-key-library',
+  ]) {
+    void client.invalidateQueries({ queryKey: [key] })
+  }
   void refreshRetailCatalogs(client)
 }
 

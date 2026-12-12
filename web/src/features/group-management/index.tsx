@@ -34,7 +34,7 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { LinkedAccountGroups } from './linked-group-names'
-import type { GroupReview } from './quote-coverage'
+import type { GroupReview, ReviewHandler } from './quote-coverage'
 import { RetailGroupLaunch } from './retail-group-launch'
 
 import './group-management.css'
@@ -100,7 +100,18 @@ export function GroupWorkspace(props: {
   const { t } = useTranslation()
   const { tab } = props
   // 定位条件只在当前管理员的工作区内生效，不能通过切换页签销毁编辑器草稿。
+  const [supplyReview, setSupplyReview] = useState<GroupReview>()
   const [review, setReview] = useState<GroupReview>()
+  /** 线路与价格各自保留上次定位，来回核对不会丢失筛选或编辑草稿。 */
+  const openReview: ReviewHandler = (section, target) => {
+    if (section === 'supply') {
+      setSupplyReview(target)
+      props.onTabChange('keys')
+      return
+    }
+    setReview(target)
+    props.onTabChange('rates', section)
+  }
   const [visited, setVisited] = useState<readonly GroupTab[]>([tab])
   // URL 也能通过旧书签或后退改变，不能只在按钮点击时登记已打开的页签。
   if (!visited.includes(tab)) setVisited([...visited, tab])
@@ -145,12 +156,7 @@ export function GroupWorkspace(props: {
         className='min-w-0 data-hidden:hidden'
       >
         {visited.includes('routes') && (
-          <RetailGroupLaunch
-            onReview={(section, target) => {
-              setReview(target)
-              props.onTabChange('rates', section)
-            }}
-          />
+          <RetailGroupLaunch onReview={openReview} />
         )}
       </TabsContent>
       <TabsContent
@@ -159,7 +165,12 @@ export function GroupWorkspace(props: {
         className='min-w-0 data-hidden:hidden'
       >
         {visited.includes('keys') && (
-          <InventoryPanel identity={props.identity} />
+          <InventoryPanel
+            identity={props.identity}
+            review={supplyReview}
+            onReview={openReview}
+            clearReview={() => setSupplyReview(undefined)}
+          />
         )}
       </TabsContent>
       <TabsContent

@@ -50,7 +50,11 @@ describe('upstream credential impact', () => {
         b: { 2: 'changed' },
         c: { 3: 'c' },
       })
-    ).toEqual({ candidates: ['line #2 (1/3)'], missing: ['b', 'c'] })
+    ).toEqual({
+      unknown: [],
+      candidates: ['line #2 (1/3)'],
+      missing: ['b', 'c'],
+    })
   })
   it('shows rate-only and unpublished references independently of supply routes', () => {
     const binding = {
@@ -72,6 +76,7 @@ describe('upstream credential impact', () => {
       bindings: [binding],
     })
     expect(credentialCoverage(product, 4, rows, {})).toEqual({
+      unknown: [],
       candidates: [],
       missing: [],
     })

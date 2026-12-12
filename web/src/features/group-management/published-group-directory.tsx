@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { GitFork, KeyRound, RefreshCw, Search, X } from 'lucide-react'
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -63,7 +63,9 @@ import {
   type RetailCatalog,
 } from '@/features/channels/retail-pricing-api'
 import { RetailModelCard } from '@/features/pricing/components/retail-model-card'
+import { routeReport, type Inventory } from '@/features/upstream-keys/coverage'
 import { EditLibraryKeyButton } from '@/features/upstream-keys/library'
+import { inventoryOptions } from '@/features/upstream-keys/route-inventory'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -304,8 +306,13 @@ function QuoteDetails(props: {
             const routes = product.routes.filter((r) =>
               Object.hasOwn(r.models, id)
             )
-            const pricing = reason === 'expired'
-            const action = pricing ? t('Automatic pricing') : t('Sync bindings')
+            // 线路缺价不一定有同步绑定。只有明确暂停的模型才直接定位同步表单。
+            const actions = {
+              expired: { section: 'pricing', action: t('Automatic pricing') },
+              paused: { section: 'routes', action: t('Sync bindings') },
+              check: { section: 'supply', action: t('Supply routes') },
+            } as const
+            const { section, action } = actions[reason ?? 'check']
             return (
               <li key={id} className='space-y-2 py-3 text-xs'>
                 <div className='flex flex-wrap items-center justify-between gap-2'>
@@ -344,7 +351,8 @@ function QuoteDetails(props: {
                         aria-label={`${action} · ${id}`}
                         onClick={() => {
                           setOpen(false)
-                          props.onReview?.(pricing ? 'pricing' : 'routes', {
+                          props.onReview?.(section, {
+                            productId: product.id,
                             model: id,
                             name: product.name,
                             binding: product.binding_group,
@@ -371,24 +379,25 @@ function QuoteDetails(props: {
  * @param props 全部正式分组和即将停用的渠道，不受列表筛选影响。
  * @return 无已启用替代线路、状态待核实的模型清单。这里只判断配置，不承诺请求成功。
  */
-function DisableImpact(props: { groups: GroupRow[]; channelId: number }) {
+function DisableImpact(props: {
+  groups: GroupRow[]
+  channelId: number
+  inventory: Inventory
+}) {
   const { t } = useTranslation()
-  const impact = props.groups.flatMap(({ product, routes }) => {
+  const impact = props.groups.flatMap(({ product }) => {
     if (product.withdrawn) return []
-    const target = product.routes.find((r) => r.channel_id === props.channelId)
-    if (!target) return []
-    const lost: string[] = []
-    const unknown: string[] = []
-    for (const id of Object.keys(target.models)) {
-      const other = routes.filter(
-        (r, i) =>
-          r.channelId !== props.channelId &&
-          Object.hasOwn(product.routes[i].models, id)
-      )
-      if (other.some((r) => r.status === CHANNEL_STATUS.ENABLED)) continue
-      if (other.some((r) => !canChangeStatus(r.status))) unknown.push(id)
-      else lost.push(id)
-    }
+    const rows = routeReport(
+      product,
+      props.channelId,
+      props.inventory.channels ?? [],
+      props.inventory.targets
+    )
+    // 上游模型名可能已改动，不能仅凭备用渠道开关判定有覆盖。
+    const lost = rows
+      .filter((r) => !r.alternatives.length && !r.uncertain)
+      .map((r) => r.model)
+    const unknown = rows.filter((r) => r.uncertain).map((r) => r.model)
     return lost.length || unknown.length ? [{ product, lost, unknown }] : []
   })
   if (!impact.length) return null
@@ -700,6 +709,29 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
   const [confirm, setConfirm] = useState<SwitchTarget | null>(null)
   const [listing, setListing] = useState<ListingTarget | null>(null)
   const statusKey = ['retail-group-bindings', props.identity]
+  // 仅在停用确认时读取出站映射。即便缓存有旧值，也必须等本次核对结束。
+  const check = useQuery({
+    ...inventoryOptions(props.identity),
+    enabled: !!confirm && !confirm.enabled,
+  })
+  const snapshot = check.data
+  const changed =
+    !!confirm &&
+    !confirm.enabled &&
+    !!snapshot &&
+    (snapshot.version !== props.version ||
+      !snapshot.channels?.some(
+        (c) => c.id === confirm.channelId && c.status === CHANNEL_STATUS.ENABLED
+      ))
+  const blocked =
+    !!confirm &&
+    !confirm.enabled &&
+    (check.isFetching ||
+      check.isError ||
+      !snapshot ||
+      changed ||
+      props.priceError ||
+      props.supplyError)
   const listingChange = useMutation({
     retry: false,
     mutationFn: ({
@@ -956,7 +988,9 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
           })}
           confirmText={t(confirm.enabled ? 'Enable' : 'Disable')}
           destructive={!confirm.enabled}
+          disabled={blocked}
           handleConfirm={() => {
+            if (blocked) return
             setConfirm(null)
             // 对话框打开期间可能发生后台刷新；消失、未知或已达目标的线路无需再写。
             const latest = routeChannels(props.supply).get(
@@ -974,9 +1008,46 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
             }
           }}
         >
-          {!confirm.enabled && (
-            <DisableImpact groups={groups} channelId={confirm.channelId} />
-          )}
+          {!confirm.enabled &&
+            (blocked ? (
+              <div role='status'>
+                {check.isFetching && t('Loading...')}
+                {!check.isFetching &&
+                  t(
+                    changed
+                      ? 'Retail pricing changed. Reload before saving.'
+                      : 'Could not load status'
+                  )}
+                {!check.isFetching && (
+                  <Button
+                    variant='outline'
+                    size='sm'
+                    onClick={() => {
+                      props.retryPrices()
+                      props.retrySupply()
+                      void check.refetch()
+                    }}
+                  >
+                    {t('Refresh')}
+                  </Button>
+                )}
+              </div>
+            ) : (
+              snapshot && (
+                <>
+                  <DisableImpact
+                    inventory={snapshot}
+                    groups={groups}
+                    channelId={confirm.channelId}
+                  />
+                  <p className='text-muted-foreground text-xs'>
+                    {t(
+                      'Coverage reflects configuration only. Upstream availability may vary.'
+                    )}
+                  </p>
+                </>
+              )
+            ))}
         </ConfirmDialog>
       )}
       <header className='gm-directory-head'>

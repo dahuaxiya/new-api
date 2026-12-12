@@ -1,5 +1,10 @@
 {
   "translation": {
+    "Mapping issues": "Lỗi ánh xạ",
+    "No matching backup": "Không có tuyến dự phòng phù hợp",
+    "No usable Key": "Không có khóa khả dụng",
+    "No active mapping": "Không có ánh xạ đang hoạt động",
+    "Mapping mismatch": "Ánh xạ không khớp",
     "No enabled route after disabling": "Không còn tuyến bật sau khi tắt",
     "Backup status unknown": "Chưa rõ trạng thái tuyến dự phòng",
     "Reloading will discard unsaved changes.": "Tải lại sẽ bỏ các thay đổi chưa lưu.",

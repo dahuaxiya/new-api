@@ -1,5 +1,10 @@
 {
   "translation": {
+    "Mapping issues": "映射異常",
+    "No matching backup": "無相符備援線路",
+    "No usable Key": "無可用 Key",
+    "No active mapping": "無生效映射",
+    "Mapping mismatch": "映射不一致",
     "No enabled route after disabling": "停用後將沒有已啟用線路",
     "Backup status unknown": "備用線路狀態未知",
     "Reloading will discard unsaved changes.": "重新載入會捨棄尚未儲存的修改。",

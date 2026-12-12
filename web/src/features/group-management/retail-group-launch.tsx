@@ -447,6 +447,7 @@ function LaunchForm({
     void refreshRetailCatalogs(client)
     for (const prefix of [
       'retail-key-library',
+      'upstream-keys',
       'retail-pricing',
       'retail-group-bindings',
     ]) {

@@ -1,5 +1,10 @@
 {
   "translation": {
+    "Mapping issues": "Anomalies de correspondance",
+    "No matching backup": "Aucun secours compatible",
+    "No usable Key": "Aucune clé utilisable",
+    "No active mapping": "Aucune correspondance active",
+    "Mapping mismatch": "Correspondance incorrecte",
     "No enabled route after disabling": "Aucune route active après désactivation",
     "Backup status unknown": "État de la route de secours inconnu",
     "Reloading will discard unsaved changes.": "Le rechargement annulera les modifications non enregistrées.",

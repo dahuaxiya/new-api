@@ -1,5 +1,10 @@
 {
   "translation": {
+    "Mapping issues": "Ошибки сопоставления",
+    "No matching backup": "Нет подходящего резерва",
+    "No usable Key": "Нет доступного ключа",
+    "No active mapping": "Нет активного сопоставления",
+    "Mapping mismatch": "Несовпадение модели",
     "No enabled route after disabling": "После отключения не останется активных маршрутов",
     "Backup status unknown": "Статус резервного маршрута неизвестен",
     "Reloading will discard unsaved changes.": "При обновлении несохранённые изменения будут потеряны.",

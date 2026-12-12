@@ -1,5 +1,10 @@
 {
   "translation": {
+    "Mapping issues": "Mapping issues",
+    "No matching backup": "No matching backup",
+    "No usable Key": "No usable Key",
+    "No active mapping": "No active mapping",
+    "Mapping mismatch": "Mapping mismatch",
     "No enabled route after disabling": "No enabled route after disabling",
     "Backup status unknown": "Backup status unknown",
     "Reloading will discard unsaved changes.": "Reloading will discard unsaved changes.",

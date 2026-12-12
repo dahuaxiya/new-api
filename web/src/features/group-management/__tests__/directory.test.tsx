@@ -109,6 +109,7 @@ const supply: RetailBindingState = {
 }
 const props = {
   identity: 'test-session',
+  version: 1,
   book,
   supply,
   priceError: false,
@@ -246,9 +247,14 @@ function ConnectedDirectory(view: { book?: RetailPriceBook }) {
 /** 同一调用分组有主备两条线路：停用主线须确认，提交真实渠道号，不得误传库存编号或影响备用线。 */
 it('confirms disabling the selected channel and reads its status back before enabling it again', async () => {
   let state = supply
-  const get = vi
-    .spyOn(api, 'get')
-    .mockImplementation(async () => ({ data: { success: true, data: state } }))
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data: url.endsWith('/credentials')
+        ? { version: 1, channels: state.rate_channels, targets: {} }
+        : state,
+    },
+  }))
   const post = vi.spyOn(api, 'post').mockImplementation(async (url, body) => {
     expect(url).toBe('/api/channel/2/status')
     state = {
@@ -278,6 +284,13 @@ it('confirms disabling the selected channel and reads its status back before ena
   )
   expect(post).not.toHaveBeenCalled()
   fireEvent.click(first)
+  await waitFor(() =>
+    expect(
+      within(screen.getByRole('alertdialog')).getByRole('button', {
+        name: 'Disable',
+      })
+    ).toBeEnabled()
+  )
   fireEvent.click(
     within(screen.getByRole('alertdialog')).getByRole('button', {
       name: 'Disable',
@@ -297,7 +310,9 @@ it('confirms disabling the selected channel and reads its status back before ena
     { status: 2 },
     { status: 1 },
   ])
-  expect(get).toHaveBeenCalledTimes(2)
+  expect(
+    get.mock.calls.filter(([url]) => url.endsWith('/group-bindings'))
+  ).toHaveLength(2)
 })
 
 /** 即使另一个调用分组被筛选隐藏，共用同一渠道仍须确认影响范围。 */
@@ -511,7 +526,17 @@ it('filters quote gaps and shows the affected models without flagging private gr
 })
 
 /** 有备用渠道也不代表承接全部模型，按本站模型逐项核对。 */
-it('reports only models losing their last enabled mapping on disable', () => {
+it('reports only models losing their last enabled mapping on disable', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        version: 1,
+        channels: supply.rate_channels?.map((c) => ({ ...c, status: 1 })),
+        targets: { shared: { 5: 'another' } },
+      },
+    },
+  })
   const [main, backup] = book.products[0].routes
   const product: RetailPriceBook['products'][number] = {
     ...book.products[0],
@@ -535,7 +560,7 @@ it('reports only models losing their last enabled mapping on disable', () => {
   )
   fireEvent.click(screen.getByRole('switch', { name: /claude-normal · #2/ }))
   const dialog = within(screen.getByRole('alertdialog'))
-  expect(dialog.getByText('unique')).toBeVisible()
+  expect(await dialog.findByText('unique')).toBeVisible()
   expect(dialog.queryByText('shared')).toBeNull()
 })
 
@@ -579,4 +604,67 @@ it('looks up an upstream model alias and opens the public offer in place', async
   expect(
     await screen.findByRole('article', { name: 'local' })
   ).toHaveTextContent('¥0.75')
+})
+
+/** 线路开关均已开启时，只有实际出站别名一致的备用线路能承接该模型。 */
+it('checks actual model targets before confirming a disable even when the backup switch is on', async () => {
+  const [main, backup] = book.products[0].routes
+  const product = {
+    ...book.products[0],
+    routes: [
+      { ...main, models: { lost: 'one', safe: 'two' } },
+      { ...backup, models: { lost: 'old', safe: 'three' } },
+    ],
+  }
+  const channels = supply.rate_channels?.map((c) => ({ ...c, status: 1 }))
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        version: 1,
+        products: [product],
+        channels,
+        groups: {},
+        targets: {
+          lost: { 2: 'one', 5: 'changed' },
+          safe: { 2: 'two', 5: 'three' },
+        },
+      },
+    },
+  })
+  renderDirectory(
+    <PublishedGroupDirectory
+      {...props}
+      version={1}
+      book={{ ...book, products: [product] }}
+      supply={{ ...supply, rate_channels: channels }}
+    />
+  )
+  fireEvent.click(screen.getByRole('switch', { name: /claude-normal · #2/ }))
+  const dialog = within(screen.getByRole('alertdialog'))
+  expect(await dialog.findByText('lost')).toBeVisible()
+  expect(dialog.queryByText('safe')).toBeNull()
+  expect(dialog.getByRole('button', { name: 'Disable' })).toBeEnabled()
+})
+
+/** 版本错开时不允许按过期影响范围停用。 */
+it('blocks a disable when the inventory has moved to a newer book', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        version: 2,
+        channels: supply.rate_channels,
+        targets: {},
+        groups: {},
+      },
+    },
+  })
+  renderDirectory(<PublishedGroupDirectory {...props} version={1} />)
+  fireEvent.click(screen.getByRole('switch', { name: /claude-normal · #2/ }))
+  const dialog = within(screen.getByRole('alertdialog'))
+  expect(
+    await dialog.findByText('Retail pricing changed. Reload before saving.')
+  ).toBeVisible()
+  expect(dialog.getByRole('button', { name: 'Disable' })).toBeDisabled()
 })
