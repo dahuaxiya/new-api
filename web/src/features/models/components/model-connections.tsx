@@ -24,10 +24,19 @@ import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge } from '@/components/status-badge'
 
 import type { Model } from '../types'
+import type { RetailOffers } from '../use-model-price-source'
 import { ModelSquareStatus } from './model-square-status'
 
-export function ModelConnections(props: { model: Model }) {
+/** 区分模型在广场的报价分组和渠道配置的分组，保留全部渠道关联供排查。
+ * @param props 已保存模型和当前广场的公开报价索引。
+ * @return 分组、渠道及端点详情。
+ */
+export function ModelConnections(props: {
+  model: Model
+  offers?: RetailOffers
+}) {
   const { t } = useTranslation()
+  const groups = props.offers?.get(props.model.model_name)
   return (
     <div className='min-h-0 flex-1 space-y-6 overflow-auto p-4'>
       <p className='text-muted-foreground text-sm'>
@@ -35,7 +44,22 @@ export function ModelConnections(props: { model: Model }) {
           'Channel availability and group access are derived from enabled channels. Importing metadata does not create a callable channel.'
         )}
       </p>
-      <ModelSquareStatus model={props.model} detail />
+      {props.offers ? (
+        <section className='space-y-3'>
+          <h3 className='font-medium'>{t('Catalog groups')}</h3>
+          <div className='flex flex-wrap gap-2'>
+            {groups?.map(({ group, name }) => (
+              <GroupBadge key={group} group={name} />
+            ))}
+            {!groups?.length &&
+              (props.model.name_rule === 0
+                ? t('No public quote')
+                : t('Per matched model'))}
+          </div>
+        </section>
+      ) : (
+        <ModelSquareStatus model={props.model} detail />
+      )}
       <section className='space-y-3'>
         <h3 className='font-medium'>{t('Bound Channels')}</h3>
         {props.model.bound_channels?.length ? (

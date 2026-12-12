@@ -89,9 +89,22 @@ type Model struct {
 	Source        string       `json:"source"`
 	VerifiedAt    int64        `json:"verified_at"`
 	ValidUntil    int64        `json:"valid_until"`
+	MaxInput      int          `json:"max_input,omitempty"` // 未设置时沿用末档价格覆盖的输入范围。
 	MaxOutput     int          `json:"max_output"`
 	Tiers         []Tier       `json:"tiers"`
 	Video         *VideoTariff `json:"video,omitempty"`
+}
+
+// InputTokenLimit 返回请求准入的估算输入上限；旧价表仍使用最后一档边界。
+// @return 文本或图片模型的输入 Token 上限，视频及无价格档位的模型返回零。
+func (m Model) InputTokenLimit() int {
+	if m.MaxInput > 0 {
+		return m.MaxInput
+	}
+	if len(m.Tiers) == 0 {
+		return 0
+	}
+	return m.Tiers[len(m.Tiers)-1].UpTo
 }
 
 // VideoTariff 保存按分辨率计价的每秒价格，独立于 Token 阶梯。
@@ -380,7 +393,7 @@ func (b Book) Validate(now int64) error {
 		}
 		models[m.ID] = true
 		if m.Kind == "video" {
-			if m.Video == nil || m.Video.MaxDuration < 1 || m.Video.MaxDuration > 15 || len(m.Video.Prices) == 0 || len(m.Video.Prices) > 3 || len(m.Tiers) != 0 || m.MaxOutput != 0 {
+			if m.Video == nil || m.Video.MaxDuration < 1 || m.Video.MaxDuration > 15 || len(m.Video.Prices) == 0 || len(m.Video.Prices) > 3 || len(m.Tiers) != 0 || m.MaxInput != 0 || m.MaxOutput != 0 {
 				return ConfigRule("video_tariff")
 			}
 			for resolution, raw := range m.Video.Prices {
@@ -405,6 +418,10 @@ func (b Book) Validate(now int64) error {
 					return ConfigRule("tier_price")
 				}
 			}
+		}
+		// 输入限制可以收紧已有目录容量；不可超过价表覆盖范围，否则预扣会找不到对应价格。
+		if m.MaxInput < 0 || m.MaxInput > last || (m.Kind == "image" && m.MaxInput != 0) {
+			return ConfigRule("model_input_limit")
 		}
 	}
 	for _, r := range b.Rates {
@@ -835,7 +852,7 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 	// funds for an entire million-token context when the actual prompt is only a few KB.
 	// Cache write/read counters can overlap in compatible providers, so retain the
 	// conservative four-category input bound at the selected context length.
-	maxInputBound := official.Tiers[len(official.Tiers)-1].UpTo
+	maxInputBound := official.InputTokenLimit()
 	reservedInputTokens := maxInputBound
 	if len(inputTokens) > 0 {
 		if inputTokens[0] <= 0 || inputTokens[0] > maxInputBound {

@@ -112,6 +112,51 @@ function CatalogPrice(props: { model: PricingModel }) {
   )
 }
 
+/** 零售目录保留原始金额，测试中刻意让两个分组售价和原生价格不同。 */
+function catalogFixture() {
+  const tier = (up_to: number, input: string, output: string) => ({
+    up_to,
+    prices: {
+      input,
+      output,
+      cache_read: '0.4',
+      cache_write: '10',
+      cache_write_1h: '20',
+    },
+  })
+  const model = {
+    id: 'gpt-6.3-astra',
+    official_model: 'gpt-6.2-astra',
+    currency: 'CNY',
+    max_output: 32768,
+    max_input: 900000,
+    base_price: {
+      official: true,
+      currency: 'USD',
+      tiers: [tier(272000, '8', '40'), tier(1050000, '16', '60')],
+    },
+    tiers: [tier(272000, '1.2', '6'), tier(1050000, '2.4', '9')],
+  }
+  return {
+    enabled: true,
+    version: 355,
+    products: [
+      { id: 'regular', name: 'gpt-normal', models: [model] },
+      {
+        id: 'fast',
+        name: 'gpt-20x',
+        models: [
+          {
+            ...model,
+            tiers: [tier(272000, '1.88', '9.4'), tier(1050000, '3.76', '14.1')],
+          },
+        ],
+      },
+    ],
+  }
+}
+
+/** 使用与线上相同的两套独立接口挂载列表，由站点及发布状态决定使用哪一套。 */
 async function renderList(
   items: Model[] = [
     metadata,
@@ -123,10 +168,38 @@ async function renderList(
     waitForPricing?: boolean
     initialUrl?: string
     total?: number
+    retail?: boolean
+    catalog?: ReturnType<typeof catalogFixture> | null
   } = {}
 ) {
   useAuthStore.getState().auth.setUser({ id: 1, username: 'admin', role: 100 })
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/retail/public/catalog') {
+      return {
+        data: {
+          success: options.catalog !== null,
+          data: options.catalog ?? catalogFixture(),
+        },
+      }
+    }
+    if (url === '/api/retail/admin/model-token-limits' && options.retail) {
+      return {
+        data: {
+          success: true,
+          data: {
+            version: 12,
+            models: [
+              {
+                id: channel.model_name,
+                max_input: 0,
+                default_input: 1050000,
+                max_output: 32768,
+              },
+            ],
+          },
+        },
+      }
+    }
     if (url === '/api/models/' || url === '/api/models/search') {
       return {
         data: {
@@ -157,6 +230,10 @@ async function renderList(
   })
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  // 模拟页面已加载的站点信息，避免重新获取状态覆盖用例指定的币种。
+  client.setQueryData(['status'], {
+    site_mode: options.retail ? 'retail' : 'default',
   })
   clients.push(client)
   const root = createRootRoute()
@@ -207,6 +284,115 @@ afterEach(async () => {
     .getState()
     .setConfig({ currency: { ...DEFAULT_CURRENCY_CONFIG } })
   await i18n.changeLanguage('en')
+})
+
+it('uses the exact public model id, official tiers and per-group sales without reading native pricing', async () => {
+  const user = userEvent.setup()
+  const model = { ...channel, model_name: 'gpt-6.3-astra' }
+  const { get } = await renderList(
+    [model, { ...channel, model_name: 'gpt-6.2-astra' }],
+    { retail: true }
+  )
+  const price = screen.getByRole('button', {
+    name: 'View pricing for gpt-6.3-astra',
+  })
+  const row = screen.getByRole('row', { name: /gpt-6.3-astra/ })
+  expect(within(row).getByText('2')).toBeVisible()
+  expect(price).toHaveTextContent('$8')
+  expect(price).toHaveTextContent('$40')
+  expect(price).toHaveTextContent('2 tiers')
+  expect(
+    screen.getByRole('button', { name: 'View pricing for gpt-6.2-astra' })
+  ).toHaveTextContent('No public quote')
+  await user.click(price)
+  const regular = within(
+    await screen.findByRole('region', { name: 'gpt-normal' })
+  )
+  const fast = within(screen.getByRole('region', { name: 'gpt-20x' }))
+  expect(regular.getByRole('cell', { name: '¥1.2' })).toBeVisible()
+  expect(fast.getByRole('cell', { name: '¥1.88' })).toBeVisible()
+  await user.click(regular.getByRole('combobox'))
+  await user.click(await screen.findByRole('option', { name: /900,000/ }))
+  expect(regular.getByRole('cell', { name: '$16' })).toBeVisible()
+  expect(regular.getByRole('cell', { name: '¥9' })).toBeVisible()
+  expect(fast.getByRole('cell', { name: '¥1.88' })).toBeVisible()
+  expect(
+    get.mock.calls.some(([url]) => url === '/api/option/model_pricing')
+  ).toBe(false)
+})
+
+it('keeps native prices out of the list and drawer when the retail catalog fails', async () => {
+  const { get } = await renderList([channel], { retail: true, catalog: null })
+  expect(screen.getByText('Failed to load model pricing')).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'Pricing' }))
+  expect(await screen.findByText('Unable to load retail pricing')).toBeVisible()
+  expect(
+    get.mock.calls.some(([url]) => url === '/api/option/model_pricing')
+  ).toBe(false)
+})
+
+it('does not present the first group as the universal base price when groups differ', async () => {
+  const catalog = catalogFixture()
+  const offer = catalog.products[1].models[0]
+  offer.base_price = { ...offer.base_price, currency: 'CNY', official: false }
+  await renderList([{ ...channel, model_name: offer.id }], {
+    retail: true,
+    catalog,
+  })
+  expect(screen.getByText('View group prices')).toBeVisible()
+})
+
+it('keeps the published catalog when paused and removes tiers outside the input limit', async () => {
+  const catalog = catalogFixture()
+  catalog.enabled = false
+  for (const product of catalog.products) product.models[0].max_input = 272000
+  await renderList([{ ...channel, model_name: 'gpt-6.3-astra' }], {
+    retail: true,
+    catalog,
+  })
+  const price = screen.getByRole('button', {
+    name: 'View pricing for gpt-6.3-astra',
+  })
+  expect(price).not.toHaveTextContent('2 tiers')
+  await userEvent.click(price)
+  expect(
+    await screen.findByText('New priced requests are currently paused')
+  ).toBeVisible()
+  const group = within(screen.getByRole('region', { name: 'gpt-normal' }))
+  expect(group.queryByRole('combobox')).not.toBeInTheDocument()
+  expect(group.getByText('≤ 272,000')).toBeVisible()
+  expect(group.getByRole('cell', { name: '$40' })).toBeVisible()
+})
+
+it('saves limits directly from a retail model row without metadata', async () => {
+  const user = userEvent.setup()
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  await renderList([metadata, channel], { retail: true })
+  const button = await screen.findByRole('button', { name: 'Token limits' })
+  expect(button.closest('tr')).toHaveTextContent('Missing metadata')
+  await user.click(button)
+  const dialog = within(await screen.findByRole('alertdialog'))
+  const input = dialog.getByRole('textbox', { name: 'Max input tokens' })
+  const output = dialog.getByRole('textbox', { name: 'Max output tokens' })
+  const save = dialog.getByRole('button', { name: 'Save' })
+  expect(input).toHaveValue('')
+  expect(output).toHaveValue('32768')
+  await user.type(input, '1050001')
+  expect(save).toBeDisabled()
+  await user.clear(input)
+  await user.type(input, '900000')
+  await user.click(save)
+  expect(put).toHaveBeenCalledWith('/api/retail/admin/model-token-limits', {
+    model: channel.model_name,
+    expected_version: 12,
+    max_input: 900000,
+    max_output: 32768,
+  })
+  await waitFor(() =>
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  )
 })
 
 it('requests channel models and distinguishes catalog policy from availability using compact labels', async () => {

@@ -218,7 +218,7 @@ func PrepareRetailPricing(c *gin.Context, info *relaycommon.RelayInfo) (bool, *t
 		// 仅有历史引用时可能没有明文 token，以一个输入 token 作为最小估算。
 		tokens = max(1, tokens)
 	} else if c.Request.URL.Path == "/v1/images/edits" || len(replay) > 0 || c.GetString("retail_previous_response") != "" {
-		tokens = quote.Model.Tiers[len(quote.Model.Tiers)-1].UpTo
+		tokens = quote.Model.InputTokenLimit()
 		if quote.InputLimit > 0 {
 			tokens = min(tokens, quote.InputLimit)
 		}

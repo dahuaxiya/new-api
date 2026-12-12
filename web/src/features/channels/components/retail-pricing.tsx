@@ -68,13 +68,29 @@ export function RetailPricing() {
     queryFn: ({ signal }) => getRetailPricing(signal),
     retry: false,
   })
+  /** 价表与绑定共享版本，发布后同时刷新广场、模型管理和限额，不覆盖未保存的草稿。 */
+  function invalidateCatalog() {
+    for (const key of [
+      'pricing',
+      'public-retail-catalog',
+      'retail-catalog',
+      'retail-model-token-limits',
+    ]) {
+      void client.invalidateQueries({ queryKey: [key] })
+    }
+  }
   const editorState = draftBase ?? query.data
   const serverTime = query.data?.server_time ?? 0
   const needsRefresh =
     staleDraft || (!!draftBase && draftBase.version !== query.data?.version)
   return (
     <section aria-label={t('Rates and sync')} className='gm-rates min-w-0'>
-      <Tabs defaultValue='routes' className='space-y-3'>
+      <Tabs
+        defaultValue={
+          window.location.hash === '#pricing' ? 'pricing' : 'routes'
+        }
+        className='space-y-3'
+      >
         <TabsList>
           <TabsTrigger value='routes'>{t('Supply routes')}</TabsTrigger>
           <TabsTrigger value='pricing'>{t('Automatic pricing')}</TabsTrigger>
@@ -89,6 +105,7 @@ export function RetailPricing() {
             key={identity}
             identity={identity}
             onSaved={() => {
+              invalidateCatalog()
               // 目录与编辑器共享正式价表。保留正在编辑的草稿，仍须让目录读取已发布版本。
               void client.invalidateQueries({
                 queryKey: ['retail-supplies', identity],
@@ -178,6 +195,7 @@ export function RetailPricing() {
                   state={editorState}
                   staleDraft={needsRefresh}
                   onSaved={() => {
+                    invalidateCatalog()
                     setDraftBase(null)
                     setStaleDraft(false)
                     void query.refetch()

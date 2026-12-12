@@ -30,12 +30,16 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { useCanEditModelPricing } from '@/features/model-pricing/api'
 
+import { useModelPriceSource } from '../use-model-price-source'
 import { useModels } from './models-provider'
+import { RetailPricingLink } from './retail-model-prices'
 
+/** 零售站直接进入正式价表，只有原生计价的站点才允许同步原生价格。 */
 export function ModelsPrimaryButtons() {
   const { t } = useTranslation()
   const { setOpen, setCurrentRow } = useModels()
   const canPrice = useCanEditModelPricing()
+  const source = useModelPriceSource()
 
   const handleCreateModel = () => {
     setCurrentRow(null)
@@ -59,7 +63,8 @@ export function ModelsPrimaryButtons() {
       <Button onClick={handleSync} variant='outline' size='sm'>
         {t('Sync metadata')}
       </Button>
-      {canPrice && (
+      {canPrice && source.offers && <RetailPricingLink />}
+      {canPrice && source.legacy && (
         <Button
           onClick={() => setOpen('price-sync')}
           variant='outline'

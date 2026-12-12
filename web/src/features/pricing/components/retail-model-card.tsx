@@ -38,6 +38,7 @@ import { toIntlLocale } from "@/i18n/languages";
 import { getLobeIcon } from "@/lib/lobe-icon";
 
 import { retailModelBrand } from "../lib/retail-model-brand";
+import { availableRetailTiers } from "../lib/retail-tiers";
 
 type RetailOffer = RetailCatalog["products"][number]["models"][number];
 
@@ -53,8 +54,11 @@ export function RetailModelCard(props: { model: RetailOffer }) {
   const format = new Intl.NumberFormat(locale);
   const periods = model.periods;
   const image = model.kind === "image";
+  // 管理员可以单独缩小输入上限。只裁剪可选范围，保留原始阶梯键以匹配同档基价。
+  const limit = !image && model.max_input ? model.max_input : Infinity;
+  const available = availableRetailTiers(model);
   const tier =
-    model.tiers.find((entry) => entry.up_to === context) ?? model.tiers[0];
+    available.find((entry) => entry.up_to === context) ?? available[0];
   // Match by the actual context ceiling so a missing tier never shows a price
   // from a different context band, including after a price book update.
   const base = model.base_price?.tiers.find(
@@ -69,9 +73,9 @@ export function RetailModelCard(props: { model: RetailOffer }) {
     ["cache_write", t("Cache write")],
     ["cache_write_1h", t("Cache write (1h)")],
   ] as const;
-  const tiers = model.tiers.map((entry, index) => ({
+  const tiers = available.map((entry, index) => ({
     value: entry.up_to,
-    label: `${index ? `${format.format(model.tiers[index - 1].up_to + 1)} – ` : "≤ "}${format.format(entry.up_to)}`,
+    label: `${index ? `${format.format(model.tiers[index - 1].up_to + 1)} – ` : "≤ "}${format.format(Math.min(entry.up_to, limit))}`,
   }));
 
   // Both price columns share the same calendar for this model.

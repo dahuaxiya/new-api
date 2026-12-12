@@ -96,7 +96,7 @@ func retailInputEstimateRejection(c *gin.Context, stage string, tokens int, err 
 	if err != nil || tokens < 0 {
 		return retailRejection(c, stage, "input_token_estimation_failed", retailprice.ErrConfig)
 	}
-	limit := quote.Model.Tiers[len(quote.Model.Tiers)-1].UpTo
+	limit := quote.Model.InputTokenLimit()
 	if tokens > limit {
 		return retailRejection(c, stage, "model_input_limit", &retailInputLimitError{tokens, limit})
 	}

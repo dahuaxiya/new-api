@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
@@ -24,9 +23,9 @@ import { ErrorState } from '@/components/error-state'
 import { PublicLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
-import { getPublicRetailCatalog } from '@/features/channels/retail-pricing-api'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { usePublicRetailCatalog } from '../hooks/use-public-retail-catalog'
 import { RetailGroupPrices } from './retail-group-prices'
 
 /** Display default-group selling prices to every visitor in their recorded currencies.
@@ -35,12 +34,7 @@ import { RetailGroupPrices } from './retail-group-prices'
 export function RetailProductPricing() {
   const { t } = useTranslation()
   const user = useAuthStore((s) => s.auth.user)
-  const query = useQuery({
-    queryKey: ['public-retail-catalog'],
-    queryFn: ({ signal }) => getPublicRetailCatalog(signal),
-    refetchInterval: 60_000,
-    retry: false,
-  })
+  const query = usePublicRetailCatalog()
   return (
     <PublicLayout>
       <div className='mx-auto w-full max-w-7xl space-y-4 px-3 py-4 sm:space-y-6 sm:px-6 sm:py-10'>

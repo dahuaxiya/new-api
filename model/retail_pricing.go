@@ -70,6 +70,59 @@ func GetRetailPriceBook() (retailprice.Book, int64, error) {
 	return book, state.Version, nil
 }
 
+// SaveRetailModelTokenLimits 在版本锁内更新单个零售文本模型的准入配置。
+// @param ctx 用于取消本次保存的请求上下文。
+// @param name 零售价表中的精确模型名，不接受模型名称规则或上游别名。
+// @param expected 编辑时读取的价表版本；版本冲突时不覆盖更新。
+// @param input 自定义估算输入上限，零表示沿用末档边界。
+// @param output 客户端可声明的最大输出 Token，必须为正整数。
+// @param actorID 写入版本历史的管理员 ID，必须为正数。
+// @return 保存后的价表版本，以及校验、并发冲突或存储错误。
+func SaveRetailModelTokenLimits(ctx context.Context, name string, expected int64, input, output, actorID int) (int64, error) {
+	if name == "" || expected <= 0 || actorID <= 0 || input < 0 || output < 1 || output > 1000000 {
+		return 0, retailprice.ErrConfig
+	}
+	var version int64
+	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		state, err := lockRetailPriceState(tx)
+		if err != nil {
+			return err
+		}
+		if state.Version != expected {
+			return ErrRetailPriceConflict
+		}
+		var book retailprice.Book
+		if common.UnmarshalJsonStr(state.Payload, &book) != nil {
+			return retailprice.ErrConfig
+		}
+		i := slices.IndexFunc(book.Models, func(m retailprice.Model) bool { return m.ID == name })
+		if i < 0 || (book.Models[i].Kind != "" && book.Models[i].Kind != "text") {
+			return retailprice.ErrConfig
+		}
+		m := &book.Models[i]
+		version = state.Version
+		if m.MaxInput == input && m.MaxOutput == output {
+			return nil
+		}
+		m.MaxInput, m.MaxOutput = input, output
+		now := time.Now().Unix()
+		if err := book.Validate(now); err != nil {
+			return err
+		}
+		payload, err := common.Marshal(book)
+		if err != nil || len(payload) > 1<<20 {
+			return retailprice.ErrConfig
+		}
+		// 仅调整请求准入，不刷新供货倍率或官方价格。已有请求继续使用它们冻结的报价。
+		version++
+		if err := tx.Create(&RetailPriceVersion{Version: version, Payload: string(payload), ActorID: actorID, CreatedAt: now}).Error; err != nil {
+			return err
+		}
+		return tx.Model(state).Updates(map[string]any{"version": version, "payload": string(payload)}).Error
+	})
+	return version, err
+}
+
 // lockRetailPriceState serializes publication with admission, key-policy edits and settlement.
 // SQLite's write lock is acquired before reading; other dialects additionally use FOR UPDATE.
 func lockRetailPriceState(tx *gorm.DB) (*RetailPriceState, error) {

@@ -1201,6 +1201,108 @@ func TestRetailCatalogPriceColumns(t *testing.T) {
 	require.Equal(t, "[]", gjson.Get(empty.Body.String(), "data.products.0.models").Raw)
 }
 
+// TestRetailModelTokenLimits 验证限额保存实际影响报价边界，并保留价格和并发保护。
+func TestRetailModelTokenLimits(t *testing.T) {
+	user, identity := setupSecurityEnrollmentTest(t)
+	t.Setenv("SITE_MODE", "retail")
+	// 与正式 HTTPS 管理台使用相同的来源校验条件，避免本地开发模式跳过校验。
+	previousSecure := common.SessionCookieSecure
+	common.SessionCookieSecure = true
+	t.Cleanup(func() { common.SessionCookieSecure = previousSecure })
+	require.NoError(t, model.DB.AutoMigrate(&model.Token{}, &model.Channel{}, &model.Ability{}, &model.GPTHostingBinding{}, &model.RetailPriceState{}, &model.RetailPriceVersion{}, &model.RetailKeyPricePolicy{}))
+	config := filepath.Join(t.TempDir(), "retail.json")
+	require.NoError(t, os.WriteFile(config, []byte(`{"enabled":true,"group":"default","supplies":[{"channel_id":101,"kind":"reseller"}]}`), 0600))
+	t.Setenv("RETAIL_RELAY_CONFIG", config)
+	channel := model.Channel{Id: 101, Name: "synthetic", Type: 1, Status: 1, Group: "default", Models: "gpt-4o", Key: "test-only"}
+	require.NoError(t, model.DB.Create(&channel).Error)
+	require.NoError(t, model.DB.Create(&model.Ability{ChannelId: 101, Model: "gpt-4o", Group: "default", Enabled: true}).Error)
+	raw, err := os.ReadFile("../pkg/retailprice/testdata/book.json")
+	require.NoError(t, err)
+	var book retailprice.Book
+	require.NoError(t, common.Unmarshal(raw, &book))
+	now := time.Now().Unix()
+	book.Models[0].VerifiedAt, book.Models[0].ValidUntil = now, now+86400
+	book.Models[0].PriceMode = "official"
+	book.Rates[0].VerifiedAt, book.Rates[0].ValidUntil = now, now+3600
+	_, err = model.PublishRetailPriceBook(0, book, nil, user.Id)
+	require.NoError(t, err)
+	bound, limitsVersion, err := model.GetRetailPriceBook()
+	require.NoError(t, err)
+	token := model.Token{UserId: user.Id, Key: strings.Repeat("k", 48), Name: "owner", ServiceMode: model.TokenServiceRetail, Status: common.TokenStatusEnabled, ExpiredTime: -1}
+	require.NoError(t, model.DB.Create(&token).Error)
+	cap := retailprice.Prices{Input: "100", Output: "100", CacheRead: "100", CacheWrite: "100", CacheWrite1h: "100"}
+	policy := retailprice.KeyPolicy{ProductID: "standard", AcceptFloating: true, Caps: map[string]retailprice.Prices{"gpt-4o": cap}, MaxRequestCNY: "10", DailyBudgetCNY: "10"}
+	require.NoError(t, model.PutRetailKeyPolicy(user.Id, token.Id, 0, policy))
+	quote, err := model.RetailQuote(user.Id, token.Id, "gpt-4o", 20, []int{101})
+	require.NoError(t, err)
+	access, _, err := service.IssueAccessToken(identity)
+	require.NoError(t, err)
+	engine := gin.New()
+	admin := engine.Group("/api/retail/admin", middleware.RootAuth(), middleware.DisableCache())
+	admin.GET("/model-token-limits", GetRetailModelTokenLimits)
+	admin.PUT("/model-token-limits", middleware.SessionCookieOriginGuard(), PutRetailModelTokenLimits)
+	request := func(method, path, origin string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		payload, err := common.Marshal(body)
+		require.NoError(t, err)
+		r := httptest.NewRequest(method, "https://example.com"+path, bytes.NewReader(payload))
+		r.Header.Set("Authorization", "Bearer "+access)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", origin)
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, r)
+		return w
+	}
+	const modelLimitsPath = "/api/retail/admin/model-token-limits"
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		w := request(method, modelLimitsPath, "https://example.com", nil)
+		require.Equal(t, http.StatusForbidden, w.Code, "ordinary users cannot manage model limits")
+	}
+	require.NoError(t, model.DB.Model(user).Update("role", common.RoleRootUser).Error)
+	require.NoError(t, model.PublishUserAuthCache(user.Id))
+	w := request(http.MethodGet, modelLimitsPath, "https://example.com", nil)
+	data := gjson.Get(w.Body.String(), "data.models.0")
+	require.Equal(t, "gpt-4o", data.Get("id").String())
+	require.EqualValues(t, bound.Models[0].InputTokenLimit(), data.Get("default_input").Int())
+	require.EqualValues(t, 0, data.Get("max_input").Int())
+
+	edit := gin.H{"model": "gpt-4o", "expected_version": limitsVersion, "max_input": 500, "max_output": 100}
+	w = request(http.MethodPut, modelLimitsPath, "https://attacker.example", edit)
+	require.Equal(t, http.StatusForbidden, w.Code)
+	edit["max_input"] = bound.Models[0].InputTokenLimit() + 1
+	w = request(http.MethodPut, modelLimitsPath, "https://example.com", edit)
+	require.False(t, gjson.Get(w.Body.String(), "success").Bool(), w.Body.String())
+	edit["max_input"] = 500
+	w = request(http.MethodPut, modelLimitsPath, "https://example.com", edit)
+	require.True(t, gjson.Get(w.Body.String(), "success").Bool(), w.Body.String())
+	w = request(http.MethodPut, modelLimitsPath, "https://example.com", edit)
+	require.False(t, gjson.Get(w.Body.String(), "success").Bool(), "stale model edits cannot replace newer limits")
+
+	after, newVersion, err := model.GetRetailPriceBook()
+	require.NoError(t, err)
+	require.Equal(t, limitsVersion+1, newVersion)
+	expected := bound
+	expected.Models = append([]retailprice.Model(nil), bound.Models...)
+	expected.Models[0].MaxInput, expected.Models[0].MaxOutput = 500, 100
+	require.Equal(t, expected, after, "saving limits must preserve price tiers, synchronization and routes")
+
+	within, err := model.RetailQuoteWithInput(user.Id, token.Id, "gpt-4o", 100, 500, []int{101})
+	require.NoError(t, err)
+	require.Equal(t, quote.Sale, within.Sale)
+	_, err = model.RetailQuoteWithInput(user.Id, token.Id, "gpt-4o", 100, 501, []int{101})
+	require.ErrorIs(t, err, retailprice.ErrBudget)
+	_, err = model.RetailQuoteWithInput(user.Id, token.Id, "gpt-4o", 101, 500, []int{101})
+	var outputLimit *retailprice.OutputLimitError
+	require.ErrorAs(t, err, &outputLimit)
+	require.Equal(t, 100, outputLimit.MaxOutput)
+
+	edit["expected_version"], edit["max_input"] = newVersion, 0
+	w = request(http.MethodPut, modelLimitsPath, "https://example.com", edit)
+	require.True(t, gjson.Get(w.Body.String(), "success").Bool(), w.Body.String())
+	_, err = model.RetailQuoteWithInput(user.Id, token.Id, "gpt-4o", 100, 501, []int{101})
+	require.NoError(t, err, "clearing the override restores the price-book input boundary")
+}
+
 // TestRetailPricingManagement uses real login sessions to exercise root access, ownership, CSRF and version conflicts.
 func TestRetailPricingManagement(t *testing.T) {
 	user, identity := setupSecurityEnrollmentTest(t)

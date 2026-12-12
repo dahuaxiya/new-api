@@ -31,21 +31,32 @@ import {
 import { useCanEditModelPricing } from '@/features/model-pricing/api'
 
 import { handleToggleModelStatus, isModelEnabled } from '../lib'
+import type { RetailModelTokenLimits } from '../retail-token-limits-api'
 import type { Model } from '../types'
 import { ModelDeleteDialog } from './dialogs/model-delete-dialog'
+import { ModelTokenLimitsDialog } from './dialogs/model-token-limits-dialog'
 import { useModels } from './models-provider'
 
 interface DataTableRowActionsProps {
   row: Row<Model>
+  tokenLimits?: { model: RetailModelTokenLimits; version: number }
 }
 
-export function DataTableRowActions({ row }: DataTableRowActionsProps) {
+/** 展示模型操作；零售文本模型即使没有展示资料也可以配置限额。
+ * @param props 表格行以及在零售价表中匹配到的限额和版本。
+ * @return 对应模型可执行的操作和当前打开的对话框。
+ */
+export function DataTableRowActions({
+  row,
+  tokenLimits,
+}: DataTableRowActionsProps) {
   const { t } = useTranslation()
   const canPrice = useCanEditModelPricing()
   const model = row.original
   const { setOpen, setCurrentRow } = useModels()
   const queryClient = useQueryClient()
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
+  const [tokenLimitsOpen, setTokenLimitsOpen] = useState(false)
 
   const isEnabled = isModelEnabled(model)
 
@@ -88,6 +99,16 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         </Button>
       )}
 
+      {tokenLimits && (
+        <Button
+          variant='ghost'
+          size='sm'
+          onClick={() => setTokenLimitsOpen(true)}
+        >
+          <span className='truncate'>{t('Token limits')}</span>
+        </Button>
+      )}
+
       {model.id > 0 && (
         <DataTableRowActionMenu ariaLabel={t('Open menu')}>
           <DropdownMenuItem onClick={handleToggleStatus}>
@@ -115,6 +136,14 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         <ModelDeleteDialog
           models={[model]}
           onClose={() => setDeleteConfirmOpen(false)}
+        />
+      )}
+      {tokenLimits && tokenLimitsOpen && (
+        <ModelTokenLimitsDialog
+          key={tokenLimits.model.id}
+          model={tokenLimits.model}
+          version={tokenLimits.version}
+          onClose={() => setTokenLimitsOpen(false)}
         />
       )}
     </div>

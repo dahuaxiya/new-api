@@ -42,21 +42,33 @@ import { getLobeIcon } from '@/lib/lobe-icon'
 import { getNameRuleConfig } from '../constants'
 import { parseModelTags, formatEndpointsDisplay } from '../lib'
 import { getModelChannelState } from '../lib/model-utils'
+import { useRetailTokenLimits } from '../retail-token-limits-api'
 import type { Model, Vendor } from '../types'
+import type { RetailOffers } from '../use-model-price-source'
 import { DataTableRowActions } from './data-table-row-actions'
 import { DescriptionCell } from './description-cell'
 import { ModelSquareStatus } from './model-square-status'
 import { useModels } from './models-provider'
+import { RetailPriceSummary } from './retail-model-prices'
 
 const EMPTY_VENDORS: Vendor[] = []
 
+/** 组装模型列表列，同时按模型名匹配零售价表中的可配置限额。
+ * @param vendors 模型供应商列表，未加载时为空。
+ * @param pricing 管理员可读的模型价格数据。
+ * @param pricingState 价格仍在加载或加载失败时用于显示相应状态。
+ * @param offers 按模型名归集的广场报价，空映射表示目录内没有公开报价。
+ * @return 模型表格列及操作入口的定义。
+ */
 export function useModelsColumns(
   vendors: Vendor[] = EMPTY_VENDORS,
   pricing?: ModelPricingConfig,
-  pricingState?: 'loading' | 'error'
+  pricingState?: 'loading' | 'error',
+  offers?: RetailOffers
 ): ColumnDef<Model>[] {
   const { t } = useTranslation()
   const canPrice = useCanEditModelPricing()
+  const { data: tokenLimits } = useRetailTokenLimits()
   const { setCurrentRow, setOpen } = useModels()
   const vendorMap = useMemo(
     () => new Map(vendors.map((vendor) => [vendor.id, vendor])),
@@ -67,8 +79,14 @@ export function useModelsColumns(
       new Map(pricing?.entries.map((entry) => [entry.model_name, entry]) ?? []),
     [pricing]
   )
+  const tokenLimitsByModel = useMemo(
+    () => new Map(tokenLimits?.models.map((model) => [model.id, model])),
+    [tokenLimits]
+  )
   return useMemo<ColumnDef<Model>[]>(() => {
     const rules = getNameRuleConfig(t)
+    let actionWidth = canPrice ? 170 : 105
+    if (tokenLimitsByModel.size) actionWidth += 85
     return [
       {
         id: 'select',
@@ -188,31 +206,60 @@ export function useModelsColumns(
                 setOpen('price-model')
               }}
             >
-              <ModelPriceCell
-                model={modelPricingDisplay(
-                  entry ?? {
-                    model_name: row.original.model_name,
-                    effective: {},
-                  }
-                )}
-                options={{ tokenUnit: 'M' }}
-                showExpression={false}
-              />
+              {offers ? (
+                <RetailPriceSummary
+                  rows={offers.get(row.original.model_name)}
+                />
+              ) : (
+                <ModelPriceCell
+                  model={modelPricingDisplay(
+                    entry ?? {
+                      model_name: row.original.model_name,
+                      effective: {},
+                    }
+                  )}
+                  options={{ tokenUnit: 'M' }}
+                  showExpression={false}
+                />
+              )}
             </Button>
           )
         },
       },
       {
         accessorKey: 'square_state',
-        header: t('Model square visibility'),
+        header: offers ? t('Catalog groups') : t('Model square visibility'),
         size: 115,
         enableSorting: false,
         meta: { mobileBadge: true },
-        cell: ({ row }) => <ModelSquareStatus model={row.original} />,
+        cell: ({ row }) => {
+          if (!offers) return <ModelSquareStatus model={row.original} />
+          if (row.original.name_rule !== 0) return t('Per matched model')
+          // 渠道可用分组不等于当前有报价的公开调用分组，不用前者推算广场可见性。
+          const groups = offers.get(row.original.model_name)
+          if (!groups) return <span className='text-muted-foreground'>0</span>
+          return (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <span
+                    tabIndex={0}
+                    className='border-b border-dotted tabular-nums'
+                  />
+                }
+              >
+                {groups.length}
+              </TooltipTrigger>
+              <TooltipContent>
+                {groups.map((group) => group.name).join(' · ')}
+              </TooltipContent>
+            </Tooltip>
+          )
+        },
       },
       {
         id: 'connections',
-        header: t('Channels and groups'),
+        header: offers ? t('Channel configuration') : t('Channels and groups'),
         size: 180,
         enableSorting: false,
         cell: ({ row }) => {
@@ -284,8 +331,20 @@ export function useModelsColumns(
         header: t('Actions'),
         enableSorting: false,
         enableHiding: false,
-        size: canPrice ? 170 : 105,
-        cell: ({ row }) => <DataTableRowActions row={row} />,
+        size: actionWidth,
+        cell: ({ row }) => {
+          const model = tokenLimitsByModel.get(row.original.model_name)
+          return (
+            <DataTableRowActions
+              row={row}
+              tokenLimits={
+                model && tokenLimits
+                  ? { model, version: tokenLimits.version }
+                  : undefined
+              }
+            />
+          )
+        },
       },
       {
         accessorKey: 'status',
@@ -379,5 +438,16 @@ export function useModelsColumns(
         meta: { mobileHidden: true },
       },
     ]
-  }, [t, canPrice, vendorMap, priceMap, pricingState, setCurrentRow, setOpen])
+  }, [
+    t,
+    canPrice,
+    vendorMap,
+    priceMap,
+    offers,
+    pricingState,
+    setCurrentRow,
+    setOpen,
+    tokenLimitsByModel,
+    tokenLimits,
+  ])
 }

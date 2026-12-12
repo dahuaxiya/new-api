@@ -63,6 +63,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import { useCanEditModelPricing } from '@/features/model-pricing/api'
 import { ModelPricingPanel } from '@/features/model-pricing/model-pricing-panel'
 import {
   requireServerSuccess,
@@ -80,8 +81,14 @@ import {
   type ModelFormValues,
 } from '../../lib/model-form'
 import type { Model } from '../../types'
+import { useModelPriceSource } from '../../use-model-price-source'
 import { ModelConnections } from '../model-connections'
+import { RetailPriceDetails } from '../retail-model-prices'
 
+/** 从资料和定价打开的抽屉共用同一价格来源，匹配规则必须先选具体模型。
+ * @param props 当前模型、首次展示的标签页和关闭回调。
+ * @return 可编辑资料并查看当前有效报价的抽屉。
+ */
 export function ModelMutateDrawer(props: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -90,6 +97,8 @@ export function ModelMutateDrawer(props: {
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const priceSource = useModelPriceSource()
+  const canEdit = useCanEditModelPricing()
   const [createdModel, setCreatedModel] = useState<{
     source: Model | null | undefined
     model: Model
@@ -145,6 +154,8 @@ export function ModelMutateDrawer(props: {
     enabled: props.open && isEditing,
   })
   const savedModel = modelQuery.data ?? currentRow
+  const pricedModel =
+    savedModel?.name_rule === 0 ? savedModel.model_name : pricingName
 
   useEffect(() => {
     if (!props.open) return
@@ -549,7 +560,9 @@ export function ModelMutateDrawer(props: {
                           <FormItem className={sideDrawerSwitchItemClassName()}>
                             <div className='flex flex-col gap-0.5'>
                               <FormLabel className='text-base'>
-                                {t('Model square visibility')}
+                                {priceSource.offers
+                                  ? t('Native listing status')
+                                  : t('Model square visibility')}
                               </FormLabel>
                               <FormDescription>
                                 {t(
@@ -662,25 +675,25 @@ export function ModelMutateDrawer(props: {
                   />
                 </div>
               )}
-              {(savedModel.name_rule === 0 || pricingName) && (
+              {pricedModel && priceSource.legacy && (
                 <ModelPricingPanel
                   onDirtyChange={setPricingDirty}
-                  key={
-                    savedModel.name_rule === 0
-                      ? savedModel.model_name
-                      : pricingName
-                  }
-                  modelName={
-                    savedModel.name_rule === 0
-                      ? savedModel.model_name
-                      : pricingName
-                  }
+                  key={pricedModel}
+                  modelName={pricedModel}
+                />
+              )}
+              {pricedModel && !priceSource.legacy && (
+                <RetailPriceDetails
+                  key={pricedModel}
+                  modelName={pricedModel}
+                  source={priceSource}
+                  canEdit={canEdit}
                 />
               )}
             </div>
           )}
           {props.open && section === 'connections' && savedModel && (
-            <ModelConnections model={savedModel} />
+            <ModelConnections model={savedModel} offers={priceSource.offers} />
           )}
         </SheetContent>
       </Sheet>

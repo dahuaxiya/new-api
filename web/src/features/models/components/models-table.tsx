@@ -35,12 +35,14 @@ import { getModels, searchModels, getVendors } from '../api'
 import { DEFAULT_PAGE_SIZE } from '../constants'
 import { modelsQueryKeys, vendorsQueryKeys } from '../lib'
 import type { ModelSquareState } from '../types'
+import { useModelPriceSource } from '../use-model-price-source'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 import { useModelsColumns } from './models-columns'
 import { useModels } from './models-provider'
 
 const route = getRouteApi('/_authenticated/models/$section')
 
+/** 列表只查询当前站点生效的价格来源，零售目录加载期间不请求原生定价。 */
 export function ModelsTable() {
   const { t } = useTranslation()
   const { selectedVendor } = useModels()
@@ -172,16 +174,25 @@ export function ModelsTable() {
   const vendorCounts = data?.data?.vendor_counts
 
   // Columns configuration
+  const source = useModelPriceSource()
   const pricingQuery = useModelPricing(
     models
       .filter((item) => item.name_rule === 0)
       .map((item) => item.model_name),
-    models.length > 0
+    source.legacy && models.length > 0
   )
   let pricingState: 'loading' | 'error' | undefined
-  if (pricingQuery.isError) pricingState = 'error'
-  else if (pricingQuery.isLoading) pricingState = 'loading'
-  const columns = useModelsColumns(vendors, pricingQuery.data, pricingState)
+  if (source.failed || (source.legacy && pricingQuery.isError)) {
+    pricingState = 'error'
+  } else if (source.legacy ? pricingQuery.isLoading : !source.offers) {
+    pricingState = 'loading'
+  }
+  const columns = useModelsColumns(
+    vendors,
+    source.legacy ? pricingQuery.data : undefined,
+    pricingState,
+    source.offers
+  )
 
   // React Table instance
   const { table } = useDataTable({
@@ -268,7 +279,9 @@ export function ModelsTable() {
           },
           {
             columnId: 'square_state',
-            title: t('Model square visibility'),
+            title: source.offers
+              ? t('Native listing status')
+              : t('Model square visibility'),
             options: [
               { label: t('Displayed'), value: 'visible' },
               { label: t('Unavailable'), value: 'unavailable' },

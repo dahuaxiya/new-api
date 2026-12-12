@@ -72,6 +72,7 @@ export type RetailPriceBook = {
     source: string
     verified_at: number
     valid_until: number
+    max_input?: number
     max_output: number
     tiers: RetailTier[]
     video?: { max_duration: number; prices: Record<string, string> }
@@ -334,6 +335,7 @@ export type RetailCatalog = {
       sale_factor?: string
       valid_until: number
       reference_image?: boolean
+      max_input?: number
       max_output: number
     }>
   }>

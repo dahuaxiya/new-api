@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"github.com/QuantumNous/new-api/service"
 	"net/http"
 	"strconv"
 	"time"
@@ -9,10 +8,57 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/retailprice"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
 
 const retailPublicCatalogGroup = "default"
+
+// GetRetailModelTokenLimits 返回零售文本模型的现行限制，供模型管理页按模型名关联。
+// @param c 超级管理员的请求上下文，非零售站点不提供此配置。
+func GetRetailModelTokenLimits(c *gin.Context) {
+	if !common.IsRetailSite() {
+		retailPricingManagementError(c, retailprice.ErrConfig)
+		return
+	}
+	book, version, err := model.GetRetailPriceBook()
+	if err != nil {
+		retailPricingManagementError(c, err)
+		return
+	}
+	rows := make([]gin.H, 0, len(book.Models))
+	for _, m := range book.Models {
+		if m.Kind == "" || m.Kind == "text" {
+			rows = append(rows, gin.H{
+				"id": m.ID, "max_input": m.MaxInput, "max_output": m.MaxOutput,
+				"default_input": m.Tiers[len(m.Tiers)-1].UpTo,
+			})
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"version": version, "models": rows}})
+}
+
+// PutRetailModelTokenLimits 保存单个模型的限制；没有提供的字段不能被误当作重置。
+// @param c 通过管理员鉴权和来源校验的请求上下文。
+func PutRetailModelTokenLimits(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
+	var input struct {
+		Model           string `json:"model"`
+		ExpectedVersion int64  `json:"expected_version"`
+		MaxInput        *int   `json:"max_input"`
+		MaxOutput       *int   `json:"max_output"`
+	}
+	if !common.IsRetailSite() || c.ShouldBindJSON(&input) != nil || input.MaxInput == nil || input.MaxOutput == nil {
+		retailPricingManagementError(c, retailprice.ErrConfig)
+		return
+	}
+	version, err := model.SaveRetailModelTokenLimits(c.Request.Context(), input.Model, input.ExpectedVersion, *input.MaxInput, *input.MaxOutput, c.GetInt("id"))
+	if err != nil {
+		retailPricingManagementError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"version": version}})
+}
 
 // RetailGroupListing 在单组上下架之前以同一接口核对版本和绑定数量，不修改账号分组。
 func RetailGroupListing(c *gin.Context) {
@@ -352,7 +398,7 @@ func writeRetailCatalog(c *gin.Context, group string) {
 				"id": official.ID, "kind": official.Kind, "official_model": official.OfficialModel,
 				"currency": "CNY", "tiers": sale, "video": video, "sale_factor": quote.SaleFactorText(),
 				"base_price":  gin.H{"currency": quote.Model.Currency, "tiers": base, "official": quote.Model.PriceMode == "official", "video": quote.Model.Video},
-				"valid_until": quote.ValidUntil, "max_output": official.MaxOutput,
+				"valid_until": quote.ValidUntil, "max_input": quote.Model.InputTokenLimit(), "max_output": official.MaxOutput,
 				"reference_image": official.Kind == "image" && service.RetailReferenceModel(official.ID),
 			}
 			if rule, ok := book.XingTariffs[p.ID][official.ID]; ok {
