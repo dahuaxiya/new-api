@@ -243,7 +243,7 @@ it('blocks an existing catalog draft after saving following margin', async () =>
       screen.getByRole('button', { name: 'Publish price book' })
     ).toBeEnabled()
   )
-  fireEvent.click(screen.getByRole('tab', { name: 'Supply routes' }))
+  fireEvent.click(screen.getByRole('tab', { name: 'Sync bindings' }))
   fireEvent.change(screen.getByLabelText('Target margin (%)'), {
     target: { value: '25' },
   })
@@ -378,8 +378,64 @@ it('follows pricing links after the rates panel has mounted', () => {
     screen.getByRole('tab', { name: 'Automatic pricing' })
   ).toHaveAttribute('aria-selected', 'true')
   rerender(panel('routes'))
-  expect(screen.getByRole('tab', { name: 'Supply routes' })).toHaveAttribute(
+  expect(screen.getByRole('tab', { name: 'Sync bindings' })).toHaveAttribute(
     'aria-selected',
     'true'
   )
+})
+
+/** 同版刷新也必须真正重建表单，否则预览和文本会继续指向已经放弃的草稿。 */
+it('discards a draft only after confirmation even on the same price version', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { version: 4, book: readyBook } },
+  })
+  await openPricing()
+  const label = 'CNY per existing wallet unit'
+  fireEvent.change(screen.getByLabelText(label), { target: { value: '3' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(screen.getByLabelText(label)).toHaveValue('3')
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }))
+  await waitFor(() => expect(screen.getByLabelText(label)).toHaveValue('1'))
+})
+
+/** 到期与手动跟价分开筛选，搜索同一组不会把旧模型误认为有效的官方价格。 */
+it('combines group lookup with expired and non-following base prices', async () => {
+  const models = [
+    { id: 'old', valid_until: 10, price_mode: 'official' },
+    { id: 'current', valid_until: 11, price_mode: 'official' },
+    { id: 'manual', valid_until: 11, price_mode: 'manual' },
+  ]
+  const products = [
+    {
+      id: 'p',
+      name: 'Test Group',
+      public: true,
+      routes: [{ models: { old: 'up', current: 'other', manual: 'custom' } }],
+    },
+  ]
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        version: 8,
+        server_time: 10,
+        book: { ...book, products, models },
+      },
+    },
+  })
+  await openPricing(false)
+  fireEvent.change(
+    await screen.findByRole('searchbox', { name: 'Search models' }),
+    { target: { value: 'test group' } }
+  )
+  fireEvent.click(screen.getByRole('button', { name: /Base price expired/ }))
+  expect(screen.getByText('old')).toBeVisible()
+  expect(screen.queryByText('manual')).toBeNull()
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Models outside automatic pricing' })
+  )
+  expect(screen.getByText('manual')).toBeVisible()
+  expect(screen.queryByText('current')).toBeNull()
 })

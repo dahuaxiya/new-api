@@ -1,5 +1,13 @@
 {
   "translation": {
+    "No enabled route after disabling": "停用后将没有已启用线路",
+    "Backup status unknown": "备用线路状态未知",
+    "Reloading will discard unsaved changes.": "重新加载会放弃尚未保存的修改。",
+    "Saved bindings changed or could not be verified. Reload before saving.": "绑定已更新或暂时无法核对。草稿已保留，保存前请重新加载绑定。",
+    "No public quotes": "广场无报价",
+    "Public quotes / configured": "广场报价数 / 公开组配置数",
+    "No matching sync binding": "该线路没有对应的同步绑定",
+    "Group, model or official model": "搜索分组、模型或官方模型名",
     "Quotable": "可报价",
     "Quotable / configured": "可报价 / 已配置",
     "No models configured": "未配置模型",

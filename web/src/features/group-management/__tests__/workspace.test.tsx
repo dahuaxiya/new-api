@@ -212,3 +212,34 @@ it('edits a saved Key from its group, keeps the filter, and finds the same Key u
     screen.getByRole('textbox', { name: 'Find a group or Key' })
   ).toHaveValue('#9')
 })
+
+/** 广场先收到新版本时应补读管理员快照。服务端仍落后时同一版本不重复请求。 */
+it('rechecks both admin snapshots once when the public version advances', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  })
+  client.setQueryData(['status'], { site_mode: 'retail' })
+  useAuthStore.getState().auth.setUser({ id: 11, username: 'root', role: 100 })
+  const calls = { pricing: 0, supply: 0 }
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    let data: unknown = { enabled: true, products: [], version: 2 }
+    if (url.endsWith('/pricing')) {
+      data = {
+        version: ++calls.pricing,
+        book: { enabled: true, products: [], models: [] },
+      }
+    }
+    if (url.endsWith('/group-bindings')) {
+      data = { version: ++calls.supply, channels: [] }
+    }
+    return { data: { success: true, data } }
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <Workspace />
+    </QueryClientProvider>
+  )
+  await waitFor(() => expect(calls).toEqual({ pricing: 2, supply: 2 }))
+  expect(await screen.findByText('Price version 2')).toBeVisible()
+  client.clear()
+})

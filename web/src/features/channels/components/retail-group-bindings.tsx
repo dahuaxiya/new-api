@@ -24,7 +24,7 @@ import {
   RotateCcw,
   SlidersHorizontal,
 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -39,8 +39,10 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
+import type { GroupReview } from '@/features/group-management/quote-coverage'
 import { SiteKeyPicker } from '@/features/upstream-keys/library'
 import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
@@ -65,21 +67,27 @@ import { SupplyRouteTable } from './supply-route-table'
  * @return 供货与跟随规则编辑器。
  */
 export function RetailGroupBindings(props: {
+  review?: GroupReview
   identity: string
   onSaved: () => void
 }) {
   const { t } = useTranslation()
   const [reload, setReload] = useState(0)
+  const [draftBase, setDraftBase] = useState<RetailBindingState | null>(null)
+  const [discard, setDiscard] = useState(false)
   const query = useQuery({
     queryKey: ['retail-group-bindings', props.identity],
     queryFn: ({ signal }) => getRetailGroupBindings(signal),
     retry: false,
     refetchOnWindowFocus: false,
   })
-  if (query.isPending) {
+  // 目录和编辑器共用查询。别处发布或刷新失败时仍保留原版本的表单，不把旧改动套到新版本。
+  const base = draftBase ?? query.data
+  const stale = query.isError || base?.version !== query.data?.version
+  if (query.isPending && !draftBase) {
     return <LoadingState inline message={t('Loading group bindings...')} />
   }
-  if (query.isError || !query.data?.local_groups) {
+  if ((query.isError && !draftBase) || !base?.local_groups) {
     return (
       <ErrorState
         title={t('Unable to load group bindings')}
@@ -87,9 +95,18 @@ export function RetailGroupBindings(props: {
       />
     )
   }
+  /** 只在成功读回后清除草稿，版本未变化时也要重置编辑器。 */
+  async function reloadSaved() {
+    const result = await query.refetch()
+    if (result.isSuccess && result.data?.local_groups) {
+      setDraftBase(null)
+      setReload((n) => n + 1)
+    }
+    setDiscard(false)
+  }
   return (
     <>
-      {Boolean(query.data.model_tariff_choices?.length) && (
+      {Boolean(query.data?.model_tariff_choices?.length) && query.data && (
         <ModelTariffs
           state={query.data}
           onSaved={async () => {
@@ -99,16 +116,28 @@ export function RetailGroupBindings(props: {
         />
       )}
       <BindingEditor
-        key={`${props.identity}:${query.data.version}:${reload}`}
-        state={query.data}
+        key={`${props.identity}:${base.version}:${reload}`}
+        state={base}
+        stale={stale}
+        onDirtyChange={setDraftBase}
+        review={props.review}
         identity={props.identity}
         onSaved={() => {
+          setDraftBase(null)
           void query.refetch()
           props.onSaved()
         }}
-        onReload={async () => {
-          if ((await query.refetch()).isSuccess) setReload((n) => n + 1)
-        }}
+        onReload={() => (draftBase ? setDiscard(true) : void reloadSaved())}
+      />
+      <ConfirmDialog
+        open={discard}
+        onOpenChange={setDiscard}
+        title={t('Reload saved bindings')}
+        desc={t('Reloading will discard unsaved changes.')}
+        confirmText={t('Discard changes')}
+        destructive
+        isLoading={query.isFetching}
+        handleConfirm={() => void reloadSaved()}
       />
     </>
   )
@@ -130,8 +159,11 @@ function snapshotDate(seconds?: number) {
  */
 function BindingEditor(props: {
   state: RetailBindingState
+  review?: GroupReview
   identity: string
   onSaved: () => void
+  stale: boolean
+  onDirtyChange: (state: RetailBindingState | null) => void
   onReload: () => void
 }) {
   const { t, i18n } = useTranslation()
@@ -283,6 +315,11 @@ function BindingEditor(props: {
     salePolicy.receipt_ratio !== initialPolicy.receipt_ratio ||
     salePolicy.fee_bps !== initialPolicy.fee_bps ||
     salePolicy.buffer_bps !== initialPolicy.buffer_bps
+  const { onDirtyChange, state } = props
+  // 只保存服务端基线，未提交的密钥仍只在当前编辑器内存中。
+  useEffect(() => {
+    onDirtyChange(changed ? state : null)
+  }, [changed, state, onDirtyChange])
   const incomplete = bindings.some(
     (row) => !row.local_group || !row.channel_id || !row.upstream_group
   )
@@ -309,6 +346,7 @@ function BindingEditor(props: {
     salePolicy.buffer_bps >= 0 &&
     salePolicy.buffer_bps <= 10000
   const valid =
+    !props.stale &&
     policyValid &&
     !incomplete &&
     supplyEdits.every(
@@ -384,11 +422,67 @@ function BindingEditor(props: {
       syncTone = 'success'
     }
   }
+  // 只过滤显示行，开关沿用草稿原下标，提交时仍按完整绑定及其原始顺序发送。
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const target = props.state.inventory_keys ? props.review : undefined
+  const visible = bindings
+    .map((binding, index) => ({ binding, index }))
+    .filter(
+      ({ binding }) =>
+        !target ||
+        (binding.local_group === target.binding &&
+          target.channels.includes(binding.channel_id))
+    )
+  // 筛选之外的改动同样会提交，确认框必须逐项列明。此处仅处理无凭据字段的库存模式。
+  const changes: { label: string; before: string; after: string }[] = []
+  if (props.state.inventory_keys && confirm) {
+    const options = [
+      ['margin_bps', t('Target margin (%)')],
+      ['fee_bps', t('Payment fee (%)')],
+      ['buffer_bps', t('Cost buffer (%)')],
+    ] as const
+    for (const [key, label] of options) {
+      if (initialPolicy[key] !== salePolicy[key]) {
+        changes.push({
+          label,
+          before: formatNumber(initialPolicy[key] / 100, locale),
+          after: formatNumber(salePolicy[key] / 100, locale),
+        })
+      }
+    }
+    // 实收比例最多八位小数，保留原始十进制文本，避免舍入后看似未改变。
+    if (initialPolicy.receipt_ratio !== salePolicy.receipt_ratio) {
+      changes.push({
+        label: t('Cash received per CNY of credit'),
+        before: initialPolicy.receipt_ratio,
+        after: salePolicy.receipt_ratio,
+      })
+    }
+    if (enabled !== props.state.sync.enabled) {
+      changes.push({
+        label: t('Automatically follow upstream multipliers'),
+        before: t(enabled ? 'Disabled' : 'Enabled'),
+        after: t(enabled ? 'Enabled' : 'Disabled'),
+      })
+    }
+    bindings.forEach((row, index) => {
+      if (!!row.follow_models === !!savedBindings[index]?.follow_models) return
+      const name =
+        props.state.binding_names?.[`${row.channel_id}:${row.local_group}`] ||
+        row.local_group
+      changes.push({
+        label: `${name} · ${t('Channel')} #${row.channel_id} · ${t('Automatically sync models')}`,
+        before: t(row.follow_models ? 'Disabled' : 'Enabled'),
+        after: t(row.follow_models ? 'Enabled' : 'Disabled'),
+      })
+    })
+  }
   // Older deployments expose route credentials here. The inventory-aware API exposes the group-to-Key mapping as read-only on this page.
   const supplyFields = props.state.inventory_keys ? (
     <SupplyRouteTable
+      rows={visible}
+      filtered={!!target}
       state={props.state}
-      bindings={bindings}
       busy={mutation.isPending}
       onFollowChange={(index, value) =>
         setBindings((rows) =>
@@ -967,7 +1061,10 @@ function BindingEditor(props: {
           <Button
             variant='outline'
             disabled={
-              changed || !props.state.sync.enabled || mutation.isPending
+              props.stale ||
+              changed ||
+              !props.state.sync.enabled ||
+              mutation.isPending
             }
             onClick={() => mutation.mutate('sync')}
           >
@@ -976,6 +1073,13 @@ function BindingEditor(props: {
           </Button>
         </div>
       </header>
+      {props.stale && (
+        <div role='alert' className='gm-notice text-destructive'>
+          {t(
+            'Saved bindings changed or could not be verified. Reload before saving.'
+          )}
+        </div>
+      )}
       <div className='gm-sync-policy'>
         <div className='gm-policy-controls'>
           <Field className='gm-sync-margin'>
@@ -1090,7 +1194,10 @@ function BindingEditor(props: {
               ? t('Sync bindings')
               : t('Supply routes')}
           </h4>
-          <span className='gm-count'>{bindings.length}</span>
+          <span className='gm-count'>
+            {target && `${formatNumber(visible.length, locale)} / `}
+            {formatNumber(bindings.length, locale)}
+          </span>
         </div>
         <div className='gm-supply-tools'>
           <Button
@@ -1196,7 +1303,23 @@ function BindingEditor(props: {
         disabled={!valid}
         isLoading={mutation.isPending}
         handleConfirm={() => mutation.mutate('save')}
-      />
+      >
+        {changes.length > 0 && (
+          <ul className='max-h-[42vh] divide-y overflow-y-auto text-sm'>
+            {changes.map(({ label, before, after }) => (
+              <li
+                key={label}
+                className='flex flex-wrap justify-between gap-2 py-2 wrap-anywhere'
+              >
+                <span>{label}</span>
+                <span className='tabular-nums'>
+                  {before} → <strong>{after}</strong>
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </ConfirmDialog>
     </section>
   )
 }

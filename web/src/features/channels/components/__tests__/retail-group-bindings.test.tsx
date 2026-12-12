@@ -889,3 +889,97 @@ it('keeps the sync panel usable when a snapshot timestamp is missing', async () 
   ).toBeVisible()
   expect(screen.queryByText(/Upstream update time/)).toBeNull()
 })
+
+/** 别的页签更新价表后，不应直接丢掉未提交的毛利，也不能用新版本提交旧改动。 */
+it('preserves unsaved margin and blocks stale writes after a shared version update', async () => {
+  const next = { ...state, version: 3 }
+  vi.spyOn(api, 'get')
+    .mockResolvedValueOnce({ data: { success: true, data: state } })
+    .mockResolvedValue({ data: { success: true, data: next } })
+  mount()
+  fireEvent.change(await screen.findByLabelText('Target margin (%)'), {
+    target: { value: '27' },
+  })
+  await act(async () => {
+    clients[0].setQueryData(['retail-group-bindings', 'test-session'], next)
+  })
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Reload before saving'
+  )
+  expect(screen.getByLabelText('Target margin (%)')).toHaveValue(27)
+  expect(
+    screen.getByRole('button', { name: 'Save bindings and margin' })
+  ).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Reload saved bindings' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }))
+  await waitFor(() =>
+    expect(screen.getByLabelText('Target margin (%)')).toHaveValue(20)
+  )
+})
+
+/** 只显示第二条绑定时，写入和提交预览仍指向原渠道，不能改动第一条。 */
+it('reviews the exact filtered binding and preserves hidden rows on save', async () => {
+  const first = { local_group: 'public', channel_id: 4, upstream_group: 'one' }
+  const second = {
+    local_group: 'alias',
+    channel_id: 8,
+    upstream_group: 'two',
+    follow_models: true,
+  }
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        ...state,
+        inventory_keys: [],
+        bindings: [first, second],
+        binding_names: { '8:alias': 'Public name' },
+        rate_channels: [{ ...state.channels[0], id: 8 }],
+      },
+    },
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const client = new QueryClient()
+  clients.push(client)
+  render(
+    <QueryClientProvider client={client}>
+      <RetailGroupBindings
+        identity='review'
+        review={{
+          name: 'Public name',
+          model: 'text',
+          binding: 'alias',
+          channels: [8],
+        }}
+        onSaved={() => undefined}
+      />
+    </QueryClientProvider>
+  )
+  fireEvent.click(await screen.findByRole('switch', { name: /Public name/ }))
+  expect(screen.getByText('1 / 2')).toBeVisible()
+  expect(screen.queryByText('public')).toBeNull()
+  fireEvent.change(screen.getByLabelText('Target margin (%)'), {
+    target: { value: '21.5' },
+  })
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Save sync and margin settings' })
+  )
+  const dialog = screen.getByRole('alertdialog')
+  expect(dialog).toHaveTextContent('Public name · Channel #8')
+  expect(dialog).toHaveTextContent('20 → 21.5')
+  expect(put).not.toHaveBeenCalled()
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm save' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/retail/admin/pricing/group-bindings',
+      expect.objectContaining({
+        bindings: [
+          first,
+          { local_group: 'alias', channel_id: 8, upstream_group: 'two' },
+        ],
+      })
+    )
+  )
+})

@@ -1,5 +1,13 @@
 {
   "translation": {
+    "No enabled route after disabling": "無効化後に有効な経路なし",
+    "Backup status unknown": "予備経路の状態が不明",
+    "Reloading will discard unsaved changes.": "再読み込みすると未保存の変更は破棄されます。",
+    "Saved bindings changed or could not be verified. Reload before saving.": "紐付けが変更されたか確認できません。保存前に再読み込みしてください。",
+    "No public quotes": "公開価格なし",
+    "Public quotes / configured": "公開価格数 / 公開グループの設定数",
+    "No matching sync binding": "一致する同期設定なし",
+    "Group, model or official model": "グループ、モデル、公式モデル名",
     "Quotable": "見積可能",
     "Quotable / configured": "見積可能 / 設定済み",
     "No models configured": "モデル未設定",

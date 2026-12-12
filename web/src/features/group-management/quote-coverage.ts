@@ -3,6 +3,18 @@ import type {
   RetailPricingState,
 } from '@/features/channels/retail-pricing-api'
 
+/** 仅用于在当前会话定位正式配置。分组名可重命名，匹配必须使用原始绑定和渠道。 */
+export type GroupReview = {
+  model: string
+  name: string
+  binding?: string
+  channels: number[]
+}
+export type ReviewHandler = (
+  section: 'pricing' | 'routes',
+  target: GroupReview
+) => void
+
 export type QuoteCoverage = {
   quoted: number
   total: number

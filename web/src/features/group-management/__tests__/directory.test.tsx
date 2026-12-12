@@ -505,5 +505,78 @@ it('filters quote gaps and shows the affected models without flagging private gr
   expect(screen.queryByText('private-preview')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: /Quotable.*0.*1/ }))
   expect(await screen.findByText('text-v1')).toBeVisible()
-  expect(screen.getByText('Base price expired')).toBeVisible()
+  expect(
+    within(screen.getByRole('dialog')).getByText('Base price expired')
+  ).toBeVisible()
+})
+
+/** 有备用渠道也不代表承接全部模型，按本站模型逐项核对。 */
+it('reports only models losing their last enabled mapping on disable', () => {
+  const [main, backup] = book.products[0].routes
+  const product: RetailPriceBook['products'][number] = {
+    ...book.products[0],
+    routes: [
+      { ...main, models: { shared: 'one', unique: 'two' } },
+      { ...backup, models: { shared: 'another' } },
+    ],
+  }
+  renderDirectory(
+    <PublishedGroupDirectory
+      {...props}
+      book={{ ...book, products: [product] }}
+      supply={{
+        ...supply,
+        rate_channels: supply.rate_channels?.map((ch) => ({
+          ...ch,
+          status: 1,
+        })),
+      }}
+    />
+  )
+  fireEvent.click(screen.getByRole('switch', { name: /claude-normal · #2/ }))
+  const dialog = within(screen.getByRole('alertdialog'))
+  expect(dialog.getByText('unique')).toBeVisible()
+  expect(dialog.queryByText('shared')).toBeNull()
+})
+
+/** 全部有价的分组也要能核对广场报价，并能用上游别名定位。 */
+it('looks up an upstream model alias and opens the public offer in place', async () => {
+  const product = {
+    ...book.products[0],
+    routes: [{ ...book.products[0].routes[0], models: { local: 'up-alias' } }],
+  }
+  renderDirectory(
+    <PublishedGroupDirectory
+      {...props}
+      book={{ ...book, products: [product] }}
+      diagnostics={new Map([['one', { total: 1, quoted: 1, missing: [] }]])}
+      offers={[
+        {
+          id: 'one',
+          name: 'claude-normal',
+          models: [
+            {
+              id: 'local',
+              official_model: 'local',
+              currency: 'CNY',
+              tiers: [],
+              valid_until: 20,
+              max_output: 0,
+              video: { max_duration: 10, prices: { '720p': '0.75' } },
+            },
+          ],
+        },
+      ]}
+    />
+  )
+  fireEvent.change(
+    screen.getByRole('textbox', { name: 'Find a group or Key' }),
+    { target: { value: 'up-alias' } }
+  )
+  fireEvent.click(screen.getByRole('button', { name: /Quotable.*1.*1/ }))
+  expect(await screen.findByText(/up-alias/)).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: /View details.*local/ }))
+  expect(
+    await screen.findByRole('article', { name: 'local' })
+  ).toHaveTextContent('¥0.75')
 })

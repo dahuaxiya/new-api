@@ -1,5 +1,13 @@
 {
   "translation": {
+    "No enabled route after disabling": "No enabled route after disabling",
+    "Backup status unknown": "Backup status unknown",
+    "Reloading will discard unsaved changes.": "Reloading will discard unsaved changes.",
+    "Saved bindings changed or could not be verified. Reload before saving.": "Saved bindings changed or could not be verified. Reload before saving.",
+    "No public quotes": "No public quotes",
+    "Public quotes / configured": "Public quotes / configured",
+    "No matching sync binding": "No matching sync binding",
+    "Group, model or official model": "Group, model or official model",
     "Quotable": "Quotable",
     "Quotable / configured": "Quotable / configured",
     "No models configured": "No models configured",

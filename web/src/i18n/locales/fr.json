@@ -1,5 +1,13 @@
 {
   "translation": {
+    "No enabled route after disabling": "Aucune route active après désactivation",
+    "Backup status unknown": "État de la route de secours inconnu",
+    "Reloading will discard unsaved changes.": "Le rechargement annulera les modifications non enregistrées.",
+    "Saved bindings changed or could not be verified. Reload before saving.": "Les associations ont changé ou sont invérifiables. Rechargez avant d’enregistrer.",
+    "No public quotes": "Aucun tarif public",
+    "Public quotes / configured": "Tarifs publics / modèles configurés",
+    "No matching sync binding": "Aucune association de synchronisation correspondante",
+    "Group, model or official model": "Groupe, modèle ou nom officiel",
     "Quotable": "Tarifé",
     "Quotable / configured": "Tarifés / configurés",
     "No models configured": "Aucun modèle configuré",

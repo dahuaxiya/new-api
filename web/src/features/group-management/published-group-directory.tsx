@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { GitFork, KeyRound, Search, X } from 'lucide-react'
+import { GitFork, KeyRound, RefreshCw, Search, X } from 'lucide-react'
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -60,7 +60,9 @@ import {
   reviewRetailGroupListing,
   type RetailBindingState,
   type RetailPriceBook,
+  type RetailCatalog,
 } from '@/features/channels/retail-pricing-api'
+import { RetailModelCard } from '@/features/pricing/components/retail-model-card'
 import { EditLibraryKeyButton } from '@/features/upstream-keys/library'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
@@ -68,13 +70,15 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { RenameGroupButton } from './linked-group-names'
-import type { QuoteCoverage } from './quote-coverage'
+import type { QuoteCoverage, ReviewHandler } from './quote-coverage'
 
 type Product = RetailPriceBook['products'][number]
 type DirectoryProps = {
   diagnostics?: Map<string, QuoteCoverage>
   quoteUnavailable?: boolean
-  onReview?: (tab: 'pricing' | 'routes') => void
+  onReview?: ReviewHandler
+  offers?: RetailCatalog['products']
+  refreshing?: boolean
   identity: string
   multipliers?: Record<string, string> | null
   book?: RetailPriceBook
@@ -228,24 +232,27 @@ function RouteSwitch(props: {
   )
 }
 
-/** 按分组展示广场报价覆盖，详情只列需要处理的模型。
- * @param props 同版报价核对结果和工作区导航；无后台权限时不提供跳转。
- * @return 只有存在缺价模型时才提供展开操作。
+/** 缺价项优先，已报价项直接复用广场卡片，避免另算分组售价和上下文阶梯。
+ * @param props 同版正式线路、公开报价与工作区定位入口。
+ * @return 按本站模型聚合的报价清单，展开后仅渲染当前选中的价格卡。
  */
 function QuoteDetails(props: {
-  name: string
+  product: Product
   coverage: QuoteCoverage
-  onReview?: DirectoryProps['onReview']
+  offers?: RetailCatalog['products'][number]['models']
+  onReview?: ReviewHandler
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [open, setOpen] = useState(false)
+  const [selected, setSelected] = useState<string>()
+  const { quoted, total, missing } = props.coverage
+  const { product } = props
   const reasons = {
     expired: t('Base price expired'),
     paused: t('Paused by model sync'),
     check: t('Check routes and purchase rates'),
   }
-  const { quoted, total, missing } = props.coverage
   const label = `${t('Quotable')} ${formatNumber(quoted, locale)} / ${formatNumber(total, locale)}`
   if (!total) {
     return (
@@ -254,11 +261,17 @@ function QuoteDetails(props: {
       </small>
     )
   }
-  if (!missing.length) {
-    return (
-      <small className='text-muted-foreground block font-normal'>{label}</small>
-    )
-  }
+  // 只在打开时构造详情，避免长目录逐行生成所有模型的价格卡。
+  const rows = open
+    ? [
+        ...missing.map((item) => ({ ...item, offer: undefined })),
+        ...(props.offers ?? []).map((offer) => ({
+          id: offer.id,
+          offer,
+          reason: undefined,
+        })),
+      ]
+    : []
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
@@ -266,54 +279,141 @@ function QuoteDetails(props: {
           <Button
             variant='link'
             size='sm'
-            className='text-destructive h-auto p-0 text-xs underline decoration-dotted underline-offset-4'
-            aria-label={`${label} · ${props.name}`}
+            className='h-auto p-0 text-xs underline decoration-dotted underline-offset-4'
+            aria-label={`${label} · ${product.name}`}
           />
         }
       >
-        {label}
+        <span
+          className={
+            missing.length ? 'text-destructive' : 'text-muted-foreground'
+          }
+        >
+          {label}
+        </span>
       </PopoverTrigger>
-      <PopoverContent align='start' className='w-80 max-w-[90vw] p-3'>
+      <PopoverContent
+        align='start'
+        className='w-[28rem] max-w-[94vw] gap-1 p-3'
+      >
         <strong className='wrap-anywhere'>
-          {props.name} · {t('Quotable / configured')}
+          {product.name} · {t('Quotable / configured')}
         </strong>
-        <ul className='max-h-[45vh] space-y-2 overflow-y-auto'>
-          {missing.map(({ id, reason }) => (
-            <li
-              key={id}
-              className='flex flex-wrap justify-between gap-x-2 text-xs'
-            >
-              <span className='wrap-anywhere'>{id}</span>
-              <span className='text-muted-foreground'>{reasons[reason]}</span>
-            </li>
-          ))}
+        <ul className='max-h-[min(64vh,36rem)] divide-y overflow-y-auto overscroll-contain'>
+          {rows.map(({ id, offer, reason }) => {
+            const routes = product.routes.filter((r) =>
+              Object.hasOwn(r.models, id)
+            )
+            const pricing = reason === 'expired'
+            const action = pricing ? t('Automatic pricing') : t('Sync bindings')
+            return (
+              <li key={id} className='space-y-2 py-3 text-xs'>
+                <div className='flex flex-wrap items-center justify-between gap-2'>
+                  <div className='min-w-0 space-y-1 wrap-anywhere'>
+                    <b className='text-sm'>{id}</b>
+                    {reason && (
+                      <div className='text-destructive'>{reasons[reason]}</div>
+                    )}
+                    {routes.map((route) => (
+                      <div
+                        key={route.channel_id}
+                        className='text-muted-foreground'
+                      >
+                        {t('Channel')} #{route.channel_id}
+                        {route.models[id] !== id && ` → ${route.models[id]}`}
+                      </div>
+                    ))}
+                  </div>
+                  {offer ? (
+                    <Button
+                      size='sm'
+                      variant='outline'
+                      aria-expanded={selected === id}
+                      aria-label={`${t('View details')} · ${id}`}
+                      onClick={() =>
+                        setSelected(selected === id ? undefined : id)
+                      }
+                    >
+                      {t('Model prices')}
+                    </Button>
+                  ) : (
+                    props.onReview && (
+                      <Button
+                        size='sm'
+                        variant='outline'
+                        aria-label={`${action} · ${id}`}
+                        onClick={() => {
+                          setOpen(false)
+                          props.onReview?.(pricing ? 'pricing' : 'routes', {
+                            model: id,
+                            name: product.name,
+                            binding: product.binding_group,
+                            channels: routes.map((r) => r.channel_id),
+                          })
+                        }}
+                      >
+                        {action}
+                      </Button>
+                    )
+                  )}
+                </div>
+                {offer && selected === id && <RetailModelCard model={offer} />}
+              </li>
+            )
+          })}
         </ul>
-        {props.onReview && (
-          <div className='flex flex-wrap gap-2 border-t pt-2'>
-            <Button
-              variant='outline'
-              size='sm'
-              onClick={() => {
-                setOpen(false)
-                props.onReview?.('pricing')
-              }}
-            >
-              {t('Automatic pricing')}
-            </Button>
-            <Button
-              variant='outline'
-              size='sm'
-              onClick={() => {
-                setOpen(false)
-                props.onReview?.('routes')
-              }}
-            >
-              {t('Sync bindings')}
-            </Button>
-          </div>
-        )}
       </PopoverContent>
     </Popover>
+  )
+}
+
+/** 预演停用对每个本站模型的影响。未知开关单独标记，不能当成可靠备用或确定中断。
+ * @param props 全部正式分组和即将停用的渠道，不受列表筛选影响。
+ * @return 无已启用替代线路、状态待核实的模型清单。这里只判断配置，不承诺请求成功。
+ */
+function DisableImpact(props: { groups: GroupRow[]; channelId: number }) {
+  const { t } = useTranslation()
+  const impact = props.groups.flatMap(({ product, routes }) => {
+    if (product.withdrawn) return []
+    const target = product.routes.find((r) => r.channel_id === props.channelId)
+    if (!target) return []
+    const lost: string[] = []
+    const unknown: string[] = []
+    for (const id of Object.keys(target.models)) {
+      const other = routes.filter(
+        (r, i) =>
+          r.channelId !== props.channelId &&
+          Object.hasOwn(product.routes[i].models, id)
+      )
+      if (other.some((r) => r.status === CHANNEL_STATUS.ENABLED)) continue
+      if (other.some((r) => !canChangeStatus(r.status))) unknown.push(id)
+      else lost.push(id)
+    }
+    return lost.length || unknown.length ? [{ product, lost, unknown }] : []
+  })
+  if (!impact.length) return null
+  return (
+    <div className='bg-muted max-h-[40vh] space-y-3 overflow-y-auto rounded-lg p-3 text-sm wrap-anywhere'>
+      {impact.map(({ product, lost, unknown }) => (
+        <div key={product.id}>
+          <strong>{product.name}</strong>
+          {!!lost.length && (
+            <div>
+              <span className='text-destructive'>
+                {t('No enabled route after disabling')}
+              </span>
+              <p>{lost.join(', ')}</p>
+            </div>
+          )}
+          {!!unknown.length && (
+            <div>
+              {t('Backup status unknown')}
+              <p>{unknown.join(', ')}</p>
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
   )
 }
 
@@ -324,6 +424,7 @@ function QuoteDetails(props: {
 function ProductRows(props: {
   group: GroupRow
   coverage?: QuoteCoverage
+  offers?: RetailCatalog['products'][number]['models']
   onReview?: DirectoryProps['onReview']
   version?: number
   identity: string
@@ -375,7 +476,8 @@ function ProductRows(props: {
               </div>
               {props.coverage && (
                 <QuoteDetails
-                  name={product.name}
+                  product={product}
+                  offers={props.offers}
                   coverage={props.coverage}
                   onReview={props.onReview}
                 />
@@ -589,7 +691,7 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [search, setSearch] = useState('')
-  const [issuesOnly, setIssuesOnly] = useState(false)
+  const [filter, setFilter] = useState('all')
   const groups = useMemo(
     () => directoryGroups(props.book, props.supply),
     [props.book, props.supply]
@@ -713,19 +815,54 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
     },
   }
   const query = search.trim().toLowerCase()
-  const issues = new Set(
-    [...(props.diagnostics ?? [])]
-      .filter(([, row]) => !row.total || row.missing.length)
-      .map(([id]) => id)
-  )
-  // 数据刷新后所有问题已解决时，自动恢复完整目录，避免空列表看起来像没有上架过。
-  const filtering = issuesOnly && issues.size > 0
+  // 每项统计的是分组，过期和暂停可能发生在同一组。没有同版目录时不显示零值。
+  const rows = [...(props.diagnostics ?? [])]
+  const scopes = [
+    { id: 'all', label: t('All'), ids: groups.map((g) => g.product.id) },
+    {
+      id: 'issues',
+      label: t('Issues only'),
+      ids: rows
+        .filter(([, r]) => !r.total || r.missing.length)
+        .map(([id]) => id),
+    },
+    {
+      id: 'empty',
+      label: t('No public quotes'),
+      ids: rows.filter(([, r]) => !r.quoted).map(([id]) => id),
+    },
+    {
+      id: 'expired',
+      label: t('Base price expired'),
+      ids: rows
+        .filter(([, r]) => r.missing.some((m) => m.reason === 'expired'))
+        .map(([id]) => id),
+    },
+    {
+      id: 'paused',
+      label: t('Paused by model sync'),
+      ids: rows
+        .filter(([, r]) => r.missing.some((m) => m.reason === 'paused'))
+        .map(([id]) => id),
+    },
+    {
+      id: 'withdrawn',
+      label: t('Withdrawn'),
+      ids: groups.filter((g) => g.product.withdrawn).map((g) => g.product.id),
+    },
+  ]
+  const scope = scopes.find((s) => s.id === filter && s.ids.length) ?? scopes[0]
+  const matches = new Set(scope.ids)
+  const total = rows.reduce((sum, [, row]) => sum + row.total, 0)
+  const quoted = rows.reduce((sum, [, row]) => sum + row.quoted, 0)
   const visible = groups.filter(
     ({ product, routes, sourceID, sourceKey }) =>
-      (!filtering || issues.has(product.id)) &&
+      matches.has(product.id) &&
       (!query ||
         [
-          ...product.routes.flatMap((route) => Object.keys(route.models ?? {})),
+          ...product.routes.flatMap((route) =>
+            Object.entries(route.models ?? {}).flat()
+          ),
           product.rate_source_channel_id
             ? `${t('Channel')} #${product.rate_source_channel_id}`
             : undefined,
@@ -836,7 +973,11 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
               change.mutate(confirm)
             }
           }}
-        />
+        >
+          {!confirm.enabled && (
+            <DisableImpact groups={groups} channelId={confirm.channelId} />
+          )}
+        </ConfirmDialog>
       )}
       <header className='gm-directory-head'>
         <div className='gm-directory-title'>
@@ -852,11 +993,11 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
                 </span>
               )}
             </div>
-            <p>
-              {t(
-                'Manage API Key routes and retail selling prices here. Account groups manage account settings.'
-              )}
-            </p>
+            {props.version !== undefined && (
+              <p>
+                {t('Price version')} {props.version}
+              </p>
+            )}
           </div>
         </div>
         {!props.priceError && groups.length > 0 && (
@@ -891,7 +1032,24 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
             )}
           </div>
         )}
-        <div className='gm-publish'>{props.publishButton}</div>
+        <div className='gm-publish flex items-center gap-2'>
+          <Button
+            size='icon'
+            variant='outline'
+            aria-label={t('Refresh')}
+            disabled={props.refreshing}
+            onClick={() => {
+              props.retryPrices()
+              props.retrySupply()
+            }}
+          >
+            <RefreshCw
+              className={props.refreshing ? 'motion-safe:animate-spin' : ''}
+              aria-hidden
+            />
+          </Button>
+          {props.publishButton}
+        </div>
       </header>
       {!props.priceError && props.quoteUnavailable && (
         <div role='status' className='gm-notice'>
@@ -901,21 +1059,41 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
           </Button>
         </div>
       )}
-      {!props.priceError && issues.size > 0 && (
-        <div className='gm-notice flex-wrap'>
-          <span>
-            {t('Groups with missing quotes')}:{' '}
-            <strong>{formatNumber(issues.size, locale)}</strong> ·{' '}
-            {t('Quotable / configured')}
-          </span>
-          <Button
-            size='sm'
-            variant={filtering ? 'default' : 'outline'}
-            aria-pressed={filtering}
-            onClick={() => setIssuesOnly(!filtering)}
+      {!props.priceError && groups.length > 0 && (
+        <div className='gm-overview'>
+          {props.diagnostics && total > 0 && (
+            <div className='gm-coverage'>
+              <span>{t('Public quotes / configured')}</span>
+              <b>
+                {formatNumber(quoted, locale)} / {formatNumber(total, locale)}
+              </b>
+              <div aria-hidden>
+                <span style={{ width: `${(quoted / total) * 100}%` }} />
+              </div>
+            </div>
+          )}
+          <div
+            className='flex flex-wrap gap-1.5'
+            role='group'
+            aria-label={t('Retail call groups')}
           >
-            {t('Issues only')}
-          </Button>
+            {scopes
+              .filter((s) => s.id === 'all' || s.ids.length > 0)
+              .map((s) => (
+                <Button
+                  key={s.id}
+                  variant={scope === s ? 'default' : 'outline'}
+                  size='sm'
+                  aria-pressed={scope === s}
+                  onClick={() => setFilter(scope === s ? 'all' : s.id)}
+                >
+                  {s.label}{' '}
+                  <span className='tabular-nums opacity-75'>
+                    {formatNumber(s.ids.length, locale)}
+                  </span>
+                </Button>
+              ))}
+          </div>
         </div>
       )}
       {props.priceError && (
@@ -965,6 +1143,9 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
                 <ProductRows
                   key={group.product.id}
                   group={group}
+                  offers={
+                    props.offers?.find((p) => p.id === group.product.id)?.models
+                  }
                   coverage={props.diagnostics?.get(group.product.id)}
                   onReview={props.onReview}
                   version={props.version}

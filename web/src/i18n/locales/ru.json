@@ -1,5 +1,13 @@
 {
   "translation": {
+    "No enabled route after disabling": "После отключения не останется активных маршрутов",
+    "Backup status unknown": "Статус резервного маршрута неизвестен",
+    "Reloading will discard unsaved changes.": "При обновлении несохранённые изменения будут потеряны.",
+    "Saved bindings changed or could not be verified. Reload before saving.": "Привязки изменены или недоступны для проверки. Обновите их перед сохранением.",
+    "No public quotes": "Нет публичных цен",
+    "Public quotes / configured": "Публичные цены / настройки открытых групп",
+    "No matching sync binding": "Нет соответствующей привязки синхронизации",
+    "Group, model or official model": "Группа, модель или официальное название",
     "Quotable": "С ценой",
     "Quotable / configured": "С ценой / настроено",
     "No models configured": "Нет настроенных моделей",

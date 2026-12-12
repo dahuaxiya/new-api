@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUpRight, GitBranch, KeyRound, Plus } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -69,14 +69,14 @@ import { getServerErrorMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { PublishedGroupDirectory } from './published-group-directory'
-import { quoteCoverage } from './quote-coverage'
+import { quoteCoverage, type ReviewHandler } from './quote-coverage'
 
 /** 入口只在中转站管理后台显示。会话切换时销毁包含未保存 Key 的表单。
  * @return 可管理的线路目录和编辑抽屉，其他用户不会渲染该入口。
  */
 export function RetailGroupLaunch({
   onReview,
-}: { onReview?: (section: 'pricing' | 'routes') => void } = {}) {
+}: { onReview?: ReviewHandler } = {}) {
   const { t } = useTranslation()
   const { status } = useStatus()
   const { user, session } = useAuthStore((s) => s.auth)
@@ -195,7 +195,7 @@ function productRouteLabel(
  * @return 供管理员检索的正式价表和路由。
  */
 function PublishedGroups(props: {
-  onReview?: (section: 'pricing' | 'routes') => void
+  onReview?: ReviewHandler
   identity: string
   onOpen: (trigger: HTMLElement, draft?: PublishedGroupEdit) => void
 }) {
@@ -210,6 +210,40 @@ function PublishedGroups(props: {
   const catalog = usePublicRetailCatalog(
     !!saved?.book.enabled && !query.isError
   )
+  // 广场按分钟轮询，管理页按需读取。只在观察到更高版本时追一次，避免异常响应触发请求循环。
+  const checked = useRef(0)
+  const version = catalog.data?.version ?? 0
+  const { refetch: readPrices } = query
+  const { refetch: readSupply } = supply
+  useEffect(() => {
+    if (
+      !saved?.book.enabled ||
+      !catalog.data?.enabled ||
+      catalog.isError ||
+      query.isError ||
+      query.isFetching ||
+      supply.isFetching ||
+      catalog.isFetching ||
+      version <= checked.current
+    ) {
+      return
+    }
+    checked.current = version
+    if (version > saved.version) void readPrices()
+    if (supply.data && version > supply.data.version) void readSupply()
+  }, [
+    saved,
+    version,
+    catalog.data?.enabled,
+    catalog.isError,
+    catalog.isFetching,
+    query.isError,
+    query.isFetching,
+    supply.isFetching,
+    supply.data,
+    readPrices,
+    readSupply,
+  ])
   const diagnostics = catalog.isError
     ? undefined
     : quoteCoverage(saved, catalog.data)
@@ -217,6 +251,8 @@ function PublishedGroups(props: {
     <PublishedGroupDirectory
       onReview={props.onReview}
       diagnostics={diagnostics}
+      offers={diagnostics ? catalog.data?.products : undefined}
+      refreshing={query.isFetching || supply.isFetching || catalog.isFetching}
       quoteUnavailable={
         !!saved?.book.enabled && !catalog.isFetching && !diagnostics
       }

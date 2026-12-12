@@ -40,7 +40,8 @@ import {
  */
 export function SupplyRouteTable(props: {
   state: RetailBindingState
-  bindings: RetailGroupBinding[]
+  rows: { binding: RetailGroupBinding; index: number }[]
+  filtered: boolean
   busy: boolean
   onFollowChange: (index: number, enabled: boolean) => void
 }) {
@@ -68,19 +69,24 @@ export function SupplyRouteTable(props: {
         </TableRow>
       </TableHeader>
       <TableBody>
-        {!props.bindings.length && (
+        {!props.rows.length && (
           <TableRow>
             <TableCell colSpan={4} className='gm-supply-empty'>
-              {t('No routes configured')}
+              {props.filtered
+                ? t('No matching sync binding')
+                : t('No routes configured')}
             </TableCell>
           </TableRow>
         )}
-        {props.bindings.map((binding, index) => {
+        {props.rows.map(({ binding, index }) => {
           // 展示名来自本次读取的同版绑定，保存仍使用原始 local_group。
           const name =
             state.binding_names?.[
               `${binding.channel_id}:${binding.local_group}`
             ] || binding.local_group
+          const observation = binding.follow_models
+            ? state.model_sync?.[`${binding.channel_id}:${binding.local_group}`]
+            : undefined
           const channel = channels.get(binding.channel_id)
           const key = keys.get(channel?.library_id ?? 0)
           const group = key?.upstream_group || binding.upstream_group
@@ -110,6 +116,25 @@ export function SupplyRouteTable(props: {
                   <small className='text-muted-foreground block font-normal'>
                     {binding.local_group}
                   </small>
+                )}
+                {observation?.failed && (
+                  <small className='text-destructive block'>
+                    {t('Refresh failed')}
+                  </small>
+                )}
+                {!!observation?.paused?.length && (
+                  <details className='text-destructive text-xs font-normal wrap-anywhere'>
+                    <summary className='cursor-pointer'>
+                      {t('Paused by model sync')}
+                    </summary>
+                    {observation.paused.join(', ')}
+                  </details>
+                )}
+                {!!observation?.pending?.length && (
+                  <details className='text-muted-foreground text-xs font-normal wrap-anywhere'>
+                    <summary className='cursor-pointer'>{t('Pending')}</summary>
+                    {observation.pending.join(', ')}
+                  </details>
                 )}
               </TableHead>
               <TableCell className='gm-supply-key'>

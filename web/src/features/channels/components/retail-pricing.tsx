@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { StaticDataTable } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Badge } from '@/components/ui/badge'
@@ -34,7 +35,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { refreshRetailCatalogs } from '@/features/channels/retail-catalog-cache'
-import { formatNumber } from '@/lib/format'
+import type { GroupReview } from '@/features/group-management/quote-coverage'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber, formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -58,6 +61,8 @@ import { RetailSupplies } from './retail-supplies'
  */
 export function RetailPricing(
   props: {
+    review?: GroupReview
+    onClearReview?: () => void
     section?: 'pricing' | 'routes'
     onSectionChange?: (section: 'pricing' | 'routes') => void
   } = {}
@@ -65,6 +70,8 @@ export function RetailPricing(
   const { t } = useTranslation()
   const client = useQueryClient()
   const [draftBase, setDraftBase] = useState<RetailPricingState | null>(null)
+  const [discard, setDiscard] = useState(false)
+  const [reload, setReload] = useState(0)
   const [staleDraft, setStaleDraft] = useState(false)
   const identity = useAuthStore(
     (s) => `${s.auth.user?.id}:${s.auth.session?.sid}`
@@ -82,9 +89,20 @@ export function RetailPricing(
     }
   }
   const editorState = draftBase ?? query.data
-  const serverTime = query.data?.server_time ?? 0
+  /** 仅在用户确认并读取成功后丢弃旧草稿。同版重读也需要清除表单与预览。 */
+  async function reloadPricing() {
+    const refreshed = await query.refetch()
+    if (refreshed.isSuccess) {
+      setStaleDraft(false)
+      setDraftBase(null)
+      setReload((n) => n + 1)
+    }
+    setDiscard(false)
+  }
   const needsRefresh =
-    staleDraft || (!!draftBase && draftBase.version !== query.data?.version)
+    staleDraft ||
+    query.isError ||
+    (!!draftBase && draftBase.version !== query.data?.version)
   return (
     <section aria-label={t('Rates and sync')} className='gm-rates min-w-0'>
       <Tabs
@@ -97,9 +115,19 @@ export function RetailPricing(
         className='space-y-3'
       >
         <TabsList>
-          <TabsTrigger value='routes'>{t('Supply routes')}</TabsTrigger>
+          <TabsTrigger value='routes'>{t('Sync bindings')}</TabsTrigger>
           <TabsTrigger value='pricing'>{t('Automatic pricing')}</TabsTrigger>
         </TabsList>
+        {props.review && (
+          <div className='bg-muted flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm wrap-anywhere'>
+            <strong>
+              {props.review.name} · {props.review.model}
+            </strong>
+            <Button size='sm' variant='outline' onClick={props.onClearReview}>
+              {t('Clear filters')}
+            </Button>
+          </div>
+        )}
         {/* Keep both drafts mounted when switching views; only explicit saves write changes. */}
         <TabsContent
           value='routes'
@@ -107,6 +135,7 @@ export function RetailPricing(
           className='space-y-3 data-hidden:hidden'
         >
           <RetailGroupBindings
+            review={props.review}
             key={identity}
             identity={identity}
             onSaved={() => {
@@ -143,60 +172,34 @@ export function RetailPricing(
               onRetry={() => void query.refetch()}
             />
           )}
-          {editorState && query.data && !query.isError && (
+          {editorState && (draftBase || !query.isError) && (
             <>
-              <Button
-                variant='ghost'
-                className='self-end'
-                disabled={query.isFetching}
-                onClick={async () => {
-                  const refreshed = await query.refetch()
-                  // Failed reads must keep old drafts blocked until committed economics are known.
-                  if (refreshed.isSuccess) {
-                    setStaleDraft(false)
-                    setDraftBase(null)
+              {query.data && !query.isError && (
+                <PriceBookDirectory
+                  state={query.data}
+                  target={props.review}
+                  refreshing={query.isFetching}
+                  refresh={() =>
+                    draftBase ? setDiscard(true) : void reloadPricing()
                   }
-                }}
-              >
-                {t('Refresh')}
-              </Button>
-              <p className='text-sm' role='status'>
-                {t(
-                  'Following official prices for {{count}} of {{total}} models',
-                  {
-                    count: query.data.book.models.filter(
-                      (m) =>
-                        m.price_mode === 'official' &&
-                        m.valid_until > serverTime
-                    ).length,
-                    total: query.data.book.models.length,
-                  }
-                )}
-              </p>
-              {query.data.book.models.some(
-                (m) =>
-                  m.price_mode !== 'official' || m.valid_until <= serverTime
-              ) && (
-                <details>
-                  <summary>{t('Models outside automatic pricing')}</summary>
-                  <p className='text-sm'>
-                    {query.data.book.models
-                      .filter(
-                        (m) =>
-                          m.price_mode !== 'official' ||
-                          m.valid_until <= serverTime
-                      )
-                      .map((m) => m.id)
-                      .join(', ')}
-                  </p>
-                </details>
+                />
               )}
+              <ConfirmDialog
+                open={discard}
+                onOpenChange={setDiscard}
+                title={t('Refresh')}
+                desc={t('Reloading will discard unsaved changes.')}
+                confirmText={t('Discard changes')}
+                destructive
+                isLoading={query.isFetching}
+                handleConfirm={() => void reloadPricing()}
+              />
               <details className='space-y-3'>
                 <summary className='cursor-pointer text-sm'>
                   {t('Manual price book settings')}
                 </summary>
                 <RetailPricingEditor
-                  key={`${identity}:${editorState.version}`}
+                  key={`${identity}:${editorState.version}:${reload}`}
                   state={editorState}
                   staleDraft={needsRefresh}
                   onSaved={() => {
@@ -215,6 +218,150 @@ export function RetailPricing(
           )}
         </TabsContent>
       </Tabs>
+    </section>
+  )
+}
+
+/** 从正式价表反查每个模型覆盖的分组。只说明基础有效期，实际能否报价以分组目录为准。
+ * @param props 正式版本、异常跳转目标和显式刷新操作。
+ * @return 可搜索的模型基价目录，不读取正在编辑的 JSON。
+ */
+function PriceBookDirectory(props: {
+  state: RetailPricingState
+  target?: GroupReview
+  refreshing: boolean
+  refresh: () => void
+}) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const [term, setTerm] = useState('')
+  const [scope, setScope] = useState<'expired' | 'manual' | 'all'>('all')
+  const { book, server_time: now } = props.state
+  const consumers = new Map<string, string[]>()
+  for (const p of book.products) {
+    // 同一分组的主备线路只计一次；保留受限分组和已下架配置，方便判断改价影响。
+    for (const id of new Set(p.routes.flatMap((r) => Object.keys(r.models)))) {
+      let suffix = p.public ? '' : t('Restricted access')
+      if (p.withdrawn) suffix = t('Withdrawn')
+      const names = consumers.get(id) ?? []
+      names.push(suffix ? `${p.name} (${suffix})` : p.name)
+      consumers.set(id, names)
+    }
+  }
+  const search = term.trim().toLowerCase()
+  const rows = book.models.map((m) => ({
+    model: m,
+    groups: consumers.get(m.id) ?? [],
+    expired: m.valid_until <= now,
+  }))
+  const matching = rows.filter(({ model, groups, expired }) =>
+    props.target
+      ? model.id === props.target.model
+      : (scope !== 'expired' || expired) &&
+        (scope !== 'manual' || expired || model.price_mode !== 'official') &&
+        [model.id, model.official_model, ...groups].some((v) =>
+          v?.toLowerCase().includes(search)
+        )
+  )
+  return (
+    <section className='space-y-3 rounded-xl border p-4'>
+      <div className='flex flex-wrap items-center justify-between gap-2'>
+        <h3 className='font-semibold'>
+          {t('Base Price')} · {t('Price version')} {props.state.version}
+        </h3>
+        <Button
+          size='sm'
+          variant='outline'
+          disabled={props.refreshing}
+          onClick={props.refresh}
+        >
+          {t('Refresh')}
+        </Button>
+      </div>
+      <p className='text-muted-foreground text-sm' role='status'>
+        {t('Following official prices for {{count}} of {{total}} models', {
+          count: rows.filter(
+            (r) =>
+              r.model.price_mode === 'official' && r.model.valid_until > now
+          ).length,
+          total: rows.length,
+        })}
+      </p>
+      {!props.target && (
+        <div className='flex flex-wrap items-center gap-2'>
+          <Input
+            className='max-w-xs'
+            type='search'
+            aria-label={t('Search models')}
+            placeholder={t('Group, model or official model')}
+            value={term}
+            onChange={(e) => setTerm(e.target.value)}
+          />
+          <Button
+            variant={scope === 'expired' ? 'default' : 'outline'}
+            aria-pressed={scope === 'expired'}
+            onClick={() => setScope(scope === 'expired' ? 'all' : 'expired')}
+          >
+            {t('Base price expired')} ·{' '}
+            {formatNumber(rows.filter((r) => r.expired).length, locale)}
+          </Button>
+          <Button
+            variant={scope === 'manual' ? 'default' : 'outline'}
+            aria-pressed={scope === 'manual'}
+            onClick={() => setScope(scope === 'manual' ? 'all' : 'manual')}
+          >
+            {t('Models outside automatic pricing')}
+          </Button>
+        </div>
+      )}
+      <StaticDataTable
+        className='max-h-[45vh] overflow-auto'
+        tableProps={{ 'aria-label': t('Model prices') }}
+        data={matching}
+        getRowKey={(r) => r.model.id}
+        emptyContent={t('No results found')}
+        columns={[
+          {
+            id: 'model',
+            header: t('Model'),
+            cell: ({ model }) => (
+              <div className='max-w-72 font-medium wrap-anywhere whitespace-normal'>
+                {model.id}
+                {model.official_model !== model.id && (
+                  <small className='text-muted-foreground block'>
+                    {model.official_model}
+                  </small>
+                )}
+              </div>
+            ),
+          },
+          {
+            id: 'source',
+            header: t('Price source'),
+            cell: ({ model }) =>
+              model.price_mode === 'official' ? t('Official') : t('Custom'),
+          },
+          {
+            id: 'expiry',
+            header: t('Expires at'),
+            cell: ({ model, expired }) => (
+              <span className={expired ? 'text-destructive' : ''}>
+                {expired && `${t('Expired')} · `}
+                {formatTimestampToDate(model.valid_until)}
+              </span>
+            ),
+          },
+          {
+            id: 'groups',
+            header: t('Call group'),
+            cell: ({ groups }) => (
+              <div className='max-w-md wrap-anywhere whitespace-normal'>
+                {groups.join(', ') || '—'}
+              </div>
+            ),
+          },
+        ]}
+      />
     </section>
   )
 }

@@ -34,6 +34,7 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { LinkedAccountGroups } from './linked-group-names'
+import type { GroupReview } from './quote-coverage'
 import { RetailGroupLaunch } from './retail-group-launch'
 
 import './group-management.css'
@@ -98,6 +99,8 @@ export function GroupWorkspace(props: {
 }) {
   const { t } = useTranslation()
   const { tab } = props
+  // 定位条件只在当前管理员的工作区内生效，不能通过切换页签销毁编辑器草稿。
+  const [review, setReview] = useState<GroupReview>()
   const [visited, setVisited] = useState<readonly GroupTab[]>([tab])
   // URL 也能通过旧书签或后退改变，不能只在按钮点击时登记已打开的页签。
   if (!visited.includes(tab)) setVisited([...visited, tab])
@@ -143,7 +146,10 @@ export function GroupWorkspace(props: {
       >
         {visited.includes('routes') && (
           <RetailGroupLaunch
-            onReview={(section) => props.onTabChange('rates', section)}
+            onReview={(section, target) => {
+              setReview(target)
+              props.onTabChange('rates', section)
+            }}
           />
         )}
       </TabsContent>
@@ -163,6 +169,8 @@ export function GroupWorkspace(props: {
       >
         {visited.includes('rates') && (
           <RetailPricing
+            review={review}
+            onClearReview={() => setReview(undefined)}
             section={props.section}
             onSectionChange={(section) => props.onTabChange('rates', section)}
           />

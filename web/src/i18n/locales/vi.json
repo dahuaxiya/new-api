@@ -1,5 +1,13 @@
 {
   "translation": {
+    "No enabled route after disabling": "Không còn tuyến bật sau khi tắt",
+    "Backup status unknown": "Chưa rõ trạng thái tuyến dự phòng",
+    "Reloading will discard unsaved changes.": "Tải lại sẽ bỏ các thay đổi chưa lưu.",
+    "Saved bindings changed or could not be verified. Reload before saving.": "Liên kết đã thay đổi hoặc không thể xác minh. Hãy tải lại trước khi lưu.",
+    "No public quotes": "Không có giá công khai",
+    "Public quotes / configured": "Báo giá công khai / cấu hình nhóm công khai",
+    "No matching sync binding": "Không có liên kết đồng bộ phù hợp",
+    "Group, model or official model": "Nhóm, mô hình hoặc tên chính thức",
     "Quotable": "Có báo giá",
     "Quotable / configured": "Có giá / đã cấu hình",
     "No models configured": "Chưa cấu hình mô hình",

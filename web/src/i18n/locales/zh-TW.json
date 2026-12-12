@@ -1,5 +1,13 @@
 {
   "translation": {
+    "No enabled route after disabling": "停用後將沒有已啟用線路",
+    "Backup status unknown": "備用線路狀態未知",
+    "Reloading will discard unsaved changes.": "重新載入會捨棄尚未儲存的修改。",
+    "Saved bindings changed or could not be verified. Reload before saving.": "綁定已更新或暫時無法核對。草稿已保留，儲存前請重新載入綁定。",
+    "No public quotes": "廣場無報價",
+    "Public quotes / configured": "廣場報價數 / 公開組設定數",
+    "No matching sync binding": "此線路沒有對應的同步綁定",
+    "Group, model or official model": "搜尋分組、模型或官方模型名稱",
     "Quotable": "可報價",
     "Quotable / configured": "可報價 / 已設定",
     "No models configured": "未設定模型",
