@@ -35,6 +35,35 @@ func RetailGroupListing(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": result})
 }
 
+// DeleteRetailGroup 先预览影响数量，确认后按原版本删除已下架的调用分组。
+func DeleteRetailGroup(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
+	var input struct {
+		ProductID    string `json:"product_id"`
+		Version      int64  `json:"expected_version"`
+		ReviewedKeys *int   `json:"reviewed_keys"`
+	}
+	if !common.IsRetailSite() || c.ShouldBindJSON(&input) != nil {
+		retailPricingManagementError(c, retailprice.ErrConfig)
+		return
+	}
+	result, err := model.ReviewRetailGroupDeletion(c.Request.Context(), input.ProductID, input.Version, input.ReviewedKeys, c.GetInt("id"))
+	switch err {
+	case nil:
+		c.JSON(http.StatusOK, gin.H{"success": true, "data": result})
+	case model.ErrRetailGroupStillListed:
+		common.ApiError(c, common.NewMessage("Withdraw the group before deleting it"))
+	case model.ErrRetailGroupHasKeys:
+		common.ApiError(c, common.NewMessage("Move the bound API Keys to another group before deleting"))
+	case model.ErrRetailGroupShared:
+		common.ApiError(c, common.NewMessage("Another product still uses this group's supply bindings"))
+	case model.ErrRetailGroupLastProduct:
+		common.ApiError(c, common.NewMessage("The pricing book must retain at least one product"))
+	default:
+		retailPricingManagementError(c, err)
+	}
+}
+
 // GetRetailPricingAdmin 返回管理员的正式价表、账号分组和同一版本的售价倍率；不改动价表或权限。
 func GetRetailPricingAdmin(c *gin.Context) {
 	book, version, err := model.GetRetailPriceBook()

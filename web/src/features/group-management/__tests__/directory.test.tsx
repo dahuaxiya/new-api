@@ -183,7 +183,9 @@ it('restores the directory after an empty search and finds a Key by its inventor
   expect(screen.getByRole('rowheader', { name: 'claude-normal' })).toBeVisible()
   fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
   expect(
-    screen.getByRole('rowheader', { name: /private-preview.*Restricted access/ })
+    screen.getByRole('rowheader', {
+      name: /private-preview.*Restricted access/,
+    })
   ).toBeVisible()
 })
 
@@ -348,6 +350,47 @@ it.each([false, true])(
     expect(success).not.toHaveBeenCalled()
     expect(post).toHaveBeenCalledOnce()
     expect(backup).not.toBeChecked()
+  }
+)
+
+/** 已下架分组可预览删除，仍有用户 Key 时不可确认。 */
+it.each([0, 2])(
+  'checks %i existing Keys before deleting a withdrawn group',
+  async (keys) => {
+    const product = { ...book.products[0], withdrawn: true }
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { keys, version: 7 } },
+    })
+    renderDirectory(
+      <PublishedGroupDirectory
+        {...props}
+        book={{ ...book, products: [product] }}
+        version={7}
+      />
+    )
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Delete group · claude-normal' })
+    )
+    const dialog = screen.getByRole('alertdialog')
+    const confirm = within(dialog).getByRole('button', { name: 'Delete group' })
+    await waitFor(() =>
+      expect(dialog).not.toHaveTextContent('Checking affected API Keys')
+    )
+    if (keys > 0) {
+      expect(confirm).toBeDisabled()
+      expect(post).toHaveBeenCalledOnce()
+      return
+    }
+    fireEvent.click(confirm)
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
+    expect(post).toHaveBeenLastCalledWith(
+      '/api/retail/admin/pricing/group-deletion',
+      {
+        product_id: product.id,
+        expected_version: 7,
+        reviewed_keys: 0,
+      }
+    )
   }
 )
 

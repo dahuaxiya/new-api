@@ -576,6 +576,17 @@ export async function reviewRetailGroupListing(input: {
   ).data
 }
 
+/** 预览现存 Key 数；确认时提交同一版的预览结果以删除分组。 */
+export async function reviewRetailGroupDeletion(input: {
+  product_id: string
+  expected_version: number
+  reviewed_keys?: number
+}): Promise<{ keys: number; version: number }> {
+  return requireServerSuccess(
+    (await api.post('/api/retail/admin/pricing/group-deletion', input)).data
+  ).data
+}
+
 /** Summarize the effective sale factors across all offers visible to the caller.
  * @param product Complete catalog group, before any model or modality filter.
  * @return A multiplier or range, or undefined when a quote is missing.

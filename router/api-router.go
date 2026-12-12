@@ -49,6 +49,7 @@ func SetApiRouter(router *gin.Engine) {
 		retailAdmin.PUT("/pricing/group-factor", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("retail-pricing"), controller.SetRetailGroupFactor)
 		retailAdmin.PUT("/pricing/group-name", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("retail-pricing"), controller.RenameRetailGroup)
 		retailAdmin.POST("/pricing/group-listing", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("retail-pricing"), controller.RetailGroupListing)
+		retailAdmin.POST("/pricing/group-deletion", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("retail-pricing"), controller.DeleteRetailGroup)
 		retailAdmin.PUT("/pricing", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("retail-pricing"), controller.PutRetailPricingAdmin)
 		retailAdmin.POST("/pricing/rates", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("retail-pricing"), controller.ImportRetailRates)
 		retailUser := apiRouter.Group("/retail", middleware.UserAuth(), middleware.DisableCache())

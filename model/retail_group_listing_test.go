@@ -36,12 +36,15 @@ func TestRetailGroupListingDatabases(t *testing.T) {
 			version, err := PublishRetailPriceBook(0, book, nil, 1)
 			require.NoError(t, err)
 
+			var existingID int
 			for _, name := range []string{"existing", "deleted"} {
 				token := Token{UserId: 1, Key: name, ServiceMode: TokenServiceRetail}
 				require.NoError(t, db.Create(&token).Error)
 				require.NoError(t, db.Create(&RetailKeyPricePolicy{TokenID: token.Id, UserID: 1, Payload: `{"product_id":"standard"}`}).Error)
 				if name == "deleted" {
 					require.NoError(t, db.Delete(&token).Error)
+				} else {
+					existingID = token.Id
 				}
 			}
 			ctx := context.Background()
@@ -80,6 +83,45 @@ func TestRetailGroupListingDatabases(t *testing.T) {
 			current, _, err = GetRetailPriceBook()
 			require.NoError(t, err)
 			require.True(t, current.Products[0].AllowsGroup("default"))
+
+			_, err = ReviewRetailGroupDeletion(ctx, "standard", restored.Version, nil, 1)
+			require.ErrorIs(t, err, ErrRetailGroupStillListed)
+			withdrawn, err := ReviewRetailGroupListing(ctx, "standard", restored.Version, true, &count, 1)
+			require.NoError(t, err)
+			preview, err = ReviewRetailGroupDeletion(ctx, "standard", withdrawn.Version, nil, 1)
+			require.NoError(t, err)
+			require.Equal(t, 2, preview.Keys)
+			_, err = ReviewRetailGroupDeletion(ctx, "standard", withdrawn.Version, &preview.Keys, 1)
+			require.ErrorIs(t, err, ErrRetailGroupHasKeys)
+			move := db.Model(&RetailKeyPricePolicy{}).Where("token_id IN ?", []int{existingID, token.Id}).
+				Update("payload", `{"product_id":"second"}`)
+			require.NoError(t, move.Error)
+			require.EqualValues(t, 2, move.RowsAffected)
+			version, err = mutateRetailPriceBook(ctx, withdrawn.Version, 1, false, func(current *retailprice.Book) error {
+				current.GroupBindings = []retailprice.GroupBinding{
+					{LocalGroup: "standard", ChannelID: 101, UpstreamGroup: "shared"},
+					{LocalGroup: "second", ChannelID: 101, UpstreamGroup: "shared"},
+				}
+				current.CredentialGroups = map[int]string{101: "shared"}
+				return nil
+			})
+			require.NoError(t, err)
+			preview, err = ReviewRetailGroupDeletion(ctx, "standard", version, nil, 1)
+			require.NoError(t, err)
+			require.Zero(t, preview.Keys)
+			deleted, err := ReviewRetailGroupDeletion(ctx, "standard", version, &preview.Keys, 1)
+			require.NoError(t, err)
+			require.Equal(t, version+1, deleted.Version)
+			current, _, err = GetRetailPriceBook()
+			require.NoError(t, err)
+			require.Equal(t, "second", current.Products[0].ID)
+			require.Len(t, current.Products, 1)
+			require.Len(t, current.GroupBindings, 1)
+			require.Equal(t, "second", current.GroupBindings[0].LocalGroup)
+			require.Equal(t, "shared", current.CredentialGroups[101])
+			prior = RetailPriceVersion{}
+			require.NoError(t, db.First(&prior, "version = ?", version).Error)
+			require.Contains(t, prior.Payload, `"local_group":"standard"`)
 		})
 	}
 }
