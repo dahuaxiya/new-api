@@ -1,21 +1,3 @@
-/*
-Copyright (C) 2023-2026 QuantumNous
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU Affero General Public License as
-published by the Free Software Foundation, either version 3 of the
-License, or (at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-GNU Affero General Public License for more details.
-
-You should have received a copy of the GNU Affero General Public License
-along with this program. If not, see <https://www.gnu.org/licenses/>.
-
-For commercial licensing, please contact support@quantumnous.com
-*/
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronRight, KeyRound, RefreshCw, Route, Search } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
@@ -38,6 +20,25 @@ import {
 } from '@/components/ui/input-group'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { RetailSupplies } from '@/features/channels/components/retail-supplies'
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { refreshRetailCatalogs } from '@/features/channels/retail-catalog-cache'
 import type { RetailBindingChannel } from '@/features/channels/retail-pricing-api'
 import { api } from '@/lib/api'
 import {
@@ -226,6 +227,7 @@ export function InventoryPanel({ identity }: { identity: string }) {
   }
   /** 各入口共享服务端状态；保存后使本会话下其他表单的读取缓存失效。 */
   async function refresh() {
+    void refreshRetailCatalogs(cache)
     await Promise.all(
       [
         'upstream-keys',

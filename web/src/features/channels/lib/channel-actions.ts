@@ -1,3 +1,7 @@
+import type { QueryClient } from '@tanstack/react-query'
+import i18next from 'i18next'
+import { toast } from 'sonner'
+
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -16,10 +20,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { QueryClient } from '@tanstack/react-query'
-import i18next from 'i18next'
-import { toast } from 'sonner'
-
+import { refreshRetailCatalogs } from '@/features/channels/retail-catalog-cache'
 import { handleServerError } from '@/lib/handle-server-error'
 import { getServerMessage } from '@/lib/server-error-message'
 
@@ -56,6 +57,16 @@ export const channelsQueryKeys = {
     [...channelsQueryKeys.lists(), params] as const,
   details: () => [...channelsQueryKeys.all, 'detail'] as const,
   detail: (id: number) => [...channelsQueryKeys.details(), id] as const,
+}
+
+/** 渠道变更可能同时改变可用线路和报价，按已有查询刷新，普通站点不发起零售请求。
+ * @param client 页面持有的查询客户端；无界面调用时跳过刷新。
+ */
+function refreshChannelRoutes(client?: QueryClient) {
+  if (!client) return
+  void client.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+  void client.invalidateQueries({ queryKey: ['retail-group-bindings'] })
+  void refreshRetailCatalogs(client)
 }
 
 function getChannelTestResponseTime(
@@ -128,7 +139,7 @@ export async function handleEnableChannel(
     const response = await updateChannelStatus(id, CHANNEL_STATUS.ENABLED)
     if (response.success) {
       toast.success(i18next.t(SUCCESS_MESSAGES.ENABLED))
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      refreshChannelRoutes(queryClient)
       onSuccess?.()
     } else {
       handleServerError(response, i18next.t(ERROR_MESSAGES.UPDATE_FAILED))
@@ -153,7 +164,7 @@ export async function handleDisableChannel(
     )
     if (response.success) {
       toast.success(i18next.t(SUCCESS_MESSAGES.DISABLED))
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      refreshChannelRoutes(queryClient)
       onSuccess?.()
     } else {
       handleServerError(response, i18next.t(ERROR_MESSAGES.UPDATE_FAILED))
@@ -191,7 +202,7 @@ export async function handleDeleteChannel(
     const response = await deleteChannel(id)
     if (response.success) {
       toast.success(i18next.t(SUCCESS_MESSAGES.DELETED))
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      refreshChannelRoutes(queryClient)
       onSuccess?.()
     } else {
       handleServerError(response, i18next.t(ERROR_MESSAGES.DELETE_FAILED))
@@ -223,7 +234,7 @@ export async function handleUpdateChannelField(
           value,
         })
       )
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      refreshChannelRoutes(queryClient)
       onSuccess?.()
     } else {
       handleServerError(response, i18next.t(ERROR_MESSAGES.UPDATE_FAILED))
@@ -257,7 +268,7 @@ export async function handleUpdateTagField(
           tag,
         })
       )
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      refreshChannelRoutes(queryClient)
       onSuccess?.()
     } else {
       handleServerError(response, i18next.t(ERROR_MESSAGES.UPDATE_FAILED))
@@ -358,7 +369,7 @@ export async function handleCopyChannel(
     const response = await copyChannel(id, params)
     if (response.success) {
       toast.success(i18next.t(SUCCESS_MESSAGES.COPIED))
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      refreshChannelRoutes(queryClient)
       onSuccess?.(response.data?.id ?? 0)
     } else {
       handleServerError(response, i18next.t('Failed to copy channel'))
@@ -393,7 +404,7 @@ export async function handleBatchDelete(
           count: response.data || ids.length,
         })
       )
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      refreshChannelRoutes(queryClient)
       onSuccess?.(response.data || ids.length)
     } else {
       handleServerError(response, i18next.t(ERROR_MESSAGES.DELETE_FAILED))
@@ -425,7 +436,7 @@ export async function handleBatchEnable(
       toast.success(
         i18next.t('{{count}} channel(s) enabled', { count: successCount })
       )
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      refreshChannelRoutes(queryClient)
       onSuccess?.()
     }
 
@@ -466,7 +477,7 @@ export async function handleBatchDisable(
       toast.success(
         i18next.t('{{count}} channel(s) disabled', { count: successCount })
       )
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      refreshChannelRoutes(queryClient)
       onSuccess?.()
     }
 
@@ -502,7 +513,7 @@ export async function handleBatchSetTag(
     const response = await batchSetChannelTag({ ids, tag })
     if (response.success) {
       toast.success(i18next.t(SUCCESS_MESSAGES.TAG_SET))
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      refreshChannelRoutes(queryClient)
       onSuccess?.()
     } else {
       handleServerError(response, i18next.t('Failed to set tag'))
@@ -530,7 +541,7 @@ export async function handleEnableTagChannels(
       toast.success(
         i18next.t('Enabled all channels with tag: {{tag}}', { tag })
       )
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      refreshChannelRoutes(queryClient)
       onSuccess?.()
     } else {
       handleServerError(response, i18next.t('Failed to enable tag channels'))
@@ -554,7 +565,7 @@ export async function handleDisableTagChannels(
       toast.success(
         i18next.t('Disabled all channels with tag: {{tag}}', { tag })
       )
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      refreshChannelRoutes(queryClient)
       onSuccess?.()
     } else {
       handleServerError(response, i18next.t('Failed to disable tag channels'))
@@ -583,7 +594,7 @@ export async function handleDeleteAllDisabled(
           count: response.data || 0,
         })
       )
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      refreshChannelRoutes(queryClient)
       onSuccess?.(response.data || 0)
     } else {
       handleServerError(
@@ -615,7 +626,7 @@ export async function handleFixAbilities(
           }
         )
       )
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      refreshChannelRoutes(queryClient)
       onSuccess?.(response.data)
     } else {
       handleServerError(
@@ -643,7 +654,7 @@ export async function handleTestAllChannels(
           'Testing all enabled channels started. Please refresh to see results.'
         )
       )
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      refreshChannelRoutes(queryClient)
       onSuccess?.()
     } else {
       handleServerError(
@@ -671,7 +682,7 @@ export async function handleUpdateAllBalances(
           'Updating all channel balances. This may take a while. Please refresh to see results.'
         )
       )
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      refreshChannelRoutes(queryClient)
       onSuccess?.()
     } else {
       handleServerError(response, i18next.t('Failed to update all balances'))

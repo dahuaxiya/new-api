@@ -14,7 +14,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// GetRetailGroupBindings supplies safe selector options and the committed sync state to root sessions.
+// GetRetailGroupBindings 返回同一版绑定、展示名和同步状态；写入仍使用原始绑定标识。
+// @param c 已鉴权的超级管理员请求。
 func GetRetailGroupBindings(c *gin.Context) {
 	book, version, err := model.GetRetailPriceBook()
 	if err != nil {
@@ -85,6 +86,7 @@ func GetRetailGroupBindings(c *gin.Context) {
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{
+		"binding_names":        model.RetailBindingNames(book),
 		"model_tariff_choices": choices, "inventory_keys": keys,
 		"rate_source_channels": sources, "rate_site_by_channel": book.RateSiteByChannel, "rate_channels": rateChannels, "site_feeds": book.SiteFeeds,
 		"credential_groups": book.RegisteredGroups(), "version": version, "bindings": book.GroupBindings, "model_sync": book.ModelSync, "sync": book.PublicRateSync,

@@ -114,6 +114,16 @@ export function RetailGroupBindings(props: {
   )
 }
 
+/** 读取快照的秒级时间，排除未设置和超出浏览器时间范围的值。
+ * @param seconds 上游返回的 Unix 秒数。
+ * @return 可用于展示的日期，无法核实则不展示。
+ */
+function snapshotDate(seconds?: number) {
+  if (!seconds || seconds <= 0) return
+  const date = new Date(seconds * 1000)
+  return Number.isFinite(date.getTime()) ? date : undefined
+}
+
 /** 独立保留当前版本的毛利和跟随草稿，显式保存前不改动绑定。
  * @param props 已发布的配置快照、管理员身份及保存和重载回调。
  * @return 当前库存的供货线路和同步策略；旧版接口使用兼容编辑器。
@@ -245,16 +255,34 @@ function BindingEditor(props: {
     meta: { errorToast: false },
   })
   const committed = props.state.sync.snapshot
+  // 旧快照可能没有完整时间。无效时间仅隐藏对应标签，不能中断整个同步面板。
+  const fetchedAt = snapshotDate(committed?.fetched_at)
   // Saving re-reads the feed on the server; an earlier preview must not hide that newer result.
   const source =
     committed && committed.fetched_at >= (feed.data?.fetched_at ?? 0)
       ? committed
       : (feed.data ?? committed)
+  const updatedAt = snapshotDate(source?.updated_at)
+  // 只比较保存契约中的字段：服务端可省略 false，也不保证 JSON 字段顺序。
+  // 未修改时必须允许立即同步，不能要求管理员先提交一次无效改动。
+  const savedBindings = props.state.bindings ?? []
   const changed =
     supplyEdits.length > 0 ||
-    JSON.stringify(mapping) !== JSON.stringify(props.state.bindings ?? []) ||
+    mapping.length !== savedBindings.length ||
+    mapping.some((row, index) => {
+      const saved = savedBindings[index]
+      return (
+        row.local_group !== saved.local_group ||
+        row.channel_id !== saved.channel_id ||
+        row.upstream_group !== saved.upstream_group ||
+        !!row.follow_models !== !!saved.follow_models
+      )
+    }) ||
     enabled !== props.state.sync.enabled ||
-    JSON.stringify(salePolicy) !== JSON.stringify(initialPolicy)
+    salePolicy.margin_bps !== initialPolicy.margin_bps ||
+    salePolicy.receipt_ratio !== initialPolicy.receipt_ratio ||
+    salePolicy.fee_bps !== initialPolicy.fee_bps ||
+    salePolicy.buffer_bps !== initialPolicy.buffer_bps
   const incomplete = bindings.some(
     (row) => !row.local_group || !row.channel_id || !row.upstream_group
   )
@@ -918,13 +946,11 @@ function BindingEditor(props: {
               label={t(syncLabel)}
             />
           </div>
-          {!!committed?.fetched_at && (
+          {fetchedAt && (
             <p>
               {t('Last successful read')} ·{' '}
-              <time
-                dateTime={new Date(committed.fetched_at * 1000).toISOString()}
-              >
-                {dateFormat.format(new Date(committed.fetched_at * 1000))}
+              <time dateTime={fetchedAt.toISOString()}>
+                {dateFormat.format(fetchedAt)}
               </time>
             </p>
           )}
@@ -934,7 +960,9 @@ function BindingEditor(props: {
             disabled={!changed || !valid || mutation.isPending}
             onClick={() => setConfirm(true)}
           >
-            {t('Save bindings and margin')}
+            {props.state.inventory_keys
+              ? t('Save sync and margin settings')
+              : t('Save bindings and margin')}
           </Button>
           <Button
             variant='outline'
@@ -1057,7 +1085,11 @@ function BindingEditor(props: {
       )}
       <div className='gm-supply-list-head'>
         <div className='gm-heading-line'>
-          <h4>{t('Supply routes')}</h4>
+          <h4>
+            {props.state.inventory_keys
+              ? t('Sync bindings')
+              : t('Supply routes')}
+          </h4>
           <span className='gm-count'>{bindings.length}</span>
         </div>
         <div className='gm-supply-tools'>
@@ -1118,10 +1150,9 @@ function BindingEditor(props: {
               'Multipliers sync every minute and have no expiry. A failed sync or missing group pauses the affected routes.'
             )}
           </p>
-          {committed && (
+          {updatedAt && (
             <p className='text-muted-foreground text-xs'>
-              {t('Upstream update time')}:{' '}
-              {dateFormat.format(new Date(committed.updated_at * 1000))}
+              {t('Upstream update time')}: {dateFormat.format(updatedAt)}
             </p>
           )}
           <StaticDataTable
@@ -1147,10 +1178,20 @@ function BindingEditor(props: {
       <ConfirmDialog
         open={confirm}
         onOpenChange={setConfirm}
-        title={t('Save bindings and margin?')}
-        desc={t(
-          'Save supply credentials, model permissions, group bindings and margin together. Existing Keys stay unchanged when blank. This does not enable sales.'
-        )}
+        title={
+          props.state.inventory_keys
+            ? t('Save sync and margin settings')
+            : t('Save bindings and margin?')
+        }
+        desc={
+          props.state.inventory_keys
+            ? t(
+                'Only sync preferences and margin settings will change. Manage routes and inventory separately.'
+              )
+            : t(
+                'Save supply credentials, model permissions, group bindings and margin together. Existing Keys stay unchanged when blank. This does not enable sales.'
+              )
+        }
         confirmText={t('Confirm save')}
         disabled={!valid}
         isLoading={mutation.isPending}

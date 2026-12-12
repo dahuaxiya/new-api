@@ -76,6 +76,11 @@ export function SupplyRouteTable(props: {
           </TableRow>
         )}
         {props.bindings.map((binding, index) => {
+          // 展示名来自本次读取的同版绑定，保存仍使用原始 local_group。
+          const name =
+            state.binding_names?.[
+              `${binding.channel_id}:${binding.local_group}`
+            ] || binding.local_group
           const channel = channels.get(binding.channel_id)
           const key = keys.get(channel?.library_id ?? 0)
           const group = key?.upstream_group || binding.upstream_group
@@ -100,13 +105,22 @@ export function SupplyRouteTable(props: {
           return (
             <TableRow key={`${binding.local_group}/${binding.channel_id}`}>
               <TableHead scope='row' className='gm-supply-group'>
-                {binding.local_group}
+                {name}
+                {name !== binding.local_group && (
+                  <small className='text-muted-foreground block font-normal'>
+                    {binding.local_group}
+                  </small>
+                )}
               </TableHead>
               <TableCell className='gm-supply-key'>
                 <span>
                   {key?.name || channel?.name || `#${binding.channel_id}`}
                 </span>
                 <small>{group}</small>
+                <small>
+                  {key && `${t('Inventory Key')} #${key.id} · `}
+                  {t('Channel')} #{binding.channel_id}
+                </small>
               </TableCell>
               <TableCell className='gm-supply-rate'>
                 <span className='gm-narrow-label'>
@@ -120,7 +134,7 @@ export function SupplyRouteTable(props: {
                 </span>
                 {supportsRetailModelSync(channel) || binding.follow_models ? (
                   <Switch
-                    aria-label={`${t('Follow this supply group’s models')} · ${binding.local_group}`}
+                    aria-label={`${t('Follow this supply group’s models')} · ${name}`}
                     title={t(
                       'Every 10 minutes while sales are enabled. Missing prices need review; two complete reads confirm removals.'
                     )}

@@ -739,6 +739,7 @@ it('aligns each supply route with its own rate and eligible model-follow control
       data: {
         ...state,
         bindings: [local, other, unsupported],
+        binding_names: { '4:default': 'Public GPT' },
         inventory_keys: [
           {
             id: 1,
@@ -772,9 +773,10 @@ it('aligns each supply route with its own rate and eligible model-follow control
   const table = within(
     await screen.findByRole('table', { name: 'Supply routes' })
   )
-  const first = within(table.getByRole('row', { name: /default/ }))
+  const first = within(table.getByRole('row', { name: /Public GPT/ }))
+  expect(first.getByText(/Channel #4/)).toBeVisible()
   expect(first.getByText('0.24×')).toBeVisible()
-  expect(first.getByRole('switch', { name: /default/ })).not.toBeChecked()
+  expect(first.getByRole('switch', { name: /Public GPT/ })).not.toBeChecked()
   const second = within(table.getByRole('row', { name: /claude/ }))
   expect(second.getByText('Rate unavailable')).toBeVisible()
   const toggle = second.getByRole('switch', { name: /claude/ })
@@ -784,7 +786,7 @@ it('aligns each supply route with its own rate and eligible model-follow control
   expect(unknown.getByText('Not applicable')).toBeVisible()
   expect(unknown.queryByRole('switch')).toBeNull()
   fireEvent.click(
-    screen.getByRole('button', { name: 'Save bindings and margin' })
+    screen.getByRole('button', { name: 'Save sync and margin settings' })
   )
   fireEvent.click(screen.getByRole('button', { name: 'Confirm save' }))
   await waitFor(() =>
@@ -835,4 +837,55 @@ it('confirms the model and sends only a versioned enrollment', async () => {
       expected_version: 2,
     })
   )
+})
+
+/** 只改变字段顺序或显式传 false，不能让未修改的表单阻止立即同步。 */
+it('keeps sync available for reordered fields and an explicit false follow flag', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        ...state,
+        inventory_keys: [],
+        bindings: [
+          {
+            channel_id: 4,
+            upstream_group: 'pro',
+            local_group: 'default',
+            follow_models: false,
+          },
+        ],
+        sync: { enabled: true, snapshot: source },
+      },
+    },
+  })
+  mount()
+  expect(
+    await screen.findByRole('button', { name: 'Save sync and margin settings' })
+  ).toBeDisabled()
+  expect(
+    screen.getByRole('button', { name: 'Sync bound multipliers now' })
+  ).toBeEnabled()
+})
+
+/** 缺少可选的展示时间时保留操作入口，不能因为日期格式化失败而整页空白。 */
+it('keeps the sync panel usable when a snapshot timestamp is missing', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        ...state,
+        inventory_keys: [],
+        sync: {
+          enabled: false,
+          snapshot: { ...source, updated_at: undefined },
+        },
+      },
+    },
+  })
+  mount()
+  expect(
+    await screen.findByRole('button', { name: 'Load upstream groups' })
+  ).toBeVisible()
+  expect(screen.queryByText(/Upstream update time/)).toBeNull()
 })

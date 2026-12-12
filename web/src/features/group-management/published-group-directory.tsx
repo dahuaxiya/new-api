@@ -1,21 +1,3 @@
-/*
-Copyright (C) 2023-2026 QuantumNous
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU Affero General Public License as
-published by the Free Software Foundation, either version 3 of the
-License, or (at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-GNU Affero General Public License for more details.
-
-You should have received a copy of the GNU Affero General Public License
-along with this program. If not, see <https://www.gnu.org/licenses/>.
-
-For commercial licensing, please contact support@quantumnous.com
-*/
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { GitFork, KeyRound, Search, X } from 'lucide-react'
 import { useMemo, useRef, useState, type ReactNode } from 'react'
@@ -53,6 +35,25 @@ import {
   CHANNEL_STATUS_LABELS,
 } from '@/features/channels/constants'
 import { channelsQueryKeys } from '@/features/channels/lib/channel-actions'
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { refreshRetailCatalogs } from '@/features/channels/retail-catalog-cache'
 import {
   getRetailGroupBindings,
   reviewRetailGroupDeletion,
@@ -67,9 +68,13 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { RenameGroupButton } from './linked-group-names'
+import type { QuoteCoverage } from './quote-coverage'
 
 type Product = RetailPriceBook['products'][number]
 type DirectoryProps = {
+  diagnostics?: Map<string, QuoteCoverage>
+  quoteUnavailable?: boolean
+  onReview?: (tab: 'pricing' | 'routes') => void
   identity: string
   multipliers?: Record<string, string> | null
   book?: RetailPriceBook
@@ -124,6 +129,8 @@ function directoryGroups(book?: RetailPriceBook, supply?: RetailBindingState) {
         channelId: route.channel_id,
         keyId,
         keyName: key?.name,
+        channelName: channel?.name,
+        site: channel && channels.get(channel.site_id)?.name,
         upstream,
         status: channel?.status ?? CHANNEL_STATUS.UNKNOWN,
       }
@@ -221,12 +228,103 @@ function RouteSwitch(props: {
   )
 }
 
+/** 按分组展示广场报价覆盖，详情只列需要处理的模型。
+ * @param props 同版报价核对结果和工作区导航；无后台权限时不提供跳转。
+ * @return 只有存在缺价模型时才提供展开操作。
+ */
+function QuoteDetails(props: {
+  name: string
+  coverage: QuoteCoverage
+  onReview?: DirectoryProps['onReview']
+}) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const [open, setOpen] = useState(false)
+  const reasons = {
+    expired: t('Base price expired'),
+    paused: t('Paused by model sync'),
+    check: t('Check routes and purchase rates'),
+  }
+  const { quoted, total, missing } = props.coverage
+  const label = `${t('Quotable')} ${formatNumber(quoted, locale)} / ${formatNumber(total, locale)}`
+  if (!total) {
+    return (
+      <small className='text-destructive block'>
+        {t('No models configured')}
+      </small>
+    )
+  }
+  if (!missing.length) {
+    return (
+      <small className='text-muted-foreground block font-normal'>{label}</small>
+    )
+  }
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <Button
+            variant='link'
+            size='sm'
+            className='text-destructive h-auto p-0 text-xs underline decoration-dotted underline-offset-4'
+            aria-label={`${label} · ${props.name}`}
+          />
+        }
+      >
+        {label}
+      </PopoverTrigger>
+      <PopoverContent align='start' className='w-80 max-w-[90vw] p-3'>
+        <strong className='wrap-anywhere'>
+          {props.name} · {t('Quotable / configured')}
+        </strong>
+        <ul className='max-h-[45vh] space-y-2 overflow-y-auto'>
+          {missing.map(({ id, reason }) => (
+            <li
+              key={id}
+              className='flex flex-wrap justify-between gap-x-2 text-xs'
+            >
+              <span className='wrap-anywhere'>{id}</span>
+              <span className='text-muted-foreground'>{reasons[reason]}</span>
+            </li>
+          ))}
+        </ul>
+        {props.onReview && (
+          <div className='flex flex-wrap gap-2 border-t pt-2'>
+            <Button
+              variant='outline'
+              size='sm'
+              onClick={() => {
+                setOpen(false)
+                props.onReview?.('pricing')
+              }}
+            >
+              {t('Automatic pricing')}
+            </Button>
+            <Button
+              variant='outline'
+              size='sm'
+              onClick={() => {
+                setOpen(false)
+                props.onReview?.('routes')
+              }}
+            >
+              {t('Sync bindings')}
+            </Button>
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
+  )
+}
+
 /** 同一组的多条线路共享组名和编辑按钮，手机上每条线路的状态仍贴着自己的 Key。
  * @param props 商品、对应线路及操作入口。非公开或没有绑定组的商品仅展示。
  * @return 该商品的表格行组，空线路也保留商品。
  */
 function ProductRows(props: {
   group: GroupRow
+  coverage?: QuoteCoverage
+  onReview?: DirectoryProps['onReview']
   version?: number
   identity: string
   factor?: string
@@ -275,6 +373,13 @@ function ProductRows(props: {
                     />
                   )}
               </div>
+              {props.coverage && (
+                <QuoteDetails
+                  name={product.name}
+                  coverage={props.coverage}
+                  onReview={props.onReview}
+                />
+              )}
               {listingLabel && (
                 <small className='gm-listing'>{listingLabel}</small>
               )}
@@ -372,6 +477,14 @@ function ProductRows(props: {
               <span className='text-muted-foreground'>
                 {t('No routes configured')}
               </span>
+            )}
+            {route?.keyId && (
+              <div className='text-muted-foreground text-xs'>
+                {route.site && <span>{route.site} · </span>}
+                <span>
+                  {t('Channel')} #{route.channelId}
+                </span>
+              </div>
             )}
           </TableCell>
           <TableCell className='gm-upstream'>
@@ -476,6 +589,7 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [search, setSearch] = useState('')
+  const [issuesOnly, setIssuesOnly] = useState(false)
   const groups = useMemo(
     () => directoryGroups(props.book, props.supply),
     [props.book, props.supply]
@@ -507,10 +621,14 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
     },
     onSuccess: async (_, { target, reviewedKeys }) => {
       if (reviewedKeys === undefined) return
+      void refreshRetailCatalogs(client)
       await Promise.all(
-        [['retail-pricing'], ['retail-catalog'], ['studio'], statusKey].map(
-          (queryKey) => client.invalidateQueries({ queryKey })
-        )
+        [
+          ['retail-pricing'],
+          ['retail-key-library'],
+          ['upstream-keys'],
+          statusKey,
+        ].map((queryKey) => client.invalidateQueries({ queryKey }))
       )
       setListing(null)
       let message = t('Group withdrawn')
@@ -565,13 +683,12 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
       void client.invalidateQueries({ queryKey: statusKey, exact: true })
     },
     onSettled: () => {
+      void refreshRetailCatalogs(client)
       for (const key of [
         channelsQueryKeys.all,
         ['retail-supplies'],
         ['retail-key-library'],
         ['upstream-keys'],
-        ['retail-catalog'],
-        ['studio'],
       ]) {
         void client.invalidateQueries({ queryKey: key })
       }
@@ -596,21 +713,36 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
     },
   }
   const query = search.trim().toLowerCase()
+  const issues = new Set(
+    [...(props.diagnostics ?? [])]
+      .filter(([, row]) => !row.total || row.missing.length)
+      .map(([id]) => id)
+  )
+  // 数据刷新后所有问题已解决时，自动恢复完整目录，避免空列表看起来像没有上架过。
+  const filtering = issuesOnly && issues.size > 0
   const visible = groups.filter(
     ({ product, routes, sourceID, sourceKey }) =>
-      !query ||
-      [
-        product.name,
-        product.binding_group,
-        sourceID ? `#${sourceID}` : undefined,
-        sourceKey?.name,
-        sourceKey?.upstream_group,
-        ...routes.flatMap((line) => [
-          line.keyName,
-          line.upstream,
-          line.keyId ? `#${line.keyId}` : `#${line.channelId}`,
-        ]),
-      ].some((value) => value?.toLowerCase().includes(query))
+      (!filtering || issues.has(product.id)) &&
+      (!query ||
+        [
+          ...product.routes.flatMap((route) => Object.keys(route.models ?? {})),
+          product.rate_source_channel_id
+            ? `${t('Channel')} #${product.rate_source_channel_id}`
+            : undefined,
+          product.name,
+          product.binding_group,
+          sourceID ? `#${sourceID}` : undefined,
+          sourceKey?.name,
+          sourceKey?.upstream_group,
+          ...routes.flatMap((line) => [
+            line.keyName,
+            line.upstream,
+            line.channelName,
+            line.site,
+            `${t('Channel')} #${line.channelId}`,
+            line.keyId ? `Key #${line.keyId}` : undefined,
+          ]),
+        ].some((value) => value?.toLowerCase().includes(query)))
   )
   let supplyState: 'error' | 'loading' | 'ready' = props.supply
     ? 'ready'
@@ -737,7 +869,7 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 aria-label={t('Find a group or Key')}
-                placeholder={t('Find a group or Key')}
+                placeholder={t('Group, model, Key or channel')}
               />
               {search && (
                 <InputGroupAddon align='inline-end'>
@@ -761,6 +893,31 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
         )}
         <div className='gm-publish'>{props.publishButton}</div>
       </header>
+      {!props.priceError && props.quoteUnavailable && (
+        <div role='status' className='gm-notice'>
+          {t('Quotes could not be verified. Refresh both catalogs.')}
+          <Button size='sm' variant='outline' onClick={props.retryPrices}>
+            {t('Retry')}
+          </Button>
+        </div>
+      )}
+      {!props.priceError && issues.size > 0 && (
+        <div className='gm-notice flex-wrap'>
+          <span>
+            {t('Groups with missing quotes')}:{' '}
+            <strong>{formatNumber(issues.size, locale)}</strong> ·{' '}
+            {t('Quotable / configured')}
+          </span>
+          <Button
+            size='sm'
+            variant={filtering ? 'default' : 'outline'}
+            aria-pressed={filtering}
+            onClick={() => setIssuesOnly(!filtering)}
+          >
+            {t('Issues only')}
+          </Button>
+        </div>
+      )}
       {props.priceError && (
         <ErrorState
           title={t('Failed to load pricing')}
@@ -808,6 +965,8 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
                 <ProductRows
                   key={group.product.id}
                   group={group}
+                  coverage={props.diagnostics?.get(group.product.id)}
+                  onReview={props.onReview}
                   version={props.version}
                   controls={controls}
                   identity={props.identity}

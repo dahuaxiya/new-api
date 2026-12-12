@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { getRouteApi } from '@tanstack/react-router'
+import { getRouteApi, useLocation } from '@tanstack/react-router'
 import { KeyRound, Network, SlidersHorizontal, UsersRound } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -49,6 +49,7 @@ export function GroupManagement() {
   const { user, session } = useAuthStore((s) => s.auth)
   const { tab = 'routes' } = route.useSearch()
   const navigate = route.useNavigate()
+  const hash = useLocation({ select: (location) => location.hash })
   const hasRouting =
     status?.site_mode === 'retail' && user?.role === ROLE.SUPER_ADMIN
   return (
@@ -63,8 +64,13 @@ export function GroupManagement() {
             identity={`${user.id}:${session?.sid}`}
             settings={settings}
             tab={tab}
-            onTabChange={(next) =>
-              void navigate({ search: { tab: next }, resetScroll: false })
+            section={hash === 'pricing' ? 'pricing' : 'routes'}
+            onTabChange={(next, section) =>
+              void navigate({
+                search: { tab: next },
+                hash: section === 'pricing' ? 'pricing' : '',
+                resetScroll: false,
+              })
             }
           />
         ) : (
@@ -87,7 +93,8 @@ export function GroupWorkspace(props: {
   identity: string
   settings: BillingSettings
   tab: GroupTab
-  onTabChange: (tab: GroupTab) => void
+  section?: 'pricing' | 'routes'
+  onTabChange: (tab: GroupTab, section?: 'pricing' | 'routes') => void
 }) {
   const { t } = useTranslation()
   const { tab } = props
@@ -134,7 +141,11 @@ export function GroupWorkspace(props: {
         keepMounted
         className='min-w-0 data-hidden:hidden'
       >
-        {visited.includes('routes') && <RetailGroupLaunch />}
+        {visited.includes('routes') && (
+          <RetailGroupLaunch
+            onReview={(section) => props.onTabChange('rates', section)}
+          />
+        )}
       </TabsContent>
       <TabsContent
         value='keys'
@@ -150,7 +161,12 @@ export function GroupWorkspace(props: {
         keepMounted
         className='min-w-0 data-hidden:hidden'
       >
-        {visited.includes('rates') && <RetailPricing />}
+        {visited.includes('rates') && (
+          <RetailPricing
+            section={props.section}
+            onSectionChange={(section) => props.onTabChange('rates', section)}
+          />
+        )}
       </TabsContent>
       <TabsContent
         value='accounts'

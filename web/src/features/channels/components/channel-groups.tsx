@@ -16,35 +16,52 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useContext } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { BadgeListCell } from '@/components/data-table'
 import { GroupBadge } from '@/components/group-badge'
+import { ChannelRouteGroups } from '@/features/group-management/group-context'
 import { cn } from '@/lib/utils'
 
 import { splitChannelGroups } from '../lib'
 
-/**
- * Displays product and routing-only channel groups at different visual levels.
- *
- * They share one database field for compatibility, but mixing them in the same
- * badge row makes internal admission names look like purchasable products. The
- * component keeps both visible while giving readers an unambiguous hierarchy.
- *
- * @param props groups, sensitivity, mask text and card/table presentation
- * @return product badges plus a separate routing-only row
+/** 按渠道展示正式请求线路和原始配置标签。折叠态不向组件传入未遮罩的组名。
+ * @param props 当前渠道行、遮罩及卡片或表格布局。
+ * @return 原始标签与正式分组分开展示；非零售站保持通用行为。
  */
 export function ChannelGroups(props: {
+  channelId?: number
   groups: string
   sensitiveVisible: boolean
   maskedLabel: string
   variant: 'card' | 'table'
 }) {
   const { t } = useTranslation()
+  const routes = useContext(ChannelRouteGroups)
+  const names = routes?.get(props.channelId ?? 0) ?? []
   const { productGroups, routingGroups } = splitChannelGroups(props.groups)
 
-  if (productGroups.length === 0 && routingGroups.length === 0) {
+  if (
+    routes === undefined &&
+    productGroups.length === 0 &&
+    routingGroups.length === 0
+  ) {
     return <span className='text-muted-foreground text-sm'>-</span>
+  }
+
+  let routeBadges = <div>—</div>
+  if (!props.sensitiveVisible) routeBadges = <div>{props.maskedLabel}</div>
+  else if (routes === null) routeBadges = <div>{t('Unavailable')}</div>
+  else if (names.length) {
+    routeBadges = (
+      <BadgeListCell
+        expandable
+        items={[...new Set(names)].map((name) => (
+          <GroupBadge key={name} group={name} size='sm' />
+        ))}
+      />
+    )
   }
 
   const productBadges = productGroups.map((group) => (
@@ -63,6 +80,19 @@ export function ChannelGroups(props: {
         props.variant === 'card' ? 'gap-1.5' : 'gap-1'
       )}
     >
+      {routes !== undefined && (
+        <div className='space-y-1 text-xs'>
+          <span className='text-muted-foreground'>
+            {t('Call group routes')}
+          </span>
+          {routeBadges}
+        </div>
+      )}
+      {routes !== undefined && productGroups.length > 0 && (
+        <span className='text-muted-foreground text-xs'>
+          {t('Channel tags')}
+        </span>
+      )}
       {productGroups.length > 0 &&
         (props.variant === 'card' ? (
           <div

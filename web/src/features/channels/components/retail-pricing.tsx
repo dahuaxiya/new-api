@@ -1,3 +1,20 @@
+import { zodResolver } from '@hookform/resolvers/zod'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useMemo, useState } from 'react'
+import { useForm, useWatch } from 'react-hook-form'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
+
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
+import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
+import { Textarea } from '@/components/ui/textarea'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -16,23 +33,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { zodResolver } from '@hookform/resolvers/zod'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
-import { useForm, useWatch } from 'react-hook-form'
-import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
-
-import { ConfirmDialog } from '@/components/confirm-dialog'
-import { ErrorState } from '@/components/error-state'
-import { LoadingState } from '@/components/loading-state'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Switch } from '@/components/ui/switch'
-import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
-import { Textarea } from '@/components/ui/textarea'
+import { refreshRetailCatalogs } from '@/features/channels/retail-catalog-cache'
 import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { useAuthStore } from '@/stores/auth-store'
@@ -55,7 +56,12 @@ import { RetailSupplies } from './retail-supplies'
 /** 分组页的倍率和同步配置。两种保存独立校验版本，切换视图保留尚未提交的价表草稿。
  * @return 供货绑定、倍率跟随及正式价表编辑区；只由中转站超级管理员挂载。
  */
-export function RetailPricing() {
+export function RetailPricing(
+  props: {
+    section?: 'pricing' | 'routes'
+    onSectionChange?: (section: 'pricing' | 'routes') => void
+  } = {}
+) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const [draftBase, setDraftBase] = useState<RetailPricingState | null>(null)
@@ -70,12 +76,8 @@ export function RetailPricing() {
   })
   /** 价表与绑定共享版本，发布后同时刷新广场、模型管理和限额，不覆盖未保存的草稿。 */
   function invalidateCatalog() {
-    for (const key of [
-      'pricing',
-      'public-retail-catalog',
-      'retail-catalog',
-      'retail-model-token-limits',
-    ]) {
+    void refreshRetailCatalogs(client)
+    for (const key of ['pricing', 'retail-key-library', 'upstream-keys']) {
       void client.invalidateQueries({ queryKey: [key] })
     }
   }
@@ -86,8 +88,11 @@ export function RetailPricing() {
   return (
     <section aria-label={t('Rates and sync')} className='gm-rates min-w-0'>
       <Tabs
-        defaultValue={
-          window.location.hash === '#pricing' ? 'pricing' : 'routes'
+        // 工作区会保留已访问页签。用当前路由控制选中项，避免再次跳转时仍停在旧页。
+        value={props.section}
+        defaultValue={props.section ? undefined : 'routes'}
+        onValueChange={(value) =>
+          props.onSectionChange?.(value === 'pricing' ? 'pricing' : 'routes')
         }
         className='space-y-3'
       >

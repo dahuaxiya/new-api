@@ -1,21 +1,3 @@
-/*
-Copyright (C) 2023-2026 QuantumNous
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU Affero General Public License as
-published by the Free Software Foundation, either version 3 of the
-License, or (at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-GNU Affero General Public License for more details.
-
-You should have received a copy of the GNU Affero General Public License
-along with this program. If not, see <https://www.gnu.org/licenses/>.
-
-For commercial licensing, please contact support@quantumnous.com
-*/
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUpRight, GitBranch, KeyRound, Plus } from 'lucide-react'
 import { useRef, useState } from 'react'
@@ -43,6 +25,25 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { fetchModels } from '@/features/channels/api'
 import { SellingPricePreview } from '@/features/channels/components/retail-pricing'
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { refreshRetailCatalogs } from '@/features/channels/retail-catalog-cache'
 import {
   getRetailGroupBindings,
   saveRetailSiteFeed,
@@ -56,6 +57,7 @@ import {
   type RetailLaunchReview,
   type RetailLaunchRoute,
 } from '@/features/channels/retail-pricing-api'
+import { usePublicRetailCatalog } from '@/features/pricing/hooks/use-public-retail-catalog'
 import {
   AddLibraryKey,
   EditLibraryKeyButton,
@@ -67,11 +69,14 @@ import { getServerErrorMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { PublishedGroupDirectory } from './published-group-directory'
+import { quoteCoverage } from './quote-coverage'
 
 /** 入口只在中转站管理后台显示。会话切换时销毁包含未保存 Key 的表单。
  * @return 可管理的线路目录和编辑抽屉，其他用户不会渲染该入口。
  */
-export function RetailGroupLaunch() {
+export function RetailGroupLaunch({
+  onReview,
+}: { onReview?: (section: 'pricing' | 'routes') => void } = {}) {
   const { t } = useTranslation()
   const { status } = useStatus()
   const { user, session } = useAuthStore((s) => s.auth)
@@ -85,6 +90,7 @@ export function RetailGroupLaunch() {
   return (
     <Sheet open={open} onOpenChange={setOpen}>
       <PublishedGroups
+        onReview={onReview}
         identity={`${user.id}:${session?.sid}`}
         onOpen={(trigger, draft) => {
           // 同一个抽屉由多行打开，关闭后焦点应回到刚才的行。
@@ -189,6 +195,7 @@ function productRouteLabel(
  * @return 供管理员检索的正式价表和路由。
  */
 function PublishedGroups(props: {
+  onReview?: (section: 'pricing' | 'routes') => void
   identity: string
   onOpen: (trigger: HTMLElement, draft?: PublishedGroupEdit) => void
 }) {
@@ -200,8 +207,19 @@ function PublishedGroups(props: {
     retry: false,
   })
   const saved = query.data
+  const catalog = usePublicRetailCatalog(
+    !!saved?.book.enabled && !query.isError
+  )
+  const diagnostics = catalog.isError
+    ? undefined
+    : quoteCoverage(saved, catalog.data)
   return (
     <PublishedGroupDirectory
+      onReview={props.onReview}
+      diagnostics={diagnostics}
+      quoteUnavailable={
+        !!saved?.book.enabled && !catalog.isFetching && !diagnostics
+      }
       identity={props.identity}
       book={saved?.book}
       version={saved?.version}
@@ -209,7 +227,10 @@ function PublishedGroups(props: {
       supply={supply.isError ? undefined : supply.data}
       priceError={query.isError}
       supplyError={supply.isError}
-      retryPrices={() => void query.refetch()}
+      retryPrices={() => {
+        void query.refetch()
+        if (saved?.book.enabled) void catalog.refetch()
+      }}
       retrySupply={() => void supply.refetch()}
       publishButton={
         <Button onClick={(event) => props.onOpen(event.currentTarget)}>
@@ -387,11 +408,11 @@ function LaunchForm({
   )
   /** 只在服务器事务成功后关闭表单；部分缺价时仍告诉操作者具体跳过的模型。 */
   function published(groupName: string, rows: RetailLaunchReview['rows']) {
+    void refreshRetailCatalogs(client)
     for (const prefix of [
-      'retail-catalog',
+      'retail-key-library',
       'retail-pricing',
       'retail-group-bindings',
-      'retail-studio',
     ]) {
       void client.invalidateQueries({ queryKey: [prefix] })
     }
@@ -1177,14 +1198,13 @@ function InventoryLaunchForm({
           return
         }
       }
+      void refreshRetailCatalogs(client)
       await Promise.all(
         [
           'retail-group-bindings',
           'retail-key-library',
           'retail-pricing',
           'upstream-keys',
-          'retail-catalog',
-          'retail-studio',
         ].map((key) => client.invalidateQueries({ queryKey: [key] }))
       )
       toast.success(t('Saved'))

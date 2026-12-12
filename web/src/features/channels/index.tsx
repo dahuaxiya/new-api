@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { Layers3, Settings2 } from 'lucide-react'
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
@@ -29,6 +30,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { ChannelRouteGroups } from '@/features/group-management/group-context'
 import { useStatus } from '@/hooks/use-status'
 import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -40,6 +42,7 @@ import { ChannelsPrimaryButtons } from './components/channels-primary-buttons'
 import { ChannelsProvider } from './components/channels-provider'
 import { ChannelsTable } from './components/channels-table'
 import { RetailAccounting } from './components/retail-accounting'
+import { getRetailPricing, getRetailGroupBindings } from './retail-pricing-api'
 
 /** 渠道管理复用原权限和操作；供货总览只在中转站向超级管理员展示。 */
 export function Channels() {
@@ -48,6 +51,59 @@ export function Channels() {
   const isRoot = useAuthStore(
     (state) => state.auth.user?.role === ROLE.SUPER_ADMIN
   )
+  const identity = useAuthStore(
+    (s) => `${s.auth.user?.id}:${s.auth.session?.sid}`
+  )
+  const retail = isRoot && status?.site_mode === 'retail'
+  const prices = useQuery({
+    queryKey: ['retail-pricing', identity],
+    queryFn: ({ signal }) => getRetailPricing(signal),
+    enabled: retail,
+    retry: false,
+  })
+  const supply = useQuery({
+    queryKey: ['retail-group-bindings', identity],
+    queryFn: ({ signal }) => getRetailGroupBindings(signal),
+    enabled: retail,
+    retry: false,
+  })
+  const references = useMemo(() => {
+    if (!retail) return undefined
+    if (
+      prices.isError ||
+      supply.isError ||
+      !supply.data ||
+      !prices.data ||
+      prices.data.version !== supply.data.version
+    ) {
+      return null
+    }
+    const state = supply.data
+    const sites = new Map(
+      [
+        ...state.channels,
+        ...(state.routing_channels ?? []),
+        ...(state.rate_channels ?? []),
+      ].map((c) => [c.id, c.site_id])
+    )
+    const result = new Map<number, string[]>()
+    // 站点行也列出其下属渠道的请求线路，并标出真实渠道号。定价来源与标签不代表请求路由。
+    for (const p of prices.data.book.products ?? []) {
+      for (const route of p.routes ?? []) {
+        const id = route.channel_id
+        const site = sites.get(id)
+        const label = p.withdrawn ? `${p.name} (${t('Withdrawn')})` : p.name
+        result.set(id, [...(result.get(id) ?? []), label])
+        if (site && site !== id) {
+          result.set(site, [
+            ...(result.get(site) ?? []),
+            `${label} · ${t('Channel')} #${id}`,
+          ])
+        }
+      }
+    }
+    return result
+  }, [retail, prices.data, prices.isError, supply.data, supply.isError, t])
   const channelOpsQuery = useQuery({
     queryKey: ['channel-ops'],
     queryFn: async () => requireServerSuccess(await getChannelOps()),
@@ -115,7 +171,9 @@ export function Channels() {
           <ChannelsPrimaryButtons />
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          <ChannelsTable />
+          <ChannelRouteGroups.Provider value={references}>
+            <ChannelsTable />
+          </ChannelRouteGroups.Provider>
         </SectionPageLayout.Content>
       </SectionPageLayout>
 

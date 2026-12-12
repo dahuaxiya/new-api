@@ -359,3 +359,27 @@ it('generates a local official catalog and explains account-group mismatches bef
   )
   expect(put).not.toHaveBeenCalled()
 })
+
+/** 已访问过同步页后再从报价诊断跳转，必须切到定价页，后退时还原同步页。 */
+it('follows pricing links after the rates panel has mounted', () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { version: 4, book } },
+  })
+  const client = new QueryClient()
+  clients.push(client)
+  const panel = (section: 'pricing' | 'routes') => (
+    <QueryClientProvider client={client}>
+      <RetailPricing section={section} />
+    </QueryClientProvider>
+  )
+  const { rerender } = render(panel('routes'))
+  rerender(panel('pricing'))
+  expect(
+    screen.getByRole('tab', { name: 'Automatic pricing' })
+  ).toHaveAttribute('aria-selected', 'true')
+  rerender(panel('routes'))
+  expect(screen.getByRole('tab', { name: 'Supply routes' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+})

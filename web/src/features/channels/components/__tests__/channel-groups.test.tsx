@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { render, screen, within } from '@testing-library/react'
 import { expect, test } from 'vitest'
 
+import { ChannelRouteGroups } from '@/features/group-management/group-context'
+
 import { ChannelGroups } from '../channel-groups'
 
 test('renders routing identifiers separately from product groups', () => {
@@ -55,4 +57,33 @@ test('masks routing identifiers when sensitive values are hidden', () => {
   const routing = screen.getByRole('group', { name: 'Internal routing' })
   expect(within(routing).getByText('••••')).toBeInTheDocument()
   expect(within(routing).queryByText('retail')).not.toBeInTheDocument()
+})
+
+/** 同一渠道分别展示历史标签和已配置请求路由，隐藏敏感信息时两者都要遮住。 */
+test('separates real route references from tags and masks both', () => {
+  const view = (visible: boolean) => (
+    <ChannelRouteGroups.Provider
+      value={
+        new Map([
+          [1, ['Retail A']],
+          [2, ['Other site']],
+        ])
+      }
+    >
+      <ChannelGroups
+        channelId={1}
+        groups='legacy-tag'
+        sensitiveVisible={visible}
+        maskedLabel='••••'
+        variant='table'
+      />
+    </ChannelRouteGroups.Provider>
+  )
+  const { rerender } = render(view(true))
+  expect(screen.getByText('Channel tags')).toBeVisible()
+  expect(screen.getByText('Retail A')).toBeVisible()
+  expect(screen.queryByText('Other site')).toBeNull()
+  rerender(view(false))
+  expect(screen.queryByText('Retail A')).toBeNull()
+  expect(screen.queryByText('legacy-tag')).toBeNull()
 })

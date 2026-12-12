@@ -346,7 +346,9 @@ func GetRetailCatalog(c *gin.Context) {
 	writeRetailCatalog(c, user.Group)
 }
 
-// writeRetailCatalog filters and quotes products for a server-selected group. Both views expose only sales fields.
+// writeRetailCatalog 按服务端确定的账号组生成销售目录，返回报价时刻供管理页核对有效期。
+// @param c 公开目录或登录用户的请求，响应不包含采购资料。
+// @param group 由服务端确定的账号组。
 func writeRetailCatalog(c *gin.Context, group string) {
 	book, version, err := model.GetQuotableRetailPriceBook()
 	if err != nil {
@@ -408,5 +410,5 @@ func writeRetailCatalog(c *gin.Context, group string) {
 		}
 		products = append(products, gin.H{"id": p.ID, "name": p.Name, "models": models})
 	}
-	c.JSON(200, gin.H{"success": true, "data": gin.H{"enabled": book.Enabled, "version": version, "products": products}})
+	c.JSON(200, gin.H{"success": true, "data": gin.H{"enabled": book.Enabled, "version": version, "server_time": now, "products": products}})
 }

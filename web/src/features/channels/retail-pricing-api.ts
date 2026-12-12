@@ -55,6 +55,8 @@ export async function getRetailPublicRates(
   ).data
 }
 export type RetailPriceBook = {
+  model_sync?: RetailBindingState['model_sync']
+  xing_model_tariffs?: Record<string, Record<string, unknown>>
   site_group_rates?: Record<number, Record<string, string>>
   group_bindings?: RetailGroupBinding[]
   enabled: boolean
@@ -222,6 +224,7 @@ export async function setModelTariff(
 }
 
 export type RetailBindingState = {
+  binding_names?: Record<string, string>
   model_tariff_choices?: ModelTariffChoice[]
   inventory_keys?: Array<{
     id: number
@@ -306,6 +309,7 @@ export type RetailPricePreview = {
   valid_until?: number
 }
 export type RetailCatalog = {
+  server_time?: number
   enabled: boolean
   version: number
   products: Array<{

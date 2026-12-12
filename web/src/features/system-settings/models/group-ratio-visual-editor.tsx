@@ -80,7 +80,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { LinkedGroupNames } from '@/features/group-management/linked-group-names'
+import { LinkedGroupNames } from '@/features/group-management/group-context'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 

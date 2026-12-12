@@ -214,7 +214,9 @@ it('transfers an unused Key to a different root', async () => {
     await screen.findByRole('menuitem', { name: 'Change filing site' })
   )
   const dialog = within(screen.getByRole('dialog'))
-  expect(dialog.queryByRole('option', { name: 'A #7' })).toBeNull()
+  expect(
+    dialog.queryByRole('option', { name: 'A Upstream site #7' })
+  ).toBeNull()
   fireEvent.change(dialog.getByLabelText('New filing site'), {
     target: { value: '8' },
   })
@@ -261,8 +263,11 @@ it('separates sites sharing an address and preserves the actions for a reference
       <KeyLibrary identity='root' />
     </QueryClientProvider>
   )
-  const first = await screen.findByRole('region', { name: 'A #7' })
-  const other = screen.getByRole('region', { name: 'B #8' })
+  const first = await screen.findByRole('region', {
+    name: 'A Upstream site #7',
+  })
+  const other = screen.getByRole('region', { name: 'B Upstream site #8' })
+  expect(within(first).getByText('Channel #99')).toBeVisible()
   expect(
     within(other).getByRole('button', { name: 'Import existing Key · B #8' })
   ).toBeEnabled()

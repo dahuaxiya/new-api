@@ -27,6 +27,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { refreshRetailCatalogs } from '@/features/channels/retail-catalog-cache'
 import {
   getRetailPricing,
   type RetailBindingChannel,
@@ -221,6 +222,7 @@ function EditKey({
       )
       requireServerSuccess(result.data)
       close()
+      void refreshRetailCatalogs(cache)
       await Promise.all(
         [
           'retail-key-library',
@@ -575,11 +577,16 @@ export function EditLibraryKeyButton(props: {
 }
 
 /** Keep referenced routes distinct from library IDs. Show a destination inline only when it differs from the site's header. */
-function routeSummary(library: Library, id: number, ownerUrl?: string) {
+function routeSummary(
+  library: Library,
+  id: number,
+  channelLabel: string,
+  ownerUrl?: string
+) {
   const route = library.channels?.find((row) => row.id === id)
-  if (!route) return `#${id}`
+  if (!route) return `${channelLabel} #${id}`
   return [
-    `${route.name} #${id}`,
+    `${channelLabel} #${id} · ${route.name}`,
     route.base_url !== ownerUrl && route.base_url,
     library.groups[id],
   ]
@@ -627,7 +634,9 @@ export function KeyLibrary({
   const savedKeys = (data.keys ?? []).filter((entry) =>
     [
       entry.name,
-      `#${entry.id}`,
+      `Key #${entry.id}`,
+      channels.find((c) => c.id === entry.owner_site_id)?.name,
+      ...(data.uses[entry.id] ?? []).map((id) => `${t('Channel')} #${id}`),
       entry.upstream_group,
       ...(data.uses[entry.id] ?? []).flatMap(
         (id) => data.consumers?.[id] ?? []
@@ -682,7 +691,7 @@ export function KeyLibrary({
                   {root?.name || (ownerId ? '' : t('Unfiled Keys'))}{' '}
                   {!!ownerId && (
                     <span className='text-muted-foreground font-mono text-xs'>
-                      #{ownerId}
+                      {t('Upstream site')} #{ownerId}
                     </span>
                   )}
                 </h3>
@@ -734,7 +743,7 @@ export function KeyLibrary({
                           <div className='text-sm font-medium wrap-anywhere'>
                             {entry.name}{' '}
                             <span className='text-muted-foreground font-mono text-xs'>
-                              #{entry.id}
+                              {t('Inventory Key')} #{entry.id}
                             </span>
                             {data.site_rates && (
                               <div className='text-muted-foreground text-xs'>
@@ -764,7 +773,12 @@ export function KeyLibrary({
                             {uses.length
                               ? uses.map((id) => (
                                   <div key={id}>
-                                    {routeSummary(data, id, root?.base_url)}
+                                    {routeSummary(
+                                      data,
+                                      id,
+                                      t('Channel'),
+                                      root?.base_url
+                                    )}
                                   </div>
                                 ))
                               : t('Unused')}
@@ -862,7 +876,7 @@ export function KeyLibrary({
                       <div className='min-w-0 text-sm wrap-anywhere'>
                         {site.name}{' '}
                         <span className='text-muted-foreground font-mono text-xs'>
-                          #{site.id}
+                          {t('Channel')} #{site.id}
                         </span>
                         <div className='text-muted-foreground text-xs'>
                           {[

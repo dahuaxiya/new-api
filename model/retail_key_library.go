@@ -308,6 +308,64 @@ func validateRestoredSupply(tx *gorm.DB, key RetailUpstreamKey, root int) error 
 	return checkSiteSecret(tx, local[0], secret)
 }
 
+// RetailBindingNames 将商品的定价来源和请求线路按精确的绑定标识与渠道配对。
+// 同名但未引用该渠道的商品不能认领孤立绑定；已下架商品仍然依赖原库存。
+// @param book 已发布价表，不使用用户可修改的展示名称做匹配。
+// @return 按同步记录标识索引的商品名，歧义时保留原标识供核对。
+func RetailBindingNames(book retailprice.Book) map[string]string {
+	names := make(map[string]string)
+	owners := make(map[string]string)
+	for _, p := range book.Products {
+		if p.BindingGroup == "" {
+			continue
+		}
+		// 定价来源可以同时接请求，只有不同商品共用同一绑定时才有歧义。
+		add := func(id int) {
+			key := (retailprice.GroupBinding{ChannelID: id, LocalGroup: p.BindingGroup}).SyncID()
+			if owner, exists := owners[key]; exists && owner != p.ID {
+				names[key] = p.BindingGroup
+				return
+			}
+			if _, exists := owners[key]; !exists {
+				owners[key], names[key] = p.ID, p.Name
+			}
+		}
+		if p.RateSourceChannelID > 0 {
+			add(p.RateSourceChannelID)
+		}
+		for _, route := range p.Routes {
+			add(route.ChannelID)
+		}
+	}
+	return names
+}
+
+// retailConsumers 汇总库存的请求、定价与同步依赖，不把同一商品的内部标识当成额外分组。
+// @param book 当前库存读取事务中的价表快照。
+// @return 渠道到分组名称的稳定清单，未匹配的绑定仍单独列出。
+func retailConsumers(book retailprice.Book) map[int][]string {
+	names := RetailBindingNames(book)
+	consumers := map[int][]string{}
+	for _, p := range book.Products {
+		if p.RateSourceChannelID > 0 {
+			consumers[p.RateSourceChannelID] = append(consumers[p.RateSourceChannelID], p.Name)
+		}
+		for _, route := range p.Routes {
+			consumers[route.ChannelID] = append(consumers[route.ChannelID], p.Name)
+		}
+	}
+	for _, binding := range book.GroupBindings {
+		if names[binding.SyncID()] == "" {
+			consumers[binding.ChannelID] = append(consumers[binding.ChannelID], binding.LocalGroup)
+		}
+	}
+	for id, list := range consumers {
+		slices.Sort(list)
+		consumers[id] = slices.Compact(list)
+	}
+	return consumers
+}
+
 // readRetailKeyLibrary uses an independent concurrency stamp. Routine background price renewals do not invalidate the form.
 func readRetailKeyLibrary(tx *gorm.DB) (out RetailLibraryState, err error) {
 	if err = tx.Select("id", "name", "version", "owner_site_id", "upstream_group").Order("id").Find(&out.Keys).Error; err != nil {
@@ -337,25 +395,7 @@ func readRetailKeyLibrary(tx *gorm.DB) (out RetailLibraryState, err error) {
 		}
 	}
 	out.Groups = book.RegisteredGroups()
-	out.Consumers = map[int][]string{}
-	// Includes price-only uses: their new requests also depend on this Key's tariff.
-	for _, p := range book.Products {
-		// 管理页按公开名称列出使用此 Key 的调用组；线路关联仍由渠道编号确定。
-		name := p.Name
-		if p.RateSourceChannelID > 0 {
-			out.Consumers[p.RateSourceChannelID] = append(out.Consumers[p.RateSourceChannelID], name)
-		}
-		for _, route := range p.Routes {
-			out.Consumers[route.ChannelID] = append(out.Consumers[route.ChannelID], name)
-		}
-	}
-	for _, b := range book.GroupBindings {
-		out.Consumers[b.ChannelID] = append(out.Consumers[b.ChannelID], b.LocalGroup)
-	}
-	for id, names := range out.Consumers {
-		slices.Sort(names)
-		out.Consumers[id] = slices.Compact(names)
-	}
+	out.Consumers = retailConsumers(book)
 	out.SiteRates = map[int][]retailprice.PublicRate{}
 	for _, ch := range out.Channels {
 		if ch.ID != ch.SiteID {

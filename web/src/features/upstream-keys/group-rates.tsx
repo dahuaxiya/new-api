@@ -105,9 +105,14 @@ export function KeyConsumerRates(props: {
                   <RateValue
                     kind='sale'
                     value={
-                      product.rate_source_channel_id ? multiplier : undefined
+                      // 手填售价可以没有定价渠道，此时仍按服务端返回的商品倍率展示。
+                      product.fixed_sale_multiplier ||
+                      product.rate_source_channel_id
+                        ? multiplier
+                        : undefined
                     }
                     fallback={
+                      !product.fixed_sale_multiplier &&
                       !product.rate_source_channel_id
                         ? t('Route-based rate')
                         : undefined

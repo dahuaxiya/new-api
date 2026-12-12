@@ -261,7 +261,13 @@ it('confirms disabling the selected channel and reads its status back before ena
     }
     return { data: { success: true, data: true } }
   })
-  renderDirectory(<ConnectedDirectory />)
+  const client = new QueryClient()
+  client.setQueryData(['public-retail-catalog'], { version: 1 })
+  render(
+    <QueryClientProvider client={client}>
+      <ConnectedDirectory />
+    </QueryClientProvider>
+  )
   const first = screen.getByRole('switch', { name: /claude-normal · #2$/ })
   const backup = screen.getByRole('switch', { name: /claude-normal · #5$/ })
   fireEvent.click(first)
@@ -282,6 +288,9 @@ it('confirms disabling the selected channel and reads its status back before ena
     expect(first).not.toHaveAttribute('aria-disabled', 'true')
   )
   expect(backup).not.toBeChecked()
+  expect(client.getQueryState(['public-retail-catalog'])?.isInvalidated).toBe(
+    true
+  )
   fireEvent.click(first)
   await waitFor(() => expect(first).toBeChecked())
   expect(post.mock.calls.map((call) => call[1])).toEqual([
@@ -458,4 +467,43 @@ it('previews bound Keys, cancels without saving, then withdraws and relists the 
     view.unmount()
     post.mockClear()
   }
+})
+
+/** 只按渠道号查找主线路时，同时保留同组备用线路及独立库存编号。 */
+it('finds a channel even when its inventory number differs', () => {
+  renderDirectory(<PublishedGroupDirectory {...props} />)
+  fireEvent.change(
+    screen.getByRole('textbox', { name: 'Find a group or Key' }),
+    { target: { value: 'Channel #2' } }
+  )
+  expect(screen.getByText('Channel #2')).toBeVisible()
+  expect(screen.getByText('#9')).toBeVisible()
+  expect(screen.getByText('Channel #5')).toBeVisible()
+  expect(screen.queryByText('private-preview')).toBeNull()
+})
+
+/** 仅异常筛选保留缺价组，详情展示模型和原因，清除筛选可回到完整目录。 */
+it('filters quote gaps and shows the affected models without flagging private groups', async () => {
+  renderDirectory(
+    <PublishedGroupDirectory
+      {...props}
+      diagnostics={
+        new Map([
+          [
+            'one',
+            {
+              quoted: 0,
+              total: 1,
+              missing: [{ id: 'text-v1', reason: 'expired' as const }],
+            },
+          ],
+        ])
+      }
+    />
+  )
+  fireEvent.click(screen.getByRole('button', { name: /Issues only/ }))
+  expect(screen.queryByText('private-preview')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: /Quotable.*0.*1/ }))
+  expect(await screen.findByText('text-v1')).toBeVisible()
+  expect(screen.getByText('Base price expired')).toBeVisible()
 })

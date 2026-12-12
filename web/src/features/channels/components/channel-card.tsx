@@ -157,6 +157,7 @@ function ChannelCardComponent({
         {/* Product groups drive buying decisions; routing-only groups stay
           visually separate so they are not mistaken for another product. */}
         <ChannelGroups
+          channelId={row.original.id}
           groups={row.original.group ?? ''}
           sensitiveVisible={sensitiveVisible}
           maskedLabel={SENSITIVE_MASK}

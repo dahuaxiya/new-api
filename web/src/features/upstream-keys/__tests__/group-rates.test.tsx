@@ -27,7 +27,7 @@ function openLibrary() {
     ],
     groups: { 2: 'normal' },
     uses: { 9: [2] },
-    consumers: { 2: ['claude-normal', 'legacy', 'unpriced'] },
+    consumers: { 2: ['claude-normal', 'legacy', 'fixed', 'unpriced'] },
     site_rates: {
       1: [{ group: 'normal', multiplier: '9' }],
       2: [
@@ -44,7 +44,7 @@ function openLibrary() {
         ? data
         : {
             version: 1,
-            sale_multipliers: { official: '0.5625', other: '7' },
+            sale_multipliers: { official: '0.5625', other: '7', fixed: '0.15' },
             book: {
               products: [
                 {
@@ -58,6 +58,12 @@ function openLibrary() {
                   binding_group: 'claude-normal',
                   rate_source_channel_id: 7,
                   routes: [],
+                },
+                {
+                  id: 'fixed',
+                  name: 'fixed',
+                  fixed_sale_multiplier: '0.15',
+                  routes: [{ channel_id: 2 }],
                 },
                 { id: 'old', name: 'legacy', routes: [{ channel_id: 2 }] },
               ],
@@ -82,6 +88,7 @@ it('shows the owning site’s purchase rate and each referenced product’s publ
   await screen.findByRole('button', { name: 'Edit Key · Kiro #9' })
   const row = within(screen.getByRole('listitem'))
   expect(await row.findByText('0.5625×')).toBeVisible()
+  expect(row.getByText('0.15×')).toBeVisible()
   expect(row.getByText('0.45×')).toBeVisible()
   expect(row.getByText('Route-based rate')).toBeVisible()
   expect(row.getByText('Rate unavailable')).toBeVisible()

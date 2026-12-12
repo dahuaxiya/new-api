@@ -1105,6 +1105,7 @@ export function useChannelsColumns(
           const group = row.getValue('group') as string
           return (
             <ChannelGroups
+              channelId={row.original.id}
               groups={group}
               sensitiveVisible={sensitiveVisible}
               maskedLabel={SENSITIVE_MASK}
