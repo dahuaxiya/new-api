@@ -1313,7 +1313,7 @@ func TestRetailPricingManagement(t *testing.T) {
 	oldSecure, oldBatch := common.SessionCookieSecure, common.BatchUpdateEnabled
 	common.SessionCookieSecure, common.BatchUpdateEnabled = true, false
 	t.Cleanup(func() { common.SessionCookieSecure, common.BatchUpdateEnabled = oldSecure, oldBatch })
-	require.NoError(t, model.DB.AutoMigrate(&model.Token{}, &model.Channel{}, &model.Ability{}, &model.GPTHostingBinding{}, &model.RetailPriceState{}, &model.RetailPriceVersion{}, &model.RetailKeyPricePolicy{}, &model.RetailPriceBudget{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.Token{}, &model.Channel{}, &model.Ability{}, &model.GPTHostingBinding{}, &model.RetailPriceState{}, &model.RetailPriceVersion{}, &model.RetailKeyPricePolicy{}, &model.RetailPriceBudget{}, &model.RetailUpstreamKey{}))
 	token := model.Token{UserId: user.Id, Key: strings.Repeat("k", 48), Name: "owner", ServiceMode: model.TokenServiceRetail, Status: common.TokenStatusEnabled, ExpiredTime: -1}
 	require.NoError(t, model.DB.Create(&token).Error)
 	channel := model.Channel{Id: 101, Name: "synthetic", Type: 1, Status: 1, Group: "retail", Models: "gpt-4o", Key: "test-only"}
@@ -1469,6 +1469,15 @@ func TestRetailPricingManagement(t *testing.T) {
 	w = request("PUT", "/api/retail/admin/pricing/group-bindings", "https://attacker.example", bindingInput)
 	require.Equal(t, 403, w.Code)
 	w = request("PUT", "/api/retail/admin/pricing/group-bindings", "https://example.com", bindingInput)
+	// 同步接口仅接受已发布映射；先验证拒绝新绑定，再用库存发布后的状态测试同步。
+	require.Contains(t, w.Body.String(), `"success":false`)
+	feed, err := fetchRetailPublicRates(t.Context())
+	require.NoError(t, err)
+	bindings := []retailprice.GroupBinding{{LocalGroup: "default", ChannelID: 101, UpstreamGroup: "Pro"}}
+	bindingVersion, err := model.SaveRetailGroupBindings(t.Context(), 3, bindings, true, feed, user.Id)
+	require.NoError(t, err)
+	bindingInput["expected_version"] = bindingVersion
+	w = request("PUT", "/api/retail/admin/pricing/group-bindings", "https://example.com", bindingInput)
 	require.Contains(t, w.Body.String(), `"success":true`, w.Body.String())
 	w = request("GET", "/api/retail/admin/pricing/group-bindings", "https://example.com", nil)
 	require.Contains(t, w.Body.String(), `"local_group":"default"`)
@@ -1480,7 +1489,7 @@ func TestRetailPricingManagement(t *testing.T) {
 	require.False(t, bound.Enabled, "binding must not reopen disabled sales")
 	// Exercise the actual quote path, then reject a changed destination before any I/O.
 	bound.Enabled = true
-	_, err = model.PublishRetailPriceBook(4, bound, nil, user.Id)
+	_, err = model.PublishRetailPriceBook(bindingVersion+1, bound, nil, user.Id)
 	require.NoError(t, err)
 	require.NoError(t, model.DB.Model(&token).Update("user_id", user.Id).Error)
 	quote, err := model.RetailQuote(user.Id, token.Id, "gpt-4o", 20, []int{101})
@@ -1499,13 +1508,13 @@ func TestRetailPricingManagement(t *testing.T) {
 	retailPublicRatesClient.Transport = retailPublicRatesTestTransport(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 403, Header: http.Header{"Content-Type": {"text/html"}}, Body: io.NopCloser(strings.NewReader("private upstream error")), Request: r}, nil
 	})
-	w = request("POST", "/api/retail/admin/pricing/group-bindings/sync", "https://example.com", gin.H{"expected_version": 5})
+	w = request("POST", "/api/retail/admin/pricing/group-bindings/sync", "https://example.com", gin.H{"expected_version": bindingVersion + 2})
 	require.Contains(t, w.Body.String(), `"success":false`)
 	require.NotContains(t, w.Body.String(), "private upstream error")
 	bound, _, err = model.GetRetailPriceBook()
 	require.NoError(t, err)
 	require.NotEmpty(t, bound.PublicRateSync.LastError)
-	// The integrated form creates a credential and publishes its mapping in one HTTP write.
+	// 旧版整合表单不能再经由同步入口新增供货。随后通过模型层验证库存写入的原子性。
 	retailPublicRatesClient.Transport = retailPublicRatesTestTransport(func(r *http.Request) (*http.Response, error) {
 		body := fmt.Sprintf(`{"success":true,"server":"https://aixingxing.pro","updated_at":%q,"groups":[{"group":"Pro","name":"Pro","rate":0.24}]}`, time.Now().UTC().Format(time.RFC3339))
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
@@ -1521,8 +1530,18 @@ func TestRetailPricingManagement(t *testing.T) {
 	w = request("PUT", "/api/retail/admin/pricing/group-bindings", "https://attacker.example", integrated)
 	require.Equal(t, http.StatusForbidden, w.Code)
 	w = request("PUT", "/api/retail/admin/pricing/group-bindings", "https://example.com", integrated)
-	require.Contains(t, w.Body.String(), `"success":true`, w.Body.String())
+	require.Contains(t, w.Body.String(), `"success":false`)
 	require.NotContains(t, w.Body.String(), "new-group-test-only-key")
+	var draft struct {
+		Bindings []retailprice.GroupBinding `json:"bindings"`
+		Policy   retailprice.SalePolicy     `json:"sale_policy"`
+		Supplies []model.RetailSupplyEdit   `json:"supplies"`
+	}
+	rawDraft, err := common.Marshal(integrated)
+	require.NoError(t, err)
+	require.NoError(t, common.Unmarshal(rawDraft, &draft))
+	_, err = model.SaveRetailSupplyConfiguration(t.Context(), currentVersion, draft.Bindings, true, feed, user.Id, &draft.Policy, draft.Supplies)
+	require.NoError(t, err)
 	w = request("GET", "/api/retail/admin/pricing/group-bindings", "https://example.com", nil)
 	require.Contains(t, w.Body.String(), `"name":"Pro dedicated"`)
 	require.Contains(t, w.Body.String(), `"has_key":true`)
@@ -1715,9 +1734,14 @@ func TestRetailPricingManagement(t *testing.T) {
 	edits[0].Name += " changed"
 	w = request("PUT", "/api/retail/admin/pricing/group-bindings", "https://example.com", payload)
 	require.Contains(t, w.Body.String(), `"success":false`)
+	_, err = model.SuspendRetailSupplies(t.Context(), currentVersion, current.GroupBindings, true, user.Id, nil, edits)
+	require.ErrorIs(t, err, model.ErrRetailMixedSupplyEdit)
 	edits[0].Name = publishedChannel.Name
+	// 暂停必须走独立停用路径，即使上游不可用也不能依赖同步接口。
 	w = request("PUT", "/api/retail/admin/pricing/group-bindings", "https://example.com", payload)
-	require.Contains(t, w.Body.String(), `"success":true`, w.Body.String())
+	require.Contains(t, w.Body.String(), `"success":false`)
+	_, err = model.SuspendRetailSupplies(t.Context(), currentVersion, current.GroupBindings, true, user.Id, nil, edits)
+	require.NoError(t, err)
 	checkUnavailable()
 	after, newVersion, err := model.GetRetailPriceBook()
 	require.NoError(t, err)
