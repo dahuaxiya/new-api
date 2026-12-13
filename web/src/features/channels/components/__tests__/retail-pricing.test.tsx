@@ -384,6 +384,247 @@ it('follows pricing links after the rates panel has mounted', () => {
   )
 })
 
+/** 新站没有正式价表，Go 返回 null 切片，管理员仍能进入初始配置。 */
+it('opens an uninitialized price book without enabling sync', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        version: 0,
+        server_time: 100,
+        book: { ...book, models: null, products: null, rates: null },
+      },
+    },
+  })
+  await openPricing(false)
+  expect(
+    await screen.findByRole('button', { name: 'Sync official prices' })
+  ).toBeDisabled()
+  expect(screen.getByText('Manual price book settings')).toBeVisible()
+})
+
+/** 官网变化只能确认已展示的完整候选，不能用现价或只提交其中一档。 */
+it('reviews and applies both official tiers using the observed timestamp', async () => {
+  const prices = {
+    input: '4',
+    output: '20',
+    cache_read: '0.4',
+    cache_write: '5',
+    cache_write_1h: '10',
+  }
+  const tiers = [
+    { up_to: 272000, prices },
+    { up_to: 1050000, prices: { ...prices, input: '8', output: '30' } },
+  ]
+  const latest = [
+    { up_to: 272000, prices: { ...prices, input: '5', output: '30' } },
+    { up_to: 1050000, prices: { ...prices, input: '10', output: '45' } },
+  ]
+  const id = 'gpt-5.6-sol'
+  const check = {
+    pending: true,
+    checked_at: 95,
+    latest_verified_at: 95,
+    latest_valid_until: 200,
+    latest_tiers: latest,
+    change_bps: 5000,
+  }
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        version: 7,
+        server_time: 100,
+        book: {
+          ...book,
+          enabled: true,
+          models: [
+            {
+              id,
+              official_model: id,
+              price_mode: 'official',
+              currency: 'USD',
+              valid_until: 90,
+              tiers,
+            },
+          ],
+          official_price_checks: { [id]: check },
+        },
+      },
+    },
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true, data: { version: 8 } } })
+  await openPricing(false)
+  fireEvent.click(await screen.findByRole('button', { name: 'Review price' }))
+  expect(
+    await screen.findByRole('table', { name: 'Context limit 272000' })
+  ).toHaveTextContent('20')
+  expect(
+    screen.getByRole('table', { name: 'Context limit 1050000' })
+  ).toHaveTextContent('45')
+  expect(put).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Apply official price' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith('/api/retail/admin/pricing/model-price', {
+      expected_version: 7,
+      model: id,
+      mode: 'official',
+      observed_at: 95,
+      tiers: latest,
+    })
+  )
+})
+
+/** 价格复核以逐档输入和当前值对照，不暴露原始价表 JSON。 */
+it('edits manual token prices by tier and submits the opened version', async () => {
+  const model = {
+    id: 'gpt-5.6-sol',
+    kind: 'text',
+    price_mode: 'manual',
+    official_model: 'gpt-5.6-sol',
+    currency: 'USD',
+    source: 'https://example.com/pricing',
+    verified_at: 20,
+    valid_until: 200,
+    max_output: 1024,
+    tiers: [
+      {
+        up_to: 128,
+        prices: {
+          input: '4',
+          output: '20',
+          cache_read: '0.4',
+          cache_write: '5',
+          cache_write_1h: '8',
+        },
+      },
+    ],
+  }
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        version: 7,
+        server_time: 100,
+        book: { ...book, enabled: true, models: [model], products: [] },
+      },
+    },
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true, data: { version: 8 } } })
+  await openPricing(false)
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit price' }))
+  expect(
+    await screen.findByRole('table', { name: 'Context limit 128' })
+  ).toBeInTheDocument()
+  expect(screen.getByLabelText('Input · 128')).toHaveValue('4')
+  fireEvent.change(screen.getByLabelText('Input · 128'), {
+    target: { value: '5' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Save manual price' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith('/api/retail/admin/pricing/model-price', {
+      expected_version: 7,
+      model: model.id,
+      mode: 'manual',
+      days: 30,
+      tiers: [{ up_to: 128, prices: { ...model.tiers[0].prices, input: '5' } }],
+      video_prices: undefined,
+    })
+  )
+})
+
+/** 手动视频价逐分辨率校验，空价禁止提交。 */
+it('edits video tariffs per resolution and blocks a blank price', async () => {
+  const model = {
+    id: 'grok-imagine-video',
+    kind: 'video',
+    price_mode: 'manual',
+    official_model: 'grok-imagine-video',
+    currency: 'USD',
+    source: 'https://example.com/pricing',
+    verified_at: 20,
+    valid_until: 200,
+    max_output: 0,
+    tiers: [],
+    video: { max_duration: 15, prices: { '480p': '0.1', '720p': '0.12' } },
+  }
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        version: 7,
+        server_time: 100,
+        book: { ...book, models: [model], products: [] },
+      },
+    },
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true, data: { version: 8 } } })
+  await openPricing(false)
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit price' }))
+  expect(await screen.findByLabelText('720p')).toHaveValue('0.12')
+  fireEvent.change(screen.getByLabelText('720p'), { target: { value: '' } })
+  expect(
+    screen.getByRole('button', { name: 'Save manual price' })
+  ).toBeDisabled()
+  fireEvent.change(screen.getByLabelText('720p'), { target: { value: '0.15' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save manual price' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/retail/admin/pricing/model-price',
+      expect.objectContaining({
+        expected_version: 7,
+        model: model.id,
+        mode: 'manual',
+        video_prices: { '480p': '0.1', '720p': '0.15' },
+      })
+    )
+  )
+})
+
+/** 同步阈值和立即同步使用各自受版本保护的后台接口。 */
+it('saves the review threshold and starts an immediate sync', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        version: 9,
+        server_time: 100,
+        book: { ...book, enabled: true, models: [], products: [] },
+      },
+    },
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true, data: { version: 10 } } })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true, data: 'task-1' } })
+  await openPricing(false)
+  fireEvent.click(
+    await screen.findByRole('button', { name: /Review threshold/ })
+  )
+  const thresholdInput = screen.getByRole('alertdialog').querySelector('input')
+  if (!thresholdInput) throw new Error('Threshold input is missing')
+  fireEvent.change(thresholdInput, { target: { value: '12.5' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/retail/admin/pricing/official-threshold',
+      { expected_version: 9, threshold_bps: 1250 }
+    )
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Sync official prices' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith('/api/retail/admin/pricing/official-sync')
+  )
+})
+
 /** 同版刷新也必须真正重建表单，否则预览和文本会继续指向已经放弃的草稿。 */
 it('discards a draft only after confirmation even on the same price version', async () => {
   vi.spyOn(api, 'get').mockResolvedValue({

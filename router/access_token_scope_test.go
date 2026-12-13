@@ -102,6 +102,24 @@ func newAccessTokenScopeTestEngine(t *testing.T) *gin.Engine {
 	return engine
 }
 
+// TestRetailPricingSessionRoutes 验证改价和同步只允许后台会话，不向访问令牌开放。
+func TestRetailPricingSessionRoutes(t *testing.T) {
+	registered := map[string]bool{}
+	for _, route := range newAccessTokenScopeTestEngine(t).Routes() {
+		registered[route.Method+" "+route.Path] = true
+	}
+	for _, key := range []string{
+		"POST /api/retail/admin/pricing/official-sync",
+		"PUT /api/retail/admin/pricing/official-threshold",
+		"PUT /api/retail/admin/pricing/model-price",
+	} {
+		require.True(t, registered[key], key)
+		rule, ok := middleware.AccessTokenRouteRule(key)
+		require.True(t, ok, key)
+		require.Equal(t, "session", rule.Kind(), key)
+	}
+}
+
 func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 	engine := newAccessTokenScopeTestEngine(t)
 	exempt := map[string]bool{}

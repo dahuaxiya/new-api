@@ -134,6 +134,8 @@ func TestRequestPolicyRoutingDatabaseMatrix(t *testing.T) {
 				}
 			}
 			db := modelManagementDB(t, dialect.kind, dsn)
+			require.NoError(t, db.AutoMigrate(&model.Token{}))
+			require.NoError(t, db.Create(&model.Token{Id: 42, UserId: 7, Key: "policy-test-only"}).Error)
 			previousGroups := setting.UserUsableGroups2JSONString()
 			previousRatios, err := common.Marshal(ratio_setting.GetGroupRatioCopy())
 			require.NoError(t, err)
@@ -178,6 +180,9 @@ func TestRequestPolicyRoutingDatabaseMatrix(t *testing.T) {
 							require.NoError(t, err)
 							*affinity = snapshot.Affinity
 							seed := newPinRetryContext()
+							// 会话绑定按已认证的 Key 隔离；写入和重试必须模拟同一个调用方。
+							common.SetContextKey(seed, constant.ContextKeyTokenId, 42)
+							seed.Set("id", 7)
 							seed.Request.Header.Set("X-Session", t.Name())
 							_, found := service.GetPreferredChannelByAffinity(seed, "policy-test", "default")
 							require.False(t, found)
@@ -189,6 +194,8 @@ func TestRequestPolicyRoutingDatabaseMatrix(t *testing.T) {
 							require.Equal(t, 1, bound)
 
 							request := newPinRetryContext()
+							common.SetContextKey(request, constant.ContextKeyTokenId, 42)
+							request.Set("id", 7)
 							request.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"policy-test"}`))
 							request.Request.Header.Set("Content-Type", "application/json")
 							request.Request.Header.Set("X-Session", t.Name())

@@ -112,6 +112,25 @@ func DeleteRetailGroup(c *gin.Context) {
 
 // GetRetailPricingAdmin 返回管理员的正式价表、账号分组和同一版本的售价倍率；不改动价表或权限。
 func GetRetailPricingAdmin(c *gin.Context) {
+	// 先读任务再读价表，避免恰好跨过任务完成时刻时把旧价表当作这次同步结果。
+	var syncStatus gin.H
+	if common.IsRetailSite() {
+		if task, err := model.GetLatestSystemTask("retail_official_prices"); err == nil && task != nil {
+			syncStatus = gin.H{"id": task.TaskID, "status": task.Status, "updated_at": task.UpdatedAt}
+			var report map[string][]string
+			if common.UnmarshalJsonStr(task.Result, &report) == nil && report != nil {
+				syncStatus["counts"] = gin.H{"verified": len(report["verified"]), "pending": len(report["pending"]),
+					"manual": len(report["manual"]), "unverified": len(report["unverified"])}
+			}
+			// 任务错误可能含数据库或网络细节，管理页只返回分类。
+			if task.Status == model.SystemTaskStatusFailed {
+				syncStatus["reason"] = "sync_failed"
+				if report != nil {
+					syncStatus["reason"] = retailprice.OfficialPriceReasonUnavailable
+				}
+			}
+		}
+	}
 	book, version, err := model.GetRetailPriceBook()
 	if err != nil {
 		common.ApiError(c, common.NewMessage("Unable to load retail pricing"))
@@ -124,6 +143,8 @@ func GetRetailPricingAdmin(c *gin.Context) {
 	}
 	data := gin.H{"book": book, "version": version, "server_time": time.Now().Unix(), "account_group": user.Group}
 	if common.IsRetailSite() {
+		data["model_tariff_choices"] = retailTariffChoices(book)
+		data["official_price_task"] = syncStatus
 		factors, factorErr := model.RetailGroupSaleMultipliers(book)
 		if factorErr != nil {
 			// 无法核实来源时保留配置入口；库错误不应进入管理接口的响应。
@@ -132,6 +153,63 @@ func GetRetailPricingAdmin(c *gin.Context) {
 		data["sale_multipliers"] = factors
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": data})
+}
+
+// SetRetailOfficialPriceReviewThreshold saves an administrator-reviewed price movement limit.
+// @param c Authenticated root request with the current price-book version and threshold.
+func SetRetailOfficialPriceReviewThreshold(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
+	var input struct {
+		ExpectedVersion int64 `json:"expected_version"`
+		ThresholdBPS    int64 `json:"threshold_bps"`
+	}
+	if !common.IsRetailSite() || c.ShouldBindJSON(&input) != nil {
+		retailPricingManagementError(c, retailprice.ErrConfig)
+		return
+	}
+	version, err := model.SetRetailOfficialPriceReviewThreshold(c.Request.Context(), input.ExpectedVersion, input.ThresholdBPS, c.GetInt("id"))
+	if err != nil {
+		retailPricingManagementError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"version": version}})
+}
+
+// SetRetailModelPrice applies a reviewed base tariff independently of per-group upstream overrides.
+// @param c Authenticated root request bound to the price-book version and observation timestamp.
+func SetRetailModelPrice(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16384)
+	var input model.RetailModelPriceEdit
+	if !common.IsRetailSite() || c.ShouldBindJSON(&input) != nil {
+		retailPricingManagementError(c, retailprice.ErrConfig)
+		return
+	}
+	version, err := model.SetRetailModelPrice(c.Request.Context(), input, c.GetInt("id"))
+	if err != nil {
+		retailPricingManagementError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"version": version}})
+}
+
+// SyncRetailOfficialPrices enqueues the fixed-source worker without accepting URL or price input.
+// @param c Authenticated root request on the retail site.
+func SyncRetailOfficialPrices(c *gin.Context) {
+	if !common.IsRetailSite() {
+		retailPricingManagementError(c, retailprice.ErrConfig)
+		return
+	}
+	book, _, err := model.GetRetailPriceBook()
+	if err != nil || !book.Enabled {
+		retailPricingManagementError(c, retailprice.ErrConfig)
+		return
+	}
+	task, _, err := service.EnqueueSystemTask("retail_official_prices", nil)
+	if err != nil {
+		common.ApiError(c, common.NewMessage("Unable to start official price sync"))
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": task.TaskID})
 }
 
 // GenerateRetailOfficialDraft builds a version-bound proposal from enrolled supplies and saved bindings.

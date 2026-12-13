@@ -1,6 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
+import { RefreshCw, Settings2 } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -47,13 +48,19 @@ import {
   importRetailRates,
   previewRetailPricing,
   publishRetailPricing,
+  saveModelPrice,
+  savePriceThreshold,
+  money,
+  type RetailPrices,
+  syncOfficialPrices,
   retailPricingDraftSchema,
   type RetailPriceBook,
   type RetailPricePreview,
   type RetailPricingState,
   type RetailOfficialDraft,
+  type OfficialPriceCheck,
 } from '../retail-pricing-api'
-import { RetailGroupBindings } from './retail-group-bindings'
+import { ModelTariffs, RetailGroupBindings } from './retail-group-bindings'
 import { RetailSupplies } from './retail-supplies'
 
 /** 分组页的倍率和同步配置。两种保存独立校验版本，切换视图保留尚未提交的价表草稿。
@@ -79,6 +86,12 @@ export function RetailPricing(
   const query = useQuery({
     queryKey: ['retail-pricing', identity],
     queryFn: ({ signal }) => getRetailPricing(signal),
+    refetchInterval: ({ state }) => {
+      const status = state.data?.official_price_task?.status
+      return !state.error && (status === 'pending' || status === 'running')
+        ? 2000
+        : false
+    },
     retry: false,
   })
   /** 价表与绑定共享版本，发布后同时刷新广场、模型管理和限额，不覆盖未保存的草稿。 */
@@ -89,6 +102,16 @@ export function RetailPricing(
     }
   }
   const editorState = draftBase ?? query.data
+  /** 单项改价保留整表草稿；版本变化时旧草稿只能显式重载。 */
+  async function refreshPublished() {
+    invalidateCatalog()
+    await Promise.all([
+      query.refetch(),
+      client.invalidateQueries({
+        queryKey: ['retail-group-bindings', identity],
+      }),
+    ])
+  }
   /** 仅在用户确认并读取成功后丢弃旧草稿。同版重读也需要清除表单与预览。 */
   async function reloadPricing() {
     const refreshed = await query.refetch()
@@ -176,6 +199,8 @@ export function RetailPricing(
             <>
               {query.data && !query.isError && (
                 <PriceBookDirectory
+                  key={identity}
+                  onSaved={refreshPublished}
                   state={query.data}
                   target={props.review}
                   refreshing={query.isFetching}
@@ -227,6 +252,7 @@ export function RetailPricing(
  * @return 可搜索的模型基价目录，不读取正在编辑的 JSON。
  */
 function PriceBookDirectory(props: {
+  onSaved: () => Promise<void>
   state: RetailPricingState
   target?: GroupReview
   refreshing: boolean
@@ -235,8 +261,51 @@ function PriceBookDirectory(props: {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [term, setTerm] = useState('')
-  const [scope, setScope] = useState<'expired' | 'manual' | 'all'>('all')
+  const [scope, setScope] = useState<'expired' | 'pending' | 'manual' | 'all'>(
+    'all'
+  )
+  const [selected, setSelected] = useState<PriceSelection | null>(null)
+  const [limit, setLimit] = useState<{ value: string; version: number } | null>(
+    null
+  )
   const { book, server_time: now } = props.state
+  const task = props.state.official_price_task
+  const onSaved = props.onSaved
+  const running = task?.status === 'pending' || task?.status === 'running'
+  const client = useQueryClient()
+  const watched = useRef<string | null>(null)
+  const threshold = (book.official_price_review_threshold_bps || 1000) / 100
+  const sync = useMutation({
+    mutationFn: syncOfficialPrices,
+    onSuccess: async (id) => {
+      watched.current = id
+      await client.invalidateQueries({ queryKey: ['retail-pricing'] })
+    },
+    onError: (error) => handleServerError(error),
+  })
+  // 同步可能在第一次回读前完成。仅在看到已完成的任务后刷新所有报价消费者。
+  useEffect(() => {
+    if (running && task) watched.current = task.id
+    if (!running && task && watched.current === task.id) {
+      watched.current = null
+      void onSaved()
+    }
+  }, [task, running, onSaved])
+  const policy = useMutation({
+    mutationFn: (input: { version: number; value: string }) =>
+      savePriceThreshold(input.version, Math.round(Number(input.value) * 100)),
+    onSuccess: async () => {
+      setLimit(null)
+      await props.onSaved()
+    },
+    onError: (error) => handleServerError(error),
+  })
+  const choices = props.state.model_tariff_choices?.filter(
+    (row) =>
+      !props.target ||
+      (row.model === props.target.model &&
+        row.product_name === props.target.name)
+  )
   const consumers = new Map<string, string[]>()
   for (const p of book.products) {
     // 同一分组的主备线路只计一次；保留受限分组和已下架配置，方便判断改价影响。
@@ -253,12 +322,14 @@ function PriceBookDirectory(props: {
     model: m,
     groups: consumers.get(m.id) ?? [],
     expired: m.valid_until <= now,
+    check: book.official_price_checks?.[m.id],
   }))
-  const matching = rows.filter(({ model, groups, expired }) =>
+  const matching = rows.filter(({ model, groups, expired, check }) =>
     props.target
       ? model.id === props.target.model
       : (scope !== 'expired' || expired) &&
         (scope !== 'manual' || expired || model.price_mode !== 'official') &&
+        (scope !== 'pending' || check?.pending) &&
         [model.id, model.official_model, ...groups].some((v) =>
           v?.toLowerCase().includes(search)
         )
@@ -269,15 +340,75 @@ function PriceBookDirectory(props: {
         <h3 className='font-semibold'>
           {t('Base Price')} · {t('Price version')} {props.state.version}
         </h3>
-        <Button
-          size='sm'
-          variant='outline'
-          disabled={props.refreshing}
-          onClick={props.refresh}
-        >
-          {t('Refresh')}
-        </Button>
+        <div className='flex flex-wrap items-center gap-2'>
+          <Button
+            size='sm'
+            variant='outline'
+            disabled={!props.state.version}
+            onClick={() =>
+              setLimit({
+                version: props.state.version,
+                value: String(threshold),
+              })
+            }
+          >
+            <Settings2 />
+            {t('Review threshold')} · {threshold}%
+          </Button>
+          <Button
+            size='sm'
+            variant='outline'
+            disabled={props.refreshing}
+            onClick={props.refresh}
+          >
+            {t('Refresh')}
+          </Button>
+          <Button
+            size='sm'
+            disabled={!book.enabled || running || sync.isPending}
+            onClick={() => sync.mutate()}
+          >
+            <RefreshCw className={running ? 'animate-spin' : ''} />
+            {running || sync.isPending
+              ? t('Syncing...')
+              : t('Sync official prices')}
+          </Button>
+        </div>
       </div>
+      {limit && (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !policy.isPending) setLimit(null)
+          }}
+          title={t('Review threshold')}
+          desc={t(
+            'If any price changes by more than this percentage, the next sync requires approval.'
+          )}
+          disabled={
+            limit.version !== props.state.version ||
+            !/^\d{1,3}(\.\d{1,2})?$/.test(limit.value) ||
+            Number(limit.value) < 0.01 ||
+            Number(limit.value) > 100
+          }
+          isLoading={policy.isPending}
+          handleConfirm={() => policy.mutate(limit)}
+          confirmText={t('Save')}
+        >
+          <Label htmlFor='price-threshold'>
+            {t('Review threshold')} (0.01% – 100%)
+          </Label>
+          <Input
+            id='price-threshold'
+            inputMode='decimal'
+            value={limit.value}
+            onChange={(e) => setLimit({ ...limit, value: e.target.value })}
+          />
+          {limit.version !== props.state.version && (
+            <p role='alert'>{t('Prices changed. Reopen to review.')}</p>
+          )}
+        </ConfirmDialog>
+      )}
       <p className='text-muted-foreground text-sm' role='status'>
         {t('Following official prices for {{count}} of {{total}} models', {
           count: rows.filter(
@@ -286,6 +417,31 @@ function PriceBookDirectory(props: {
           ).length,
           total: rows.length,
         })}
+        {' · '}
+        {book.enabled ? t('Every 6 hours') : t('Automatic sync paused')}
+        {task && !running && (
+          <>
+            {' · '}
+            {formatTimestampToDate(task.updated_at)}{' '}
+            {task.status === 'failed' ? (
+              <span className='text-destructive'>
+                {task.reason === 'source_unavailable'
+                  ? t('Official source unavailable')
+                  : t('Sync failed')}
+              </span>
+            ) : (
+              t('Sync completed')
+            )}
+            {task.counts && (
+              <>
+                {' '}
+                · {t('Verified')} {task.counts.verified} · {t('Needs review')}{' '}
+                {task.counts.pending} · {t('Manual')} {task.counts.manual} ·{' '}
+                {t('Unverified')} {task.counts.unverified}
+              </>
+            )}
+          </>
+        )}
       </p>
       {!props.target && (
         <div className='flex flex-wrap items-center gap-2'>
@@ -304,6 +460,14 @@ function PriceBookDirectory(props: {
           >
             {t('Base price expired')} ·{' '}
             {formatNumber(rows.filter((r) => r.expired).length, locale)}
+          </Button>
+          <Button
+            variant={scope === 'pending' ? 'default' : 'outline'}
+            aria-pressed={scope === 'pending'}
+            onClick={() => setScope(scope === 'pending' ? 'all' : 'pending')}
+          >
+            {t('Needs review')} ·{' '}
+            {formatNumber(rows.filter((r) => r.check?.pending).length, locale)}
           </Button>
           <Button
             variant={scope === 'manual' ? 'default' : 'outline'}
@@ -338,8 +502,35 @@ function PriceBookDirectory(props: {
           {
             id: 'source',
             header: t('Price source'),
-            cell: ({ model }) =>
-              model.price_mode === 'official' ? t('Official') : t('Custom'),
+            cell: ({ model, check }) => {
+              let source = t('Unverified')
+              if (model.price_mode === 'official') source = t('Official')
+              if (model.price_mode === 'manual') source = t('Manual')
+              return (
+                <div className='space-y-1'>
+                  <span>{source}</span>
+                  {check?.pending && (
+                    <Badge variant='warning'>
+                      {t('Needs review')} ·{' '}
+                      {((check.change_bps ?? 0) / 100).toFixed(2)}%
+                    </Badge>
+                  )}
+                  {check?.reason &&
+                    !check.pending &&
+                    model.price_mode !== 'manual' && (
+                      <small className='text-muted-foreground block'>
+                        <CheckReason reason={check.reason} />
+                      </small>
+                    )}
+                  {check?.checked_at && (
+                    <small className='text-muted-foreground block'>
+                      {t('Last checked')} ·{' '}
+                      {formatTimestampToDate(check.checked_at)}
+                    </small>
+                  )}
+                </div>
+              )
+            },
           },
           {
             id: 'expiry',
@@ -360,9 +551,338 @@ function PriceBookDirectory(props: {
               </div>
             ),
           },
+          {
+            id: 'actions',
+            header: t('Actions'),
+            cell: ({ model, check }) => (
+              <Button
+                size='sm'
+                variant='outline'
+                onClick={() =>
+                  setSelected({ model, check, version: props.state.version })
+                }
+              >
+                {check?.pending ? t('Review price') : t('Edit price')}
+              </Button>
+            ),
+          },
         ]}
       />
+      {!!choices?.length && (
+        <ModelTariffs
+          state={{ ...props.state, model_tariff_choices: choices }}
+          tariffs={book.xing_model_tariffs}
+          onSaved={props.onSaved}
+        />
+      )}
+      {selected && (
+        <PriceReviewDialog
+          state={props.state}
+          selected={selected}
+          onClose={() => setSelected(null)}
+          onSaved={() => {
+            setSelected(null)
+            void props.onSaved()
+          }}
+        />
+      )}
     </section>
+  )
+}
+
+type PriceSelection = {
+  model: RetailPriceBook['models'][number]
+  check?: OfficialPriceCheck
+  version: number
+}
+
+/** 只显示已知的核验结论，避免直接展示上游报错或内部状态码。 */
+function CheckReason({ reason }: { reason?: string }) {
+  const { t } = useTranslation()
+  switch (reason) {
+    case 'source_unavailable':
+      return t('Official source unavailable')
+    case 'source_mismatch':
+      return t('Model or pricing source does not match')
+    case 'missing':
+      return t('No matching official price')
+    case 'structure_changed':
+      return t('Price tiers or billable items changed')
+    case 'promotion_ended':
+      return t('Promotional price expired')
+    case 'unverified':
+      return t('First price change requires review')
+    default:
+      return t('No current official observation')
+  }
+}
+
+/** 固定打开时的版本和官网观测，刷新发现基准已变化时禁止提交旧确认。 */
+function PriceReviewDialog(props: {
+  state: RetailPricingState
+  selected: PriceSelection
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const { t } = useTranslation()
+  const { model, check, version } = props.selected
+  const latest = props.state.book.official_price_checks?.[model.id]
+  const candidate =
+    !!check?.latest_verified_at &&
+    !!check.latest_tiers?.length &&
+    (check.pending || check.reason === 'manual') &&
+    (check.latest_valid_until ?? 0) > props.state.server_time
+  const [mode, setMode] = useState<'official' | 'manual'>(
+    candidate ? 'official' : 'manual'
+  )
+  const [days, setDays] = useState('30')
+  const [tiers, setTiers] = useState(model.tiers ?? [])
+  const [video, setVideo] = useState(model.video?.prices ?? {})
+  const [saving, setSaving] = useState(false)
+  const manual = mode === 'manual'
+  const stale =
+    version !== props.state.version ||
+    (!manual &&
+      (latest?.latest_verified_at !== check?.latest_verified_at ||
+        JSON.stringify(latest?.latest_tiers) !==
+          JSON.stringify(check?.latest_tiers)))
+  const fields: Record<keyof RetailPrices, string> = {
+    input: t('Input'),
+    output: t('Output'),
+    cache_read: t('Cache read'),
+    cache_write: t('Cache write'),
+    cache_write_1h: t('Cache write (1h)'),
+  }
+  const keys = Object.keys(fields) as Array<keyof RetailPrices>
+  const invalid =
+    !/^\d{1,3}$/.test(days) ||
+    Number(days) < 1 ||
+    Number(days) > 365 ||
+    Object.values(video).some(
+      (v) => !money.safeParse(v).success || Number(v) <= 0
+    ) ||
+    tiers.some((tier, i) =>
+      keys.some(
+        (k) =>
+          !money.safeParse(tier.prices[k]).success ||
+          (Number(tier.prices[k]) === 0 &&
+            Number(model.tiers[i].prices[k]) !== 0)
+      )
+    )
+  const overrides = props.state.model_tariff_choices?.filter(
+    (row) => row.enabled && row.model === model.id
+  )
+  /** 仅提交所选模式的值；不允许自定义官网价格、阶梯边界或有效期。 */
+  async function save() {
+    setSaving(true)
+    try {
+      if (mode === 'official') {
+        if (!candidate || !check?.latest_verified_at) return
+        await saveModelPrice({
+          expected_version: version,
+          model: model.id,
+          mode,
+          observed_at: check.latest_verified_at,
+          tiers: check.latest_tiers ?? [],
+        })
+      } else {
+        await saveModelPrice({
+          expected_version: version,
+          model: model.id,
+          mode,
+          days: Number(days),
+          tiers,
+          video_prices: model.video ? video : undefined,
+        })
+      }
+      toast.success(t('Model price saved'))
+      props.onSaved()
+    } catch (error) {
+      handleServerError(error)
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <ConfirmDialog
+      open
+      className='data-[size=default]:sm:max-w-2xl'
+      onOpenChange={(open) => !open && !saving && props.onClose()}
+      title={`${model.id} · ${t('Price review')}`}
+      desc={
+        <span className='wrap-anywhere'>
+          {model.currency} / {model.video ? t('second') : t('1M tokens')} ·{' '}
+          {model.source}
+        </span>
+      }
+      disabled={stale || (manual ? invalid : !candidate)}
+      confirmText={manual ? t('Save manual price') : t('Apply official price')}
+      isLoading={saving}
+      handleConfirm={() => void save()}
+    >
+      <div className='min-w-0 space-y-3 text-sm'>
+        {candidate && (
+          <Tabs
+            value={mode}
+            onValueChange={(v) =>
+              setMode(v === 'manual' ? 'manual' : 'official')
+            }
+          >
+            <TabsList>
+              <TabsTrigger value='official'>{t('Follow official')}</TabsTrigger>
+              <TabsTrigger value='manual'>{t('Set manually')}</TabsTrigger>
+            </TabsList>
+          </Tabs>
+        )}
+        {stale && (
+          <p role='alert' className='text-destructive'>
+            {t('Prices changed. Reopen to review.')}
+          </p>
+        )}
+        {check?.pending && (
+          <Badge variant='warning'>
+            {t('Maximum change')} · {((check.change_bps ?? 0) / 100).toFixed(2)}
+            %
+          </Badge>
+        )}
+        {!candidate && !model.video && !check?.latest_tiers && (
+          <p className='text-muted-foreground'>
+            <CheckReason reason={check?.reason} />
+          </p>
+        )}
+        {!!overrides?.length && (
+          <p className='text-muted-foreground'>
+            {t('Upstream prices stay in effect for')}:{' '}
+            {overrides.map((row) => row.product_name).join(', ')}
+          </p>
+        )}
+        {manual ? (
+          <div className='flex flex-wrap items-center gap-2'>
+            <Label htmlFor='valid-days'>
+              {t('Manual price validity (days)')}
+            </Label>
+            <Input
+              className='w-24'
+              id='valid-days'
+              type='number'
+              min={1}
+              max={365}
+              value={days}
+              onChange={(e) => setDays(e.target.value)}
+            />
+            <span className='text-muted-foreground'>
+              {t('Manual prices do not follow official updates.')}
+            </span>
+          </div>
+        ) : (
+          <p>
+            {t('Expires at')} ·{' '}
+            {formatTimestampToDate(check?.latest_valid_until ?? 0)}
+          </p>
+        )}
+        {manual && invalid && (
+          <p role='alert' className='text-destructive'>
+            {t('Check the prices and validity (1–365 days).')}
+          </p>
+        )}
+        <div className='max-h-[43dvh] space-y-3 overflow-auto tabular-nums'>
+          {tiers.map((tier, i) => (
+            <StaticDataTable
+              key={tier.up_to}
+              data={keys}
+              getRowKey={(key) => key}
+              tableProps={{
+                'aria-label': `${t('Context limit')} ${tier.up_to}`,
+              }}
+              columns={[
+                {
+                  id: 'field',
+                  header: `≤ ${formatNumber(tier.up_to)}`,
+                  cell: (key) => fields[key],
+                },
+                {
+                  id: 'current',
+                  header: t('Current price'),
+                  cell: (key) => model.tiers[i].prices[key],
+                },
+                {
+                  id: 'next',
+                  header: manual ? t('Manual') : t('Official'),
+                  cell: (key) =>
+                    manual ? (
+                      <Input
+                        className='w-28'
+                        aria-label={`${fields[key]} · ${tier.up_to}`}
+                        inputMode='decimal'
+                        value={tier.prices[key]}
+                        onChange={(e) =>
+                          setTiers(
+                            tiers.map((row, j) =>
+                              j === i
+                                ? {
+                                    ...row,
+                                    prices: {
+                                      ...row.prices,
+                                      [key]: e.target.value,
+                                    },
+                                  }
+                                : row
+                            )
+                          )
+                        }
+                      />
+                    ) : (
+                      <span
+                        className={
+                          Number(check?.latest_tiers?.[i].prices[key]) !==
+                          Number(tier.prices[key])
+                            ? 'text-primary font-semibold'
+                            : ''
+                        }
+                      >
+                        {check?.latest_tiers?.[i].prices[key]}
+                      </span>
+                    ),
+                },
+              ]}
+            />
+          ))}
+          {model.video && (
+            <StaticDataTable
+              data={Object.keys(video)}
+              getRowKey={(resolution) => resolution}
+              columns={[
+                {
+                  id: 'resolution',
+                  header: t('Resolution'),
+                  cell: (key) => key,
+                },
+                {
+                  id: 'current',
+                  header: t('Current price'),
+                  cell: (key) => model.video?.prices[key],
+                },
+                {
+                  id: 'next',
+                  header: t('Manual'),
+                  cell: (key) => (
+                    <Input
+                      className='w-28'
+                      aria-label={key}
+                      inputMode='decimal'
+                      value={video[key]}
+                      onChange={(e) =>
+                        setVideo({ ...video, [key]: e.target.value })
+                      }
+                    />
+                  ),
+                },
+              ]}
+            />
+          )}
+        </div>
+      </div>
+    </ConfirmDialog>
   )
 }
 

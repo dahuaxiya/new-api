@@ -190,6 +190,7 @@ func mutateRetailPriceBookIn(db *gorm.DB, ctx context.Context, expected int64, a
 		if common.UnmarshalJsonStr(state.Payload, &book) != nil {
 			return retailprice.ErrConfig
 		}
+		oldChecks := book.OfficialPriceChecks
 		oldFactors := map[string]string{}
 		for _, p := range book.Products {
 			oldFactors[p.ID] = p.FollowSaleMultiplier
@@ -264,6 +265,17 @@ func mutateRetailPriceBookIn(db *gorm.DB, ctx context.Context, expected int64, a
 		samePrices := renewal && !factorChanged && sameXingTariffs(oldTariffs, book.XingTariffs) && sameSyncTariff(oldSync, book.PublicRateSync) && maps.Equal(oldSites, book.RateSiteByChannel) && maps.EqualFunc(oldFeeds, book.SiteFeeds, func(a, b retailprice.SiteRateFeed) bool {
 			return a.URL == b.URL && sameSyncTariff(retailprice.PublicRateSync{Enabled: a.Follow, LastError: a.LastError, Snapshot: a.Snapshot}, retailprice.PublicRateSync{Enabled: b.Follow, LastError: b.LastError, Snapshot: b.Snapshot})
 		})
+		// 官网任务只替换核验记录时不写入价格历史。完整比对其余字段，
+		// 防止把同时发生的基价、有效期或倍率变化误判为普通检查。
+		if actorID == 0 && !renewal && !samePrices {
+			withoutChecks := book
+			withoutChecks.OfficialPriceChecks = oldChecks
+			prior, err := common.Marshal(withoutChecks)
+			if err != nil {
+				return err
+			}
+			samePrices = string(prior) == state.Payload
+		}
 		if !samePrices {
 			version++
 			if err := tx.Create(&RetailPriceVersion{Version: version, Payload: string(payload), ActorID: actorID, CreatedAt: now}).Error; err != nil {

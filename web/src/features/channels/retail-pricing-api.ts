@@ -55,8 +55,13 @@ export async function getRetailPublicRates(
   ).data
 }
 export type RetailPriceBook = {
+  official_price_checks?: Record<string, OfficialPriceCheck>
+  official_price_review_threshold_bps?: number
   model_sync?: RetailBindingState['model_sync']
-  xing_model_tariffs?: Record<string, Record<string, unknown>>
+  xing_model_tariffs?: Record<
+    string,
+    Record<string, { peak: RetailPrices; off_peak: RetailPrices }>
+  >
   site_group_rates?: Record<number, Record<string, string>>
   group_bindings?: RetailGroupBinding[]
   enabled: boolean
@@ -100,11 +105,72 @@ export type RetailPriceBook = {
   rates: RetailRate[]
 }
 export type RetailPricingState = {
+  official_price_task?: {
+    id: string
+    status: 'pending' | 'running' | 'succeeded' | 'failed'
+    updated_at: number
+    counts?: {
+      verified: number
+      pending: number
+      manual: number
+      unverified: number
+    }
+    reason?: string
+  } | null
+  model_tariff_choices?: ModelTariffChoice[]
   sale_multipliers?: Record<string, string> | null
   version: number
   server_time: number
   book: RetailPriceBook
   account_group?: string
+}
+
+export type OfficialPriceCheck = {
+  checked_at: number
+  latest_verified_at?: number
+  latest_valid_until?: number
+  latest_tiers?: RetailTier[]
+  change_bps?: number
+  pending?: boolean
+  reason?: string
+}
+
+export type ModelPriceEdit = {
+  expected_version: number
+  model: string
+  tiers: RetailTier[]
+} & (
+  | { mode: 'manual'; days: number; video_prices?: Record<string, string> }
+  | { mode: 'official'; observed_at: number }
+)
+
+/** Trigger the existing scheduled worker; the returned ID may be an active run. */
+export async function syncOfficialPrices(): Promise<string> {
+  return requireServerSuccess(
+    (await api.post('/api/retail/admin/pricing/official-sync')).data
+  ).data
+}
+
+/** Submit the exact values shown in the review, never the entire price book. */
+export async function saveModelPrice(edit: ModelPriceEdit): Promise<void> {
+  requireServerSuccess(
+    (await api.put('/api/retail/admin/pricing/model-price', edit)).data
+  )
+}
+
+/** The server stores hundredths of a percent independently of the sales margin. */
+export async function savePriceThreshold(
+  version: number,
+  bps: number
+): Promise<void> {
+  requireServerSuccess(
+    (
+      await api.put('/api/retail/admin/pricing/official-threshold', {
+        expected_version: version,
+        threshold_bps: bps,
+      })
+    ).data
+  )
 }
 
 export type RetailOfficialDraft = {
@@ -354,7 +420,7 @@ export type RetailKeyPolicy = {
   daily_budget_cny: string
 }
 
-const money = z.string().regex(/^(0|[1-9][0-9]{0,8})(\.[0-9]{1,8})?$/)
+export const money = z.string().regex(/^(0|[1-9][0-9]{0,8})(\.[0-9]{1,8})?$/)
 const priceFields = z.object({
   input: money,
   output: money,
@@ -392,7 +458,18 @@ export async function getRetailPricing(
   signal: AbortSignal
 ): Promise<RetailPricingState> {
   const response = await api.get('/api/retail/admin/pricing', { signal })
-  return requireServerSuccess(response.data).data
+  const state: RetailPricingState = requireServerSuccess(response.data).data
+  // 首次配置时 Go 的空切片序列化为 null。所有管理视图共享同一份可遍历的目录。
+  const { book } = state
+  return {
+    ...state,
+    book: {
+      ...book,
+      products: book.products ?? [],
+      models: book.models ?? [],
+      rates: book.rates ?? [],
+    },
+  }
 }
 
 /** Preview the same server-side arithmetic that will enforce the published book. */

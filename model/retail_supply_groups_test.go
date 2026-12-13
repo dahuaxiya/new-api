@@ -895,13 +895,46 @@ func TestRetailGroupLaunchDatabases(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, currentVersion+1, nextVersion)
 			require.Equal(t, "official", saved.Models[len(saved.Models)-1].PriceMode)
+			require.Empty(t, saved.OfficialPriceChecks[tracked.ID].Pending)
 			saved.Models[len(saved.Models)-1] = tracked
+			saved.OfficialPriceChecks = nil
 			require.Equal(t, current, saved)
+			changed := slices.Clone(tracked.Tiers)
+			changed[0].Prices.Output = "15"
+			prices[retailprice.OpenAIPriceURL][tracked.ID] = changed
+			report, err = SyncOfficialRetailPrices(ctx, nextVersion, prices, now)
+			require.NoError(t, err)
+			require.Equal(t, []string{tracked.ID}, report["pending"])
+			approval := RetailModelPriceEdit{ExpectedVersion: nextVersion, Model: tracked.ID, Mode: "official", ObservedAt: now, Tiers: changed}
+			// 审核必须精确匹配观测，抓取失败即使不改变价格版本也必须撤销旧确认。
+			forged := approval
+			forged.Tiers = tracked.Tiers
+			_, err = SetRetailModelPrice(ctx, forged, 1)
+			require.ErrorIs(t, err, retailprice.ErrConfig)
 			_, err = SyncOfficialRetailPrices(ctx, nextVersion, nil, now+1)
 			require.NoError(t, err)
 			_, sameVersion, err := GetRetailPriceBook()
 			require.NoError(t, err)
 			require.Equal(t, nextVersion, sameVersion)
+			_, err = SetRetailModelPrice(ctx, approval, 1)
+			require.ErrorIs(t, err, retailprice.ErrConfig)
+			_, err = SyncOfficialRetailPrices(ctx, nextVersion, prices, now+2)
+			require.NoError(t, err)
+			approval.ObservedAt = now + 2
+			nextVersion, err = SetRetailModelPrice(ctx, approval, 1)
+			require.NoError(t, err)
+			_, err = SetRetailModelPrice(ctx, approval, 1)
+			require.ErrorIs(t, err, ErrRetailPriceConflict)
+			manual := RetailModelPriceEdit{ExpectedVersion: nextVersion, Model: tracked.ID, Mode: "manual", Days: 30, Tiers: tracked.Tiers}
+			nextVersion, err = SetRetailModelPrice(ctx, manual, 1)
+			require.NoError(t, err)
+			report, err = SyncOfficialRetailPrices(ctx, nextVersion, prices, now+3)
+			require.NoError(t, err)
+			require.Contains(t, report["manual"], tracked.ID)
+			saved, sameVersion, err = GetRetailPriceBook()
+			require.NoError(t, err)
+			require.Equal(t, nextVersion, sameVersion)
+			require.Equal(t, tracked.Tiers, saved.Models[len(saved.Models)-1].Tiers)
 
 			// 视频没有 Token 阶梯，仍须通过真实上架事务确认每个分辨率的售价并保存供货线路。
 			video := retailprice.Model{ID: "grok-imagine-video", OfficialModel: "grok-imagine-video",
@@ -914,6 +947,10 @@ func TestRetailGroupLaunchDatabases(t *testing.T) {
 			saved.Models = append(saved.Models, video, expiredVideo)
 			nextVersion, err = PublishRetailPriceBook(nextVersion, saved, nil, 1)
 			require.NoError(t, err)
+			for _, bad := range []string{"0", "-0.1", "0.000000001", "1000000000", ""} {
+				_, err = SetRetailModelPrice(ctx, RetailModelPriceEdit{ExpectedVersion: nextVersion, Model: video.ID, Mode: "manual", Days: 30, VideoPrices: map[string]string{"480p": "0.1", "720p": bad}}, 1)
+				require.ErrorIs(t, err, retailprice.ErrConfig)
+			}
 			// 使用管理 API 实际调用的库存流程。供应商目录只返回图片时，已登记视频仍可上架，
 			// 过期视频、缺报价模型以及已从目录消失的普通模型均不能被顺带保留。
 			t.Setenv("CRYPTO_SECRET", "video-inventory-test")

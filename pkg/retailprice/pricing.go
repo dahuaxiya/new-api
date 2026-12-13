@@ -95,6 +95,18 @@ type Model struct {
 	Video         *VideoTariff `json:"video,omitempty"`
 }
 
+// OfficialPriceCheck retains the last verified source observation separately from the
+// live tariff, so large changes can be reviewed without changing prices charged to users.
+type OfficialPriceCheck struct {
+	CheckedAt        int64  `json:"checked_at"`
+	LatestVerifiedAt int64  `json:"latest_verified_at,omitempty"`
+	LatestValidUntil int64  `json:"latest_valid_until,omitempty"`
+	ChangeBPS        int    `json:"change_bps,omitempty"`
+	Reason           string `json:"reason,omitempty"`
+	Pending          bool   `json:"pending,omitempty"`
+	LatestTiers      []Tier `json:"latest_tiers,omitempty"`
+}
+
 // InputTokenLimit 返回请求准入的估算输入上限；旧价表仍使用最后一档边界。
 // @return 文本或图片模型的输入 Token 上限，视频及无价格档位的模型返回零。
 func (m Model) InputTokenLimit() int {
@@ -193,6 +205,8 @@ func (b Book) RegisteredGroups() map[int]string {
 
 // Book stores an immutable pricing version. Wallet conversion is explicit and never a display FX rate.
 type Book struct {
+	OfficialPriceChecks             map[string]OfficialPriceCheck `json:"official_price_checks,omitempty"`
+	OfficialPriceReviewThresholdBPS int                           `json:"official_price_review_threshold_bps,omitempty"`
 	// 分组与模型双重隔离；客户端发布普通价表不能覆盖跟价授权。
 	XingTariffs             map[string]map[string]XingTariff `json:"xing_model_tariffs,omitempty"`
 	UnavailableRateChannels map[int]bool                     `json:"-"` // 请求时按当前供货授权计算，禁止从客户端价表导入。
@@ -367,6 +381,31 @@ func (b Book) Validate(now int64) error {
 	}
 	if !b.Enabled && len(b.Models) == 0 && len(b.Products) == 0 && len(b.Rates) == 0 {
 		return nil
+	}
+	if b.OfficialPriceReviewThresholdBPS < 0 || b.OfficialPriceReviewThresholdBPS > 10000 || len(b.OfficialPriceChecks) > 500 {
+		return ConfigRule("official_price_review")
+	}
+	for id, check := range b.OfficialPriceChecks {
+		if !idPattern.MatchString(id) || check.CheckedAt < 0 || check.CheckedAt > now+30 ||
+			check.LatestVerifiedAt < 0 || check.LatestVerifiedAt > now+30 ||
+			check.LatestValidUntil < 0 || check.LatestValidUntil > now+366*86400 ||
+			check.ChangeBPS < 0 || check.ChangeBPS > 1000000 || len(check.Reason) > 64 ||
+			len(check.LatestTiers) > 10 || (check.Pending && (len(check.LatestTiers) == 0 ||
+			check.LatestVerifiedAt == 0 || check.LatestValidUntil <= check.LatestVerifiedAt)) {
+			return ConfigRule("official_price_review")
+		}
+		last := 0
+		for _, tier := range check.LatestTiers {
+			if tier.UpTo <= last || tier.UpTo > 2000000 {
+				return ConfigRule("official_price_review")
+			}
+			last = tier.UpTo
+			for _, raw := range tier.Prices.Values() {
+				if _, err := Amount(raw); err != nil {
+					return ConfigRule("official_price_review")
+				}
+			}
+		}
 	}
 	wallet, err := Amount(b.WalletCNYPerUnit)
 	if err != nil || !wallet.IsPositive() {

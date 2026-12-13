@@ -83,7 +83,8 @@ func (retailOfficialPricesHandler) Run(ctx context.Context, task *model.SystemTa
 			}
 		}
 		_, version, readErr := model.GetRetailPriceBook()
-		if readErr == nil && len(feeds) > 0 {
+		if readErr == nil {
+			// 两家均失败时也要撤销旧候选的确认资格，不续期、不改现价。
 			result, readErr = model.SyncOfficialRetailPrices(ctx, version, feeds, time.Now().Unix())
 		}
 		err = errors.Join(err, readErr)

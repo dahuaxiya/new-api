@@ -233,6 +233,25 @@ func PublishRetailPriceBook(expected int64, book retailprice.Book, ratesOnly []r
 			book.ModelSync = current.ModelSync               // Observation history is server-owned, never supplied by a price editor.
 			book.SiteFeeds, book.RateSiteByChannel = current.SiteFeeds, current.RateSiteByChannel
 			book.GroupBindings, book.PublicRateSync = current.GroupBindings, current.PublicRateSync
+			// Review state and its threshold are server-owned; a JSON price import must not
+			// approve a candidate, hide an expired source check, or weaken review policy.
+			book.OfficialPriceReviewThresholdBPS = current.OfficialPriceReviewThresholdBPS
+			book.OfficialPriceChecks = make(map[string]retailprice.OfficialPriceCheck, len(current.OfficialPriceChecks))
+			for id, check := range current.OfficialPriceChecks {
+				index := slices.IndexFunc(book.Models, func(m retailprice.Model) bool { return m.ID == id })
+				if index < 0 {
+					continue
+				}
+				next := book.Models[index]
+				old := slices.IndexFunc(current.Models, func(m retailprice.Model) bool { return m.ID == id })
+				// 手工重写基价、来源或模式后，旧差额已不可供确认。
+				if old < 0 || next.PriceMode != current.Models[old].PriceMode || next.Source != current.Models[old].Source ||
+					next.Currency != current.Models[old].Currency || next.OfficialModel != current.Models[old].OfficialModel ||
+					next.Kind != current.Models[old].Kind || !slices.Equal(next.Tiers, current.Models[old].Tiers) {
+					continue
+				}
+				book.OfficialPriceChecks[id] = check
+			}
 			// Once economics are saved separately, even a first catalog publication
 			// must preserve them. Legacy books retain their original editing contract.
 			book.SalePolicyManaged = current.SalePolicyManaged
@@ -680,31 +699,152 @@ func settleRetailPriceBudget(tx *gorm.DB, charge RetailCharge, target int) (stri
 	return actual.String(), nil
 }
 
-// SyncOfficialRetailPrices applies verified prices to the current book under the same version
-// lock used by admission. Failures from one provider never renew its models or undo another source.
+// SyncOfficialRetailPrices records source observations and only applies changes inside the
+// configured review threshold. Failed feeds keep the accepted price and invalidate stale proposals.
 func SyncOfficialRetailPrices(ctx context.Context, expected int64, feeds map[string]map[string][]retailprice.Tier, now int64) (map[string][]string, error) {
-	result := map[string][]string{}
+	result := map[string][]string{"verified": {}, "pending": {}, "manual": {}, "unverified": {}}
 	_, err := mutateRetailPriceBook(ctx, expected, 0, false, func(book *retailprice.Book) error {
 		if !book.Enabled {
 			return nil
 		}
+		// 本轮只保留仍在价表里的模型。失败不能让历史候选继续可确认。
+		book.OfficialPriceChecks = make(map[string]retailprice.OfficialPriceCheck)
+		threshold := book.OfficialPriceReviewThresholdBPS
+		if threshold == 0 {
+			threshold = retailprice.DefaultReviewBPS
+		}
 		for i := range book.Models {
 			m := &book.Models[i]
-			if m.PriceMode == "manual" {
-				result["manual"] = append(result["manual"], m.ID)
-				continue
-			}
+			check := retailprice.OfficialPriceCheck{CheckedAt: now}
 			url := retailprice.OpenAIPriceURL
 			if strings.HasPrefix(m.ID, "claude-") {
 				url = retailprice.ClaudePriceURL
 			}
-			if retailprice.RefreshOfficialModel(m, url, feeds[url][m.ID], now) {
+			tiers := feeds[url][m.ID]
+			applied, pending, changeBPS, validUntil, reason := retailprice.ReviewOfficialModelPrice(m, url, tiers, now, threshold)
+			if len(feeds[url]) == 0 {
+				reason = retailprice.OfficialPriceReasonUnavailable
+			}
+			if validUntil > now {
+				check.LatestTiers = slices.Clone(tiers)
+				check.LatestVerifiedAt = now
+			}
+			check.LatestValidUntil = validUntil
+			check.ChangeBPS = changeBPS
+			check.Pending = pending
+			check.Reason = reason
+			book.OfficialPriceChecks[m.ID] = check
+			if m.PriceMode == "manual" {
+				result["manual"] = append(result["manual"], m.ID)
+			} else if applied {
 				result["verified"] = append(result["verified"], m.ID)
+			} else if pending {
+				result["pending"] = append(result["pending"], m.ID)
 			} else {
 				result["unverified"] = append(result["unverified"], m.ID)
 			}
 		}
 		return nil
 	})
-	return result, err
+	if err != nil {
+		// 事务回滚时不能把内存里的计数当成成功发布的结果。
+		return nil, err
+	}
+	return result, nil
+}
+
+// SetRetailOfficialPriceReviewThreshold saves the percentage that automatic feed changes
+// may apply without a second administrator review, guarded by the current book version.
+func SetRetailOfficialPriceReviewThreshold(ctx context.Context, expected, thresholdBPS int64, actorID int) (int64, error) {
+	if expected <= 0 || actorID <= 0 || thresholdBPS < 1 || thresholdBPS > 10000 {
+		return 0, retailprice.ErrConfig
+	}
+	return mutateRetailPriceBook(ctx, expected, actorID, false, func(book *retailprice.Book) error {
+		book.OfficialPriceReviewThresholdBPS = int(thresholdBPS)
+		return nil
+	})
+}
+
+type RetailModelPriceEdit struct {
+	ExpectedVersion int64              `json:"expected_version"`
+	Model           string             `json:"model"`
+	Mode            string             `json:"mode"`
+	ObservedAt      int64              `json:"observed_at"`
+	Tiers           []retailprice.Tier `json:"tiers"`
+	Days            int                `json:"days"`
+	VideoPrices     map[string]string  `json:"video_prices"`
+}
+
+// SetRetailModelPrice 仅修改指定模型的基础价，不改变分组跟价授权、上下文边界或供应商。
+// 官网价只接受后端同一版本中的有效观测，手工价由管理员逐档确认。
+func SetRetailModelPrice(ctx context.Context, edit RetailModelPriceEdit, actorID int) (int64, error) {
+	expected, modelID := edit.ExpectedVersion, edit.Model
+	if expected <= 0 || actorID <= 0 || modelID == "" {
+		return 0, retailprice.ErrConfig
+	}
+	return mutateRetailPriceBook(ctx, expected, actorID, false, func(book *retailprice.Book) error {
+		index := slices.IndexFunc(book.Models, func(m retailprice.Model) bool { return m.ID == modelID })
+		check, exists := book.OfficialPriceChecks[modelID]
+		now := time.Now().Unix()
+		if index < 0 {
+			return retailprice.ErrConfig
+		}
+		m := &book.Models[index]
+		if edit.Mode == "manual" {
+			if edit.Days < 1 || edit.Days > 365 || len(edit.Tiers) != len(m.Tiers) ||
+				edit.ObservedAt != 0 || (m.Video == nil && len(edit.VideoPrices) != 0) {
+				return retailprice.ErrConfig
+			}
+			for i, t := range edit.Tiers {
+				if t.UpTo != m.Tiers[i].UpTo {
+					return retailprice.ErrConfig
+				}
+				for j, raw := range t.Prices.Values() {
+					price, err := retailprice.Amount(raw)
+					previous, _ := retailprice.Amount(m.Tiers[i].Prices.Values()[j])
+					if err != nil || (price.IsZero() && !previous.IsZero()) {
+						return retailprice.ErrConfig
+					}
+				}
+			}
+			if m.Video != nil {
+				if len(edit.VideoPrices) != len(m.Video.Prices) {
+					return retailprice.ErrConfig
+				}
+				for resolution := range m.Video.Prices {
+					// 只能覆盖既有分辨率；缺项、零价和超出计费精度的值均拒绝整次修改。
+					price, err := retailprice.Amount(edit.VideoPrices[resolution])
+					if err != nil || !price.IsPositive() {
+						return retailprice.ErrConfig
+					}
+				}
+				m.Video.Prices = edit.VideoPrices
+			}
+			m.PriceMode, m.Tiers, m.VerifiedAt, m.ValidUntil = "manual", edit.Tiers, now, now+int64(edit.Days)*86400
+			delete(book.OfficialPriceChecks, modelID)
+			return nil
+		}
+		if edit.Mode != "official" || !exists || (!check.Pending && check.Reason != retailprice.OfficialPriceReasonManual) ||
+			edit.ObservedAt <= 0 || check.LatestVerifiedAt != edit.ObservedAt || check.LatestValidUntil <= now ||
+			!slices.Equal(edit.Tiers, check.LatestTiers) || len(edit.VideoPrices) != 0 || edit.Days != 0 {
+			return retailprice.ErrConfig
+		}
+		// 再次核对来源、模型及阶梯约束。批准只能沿用原观测的有效期。
+		url := retailprice.OpenAIPriceURL
+		if strings.HasPrefix(m.ID, "claude-") {
+			url = retailprice.ClaudePriceURL
+		}
+		m.PriceMode = "official"
+		applied, _, _, _, _ := retailprice.ReviewOfficialModelPrice(m, url, check.LatestTiers, check.LatestVerifiedAt, 1000000)
+		if !applied {
+			return retailprice.ErrConfig
+		}
+		m.Tiers = slices.Clone(check.LatestTiers)
+		m.VerifiedAt = check.LatestVerifiedAt
+		m.ValidUntil = check.LatestValidUntil
+		check.Pending = false
+		check.Reason = ""
+		book.OfficialPriceChecks[modelID] = check
+		return nil
+	})
 }

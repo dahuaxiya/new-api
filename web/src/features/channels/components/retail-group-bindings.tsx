@@ -1325,17 +1325,25 @@ function BindingEditor(props: {
 }
 
 /** Display only supported model/group pairs. A failed save leaves the committed switch unchanged. */
-function ModelTariffs({
+export function ModelTariffs({
   state,
+  tariffs,
   onSaved,
 }: {
-  state: RetailBindingState
+  tariffs?: import('../retail-pricing-api').RetailPriceBook['xing_model_tariffs']
+  state: Pick<
+    RetailBindingState,
+    'model_tariff_choices' | 'server_time' | 'version'
+  >
   onSaved: () => Promise<void>
 }) {
   const { t } = useTranslation()
-  const [selected, setSelected] = useState<ModelTariffChoice | null>(null)
+  const [selected, setSelected] = useState<
+    (ModelTariffChoice & { version: number }) | null
+  >(null)
   const change = useMutation({
-    mutationFn: (row: ModelTariffChoice) => setModelTariff(row, state.version),
+    mutationFn: (row: ModelTariffChoice & { version: number }) =>
+      setModelTariff(row, row.version),
     onSuccess: async () => {
       setSelected(null)
       await onSaved()
@@ -1344,7 +1352,7 @@ function ModelTariffs({
   })
   return (
     <section
-      className='space-y-3 rounded-lg border p-4'
+      className='space-y-3 border-t pt-4'
       aria-label={t('Follow upstream model prices')}
     >
       <div>
@@ -1355,41 +1363,59 @@ function ModelTariffs({
           )}
         </p>
       </div>
-      {state.model_tariff_choices?.map((row) => (
-        <div
-          key={JSON.stringify([row.product, row.model])}
-          className='flex items-center justify-between gap-3 border-t pt-2'
-        >
-          <div className='min-w-0'>
-            <span className='text-muted-foreground text-xs'>
-              {row.product_name || row.product}
-            </span>
-            <p className='text-sm break-all'>{row.model}</p>
-            {row.enabled &&
-              (row.checked === 0 || state.server_time - row.checked >= 900) && (
-                <span className='text-destructive text-xs'>
-                  {t('Pricing unavailable')}
-                </span>
+      {state.model_tariff_choices?.map((row) => {
+        const tariff = tariffs?.[row.product]?.[row.model]
+        return (
+          <div
+            key={JSON.stringify([row.product, row.model])}
+            className='flex items-center justify-between gap-3 border-t pt-2'
+          >
+            <div className='min-w-0'>
+              <span className='text-muted-foreground text-xs'>
+                {row.product_name || row.product}
+              </span>
+              <p className='text-sm break-all'>{row.model}</p>
+              {row.enabled && tariff && (
+                <p className='text-muted-foreground text-xs tabular-nums'>
+                  {t('Upstream base price · input / output per 1M tokens')} ·{' '}
+                  {t('Peak hours')} ${tariff.peak.input} / ${tariff.peak.output}{' '}
+                  · {t('Off-peak hours')} ${tariff.off_peak.input} / $
+                  {tariff.off_peak.output}
+                </p>
               )}
+              {row.enabled &&
+                (row.checked === 0 ||
+                  state.server_time - row.checked >= 900) && (
+                  <span className='text-destructive text-xs'>
+                    {t('Pricing unavailable')}
+                  </span>
+                )}
+            </div>
+            <Switch
+              checked={row.enabled}
+              disabled={change.isPending}
+              aria-label={`${row.product_name || row.product} · ${row.model}`}
+              onCheckedChange={() =>
+                setSelected({ ...row, version: state.version })
+              }
+            />
           </div>
-          <Switch
-            checked={row.enabled}
-            disabled={change.isPending}
-            aria-label={`${row.product_name || row.product} · ${row.model}`}
-            onCheckedChange={() => setSelected(row)}
-          />
-        </div>
-      ))}
+        )
+      })}
       <ConfirmDialog
         open={selected !== null}
         onOpenChange={(open) => {
           if (!open && !change.isPending) setSelected(null)
         }}
         title={t('Follow upstream model prices')}
+        disabled={selected?.version !== state.version}
         desc={
           <>
             {selected?.product_name || selected?.product} · {selected?.model}
             <br />
+            {selected &&
+              selected.version !== state.version &&
+              t('Prices changed. Reopen to review.')}
             {selected?.enabled
               ? t('New requests will use the local price book.')
               : t('New requests will use the upstream time-based price.')}

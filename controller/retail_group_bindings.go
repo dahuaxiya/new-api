@@ -68,23 +68,7 @@ func GetRetailGroupBindings(c *gin.Context) {
 		}
 	}
 	slices.Sort(groups)
-	type choice struct {
-		Product     string `json:"product"`
-		ProductName string `json:"product_name"`
-		Model       string `json:"model"`
-		Enabled     bool   `json:"enabled"`
-		Checked     int64  `json:"checked"`
-	}
-	choices := []choice{}
-	for _, p := range book.Products {
-		for _, m := range book.Models {
-			rule, on := book.XingTariffs[p.ID][m.ID]
-			_, _, _, ok := book.XingTarget(p, m.ID)
-			if on || (ok && len(m.Tiers) == 1 && (m.Kind == "" || m.Kind == "text")) {
-				choices = append(choices, choice{Product: p.ID, ProductName: p.Name, Model: m.ID, Enabled: on, Checked: rule.Checked})
-			}
-		}
-	}
+	choices := retailTariffChoices(book)
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{
 		"binding_names":        model.RetailBindingNames(book),
 		"model_tariff_choices": choices, "inventory_keys": keys,
@@ -94,6 +78,29 @@ func GetRetailGroupBindings(c *gin.Context) {
 		"sale_policy":   retailprice.SalePolicy{ReceiptRatio: book.ReceiptRatio, MarginBPS: book.MarginBPS, FeeBPS: book.FeeBPS, BufferBPS: book.BufferBPS},
 		"pricing_ready": len(book.Models) > 0 && len(book.Products) > 0, "pricing_enabled": book.Enabled,
 	}})
+}
+
+type retailTariffChoice struct {
+	Product     string `json:"product"`
+	ProductName string `json:"product_name"`
+	Model       string `json:"model"`
+	Enabled     bool   `json:"enabled"`
+	Checked     int64  `json:"checked"`
+}
+
+// retailTariffChoices 让定价与绑定页面共用同一版本的跟价资格，失效绑定也必须可以关闭。
+func retailTariffChoices(book retailprice.Book) []retailTariffChoice {
+	choices := []retailTariffChoice{}
+	for _, p := range book.Products {
+		for _, m := range book.Models {
+			rule, on := book.XingTariffs[p.ID][m.ID]
+			_, _, _, ok := book.XingTarget(p, m.ID)
+			if on || (ok && len(m.Tiers) == 1 && (m.Kind == "" || m.Kind == "text")) {
+				choices = append(choices, retailTariffChoice{Product: p.ID, ProductName: p.Name, Model: m.ID, Enabled: on, Checked: rule.Checked})
+			}
+		}
+	}
+	return choices
 }
 
 // PutRetailGroupBindings re-fetches source values rather than trusting browser-supplied multipliers.

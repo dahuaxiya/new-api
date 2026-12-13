@@ -1138,7 +1138,8 @@ func TestRetailAdminGroupMultiplier(t *testing.T) {
 	require.NoError(t, model.DB.Model(user).Update("role", common.RoleRootUser).Error)
 	require.NoError(t, model.PublishUserAuthCache(user.Id))
 	response := read().Body.String()
-	require.Contains(t, response, `"sale_multipliers":{"standard":"0.5625"}`)
+	// 管理页与新报价统一使用三位小数；采购倍率仍保留原精度。
+	require.Contains(t, response, `"sale_multipliers":{"standard":"0.563"}`)
 	require.Contains(t, response, `"version":7`)
 	t.Setenv("SITE_MODE", "hosting")
 	host := read()

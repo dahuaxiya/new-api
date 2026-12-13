@@ -4,12 +4,25 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
+
+	"github.com/shopspring/decimal"
 )
 
 const (
 	OpenAIPriceURL = "https://developers.openai.com/api/docs/pricing.md"
 	ClaudePriceURL = "https://platform.claude.com/docs/en/about-claude/pricing.md"
+)
+
+const (
+	OfficialPriceReasonManual      = "manual"
+	OfficialPriceReasonMissing     = "missing"
+	OfficialPriceReasonSource      = "source_mismatch"
+	OfficialPriceReasonStructure   = "structure_changed"
+	OfficialPriceReasonReview      = "review_required"
+	OfficialPriceReasonUnverified  = "unverified"
+	OfficialPriceReasonUnavailable = "source_unavailable"
+	OfficialPriceReasonPromotion   = "promotion_ended"
+	DefaultReviewBPS               = 1000
 )
 
 const standardHeader = "| Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write | Long context input | Long context output | Long context cached input | Long context 30m write | Long context 12h write |"
@@ -163,45 +176,113 @@ func parseImagePrices(doc string) map[string][]Tier {
 	return result
 }
 
-// RefreshOfficialModel updates a registered model only after a fresh exact match. Never
-// extend a promotional tariff beyond its verified deadline or adopt a divergent manual price.
-func RefreshOfficialModel(m *Model, url string, tiers []Tier, now int64) bool {
-	if m.ID != m.OfficialModel || m.Currency != "USD" || m.PriceMode == "manual" || len(tiers) == 0 || len(m.Tiers) != len(tiers) {
-		return false
+// OfficialPriceChangeBPS reports the largest absolute percentage change across all
+// billing dimensions. A changed tier boundary is not comparable and requires manual review.
+func OfficialPriceChangeBPS(current, latest []Tier) (int, bool) {
+	if len(current) == 0 || len(current) != len(latest) {
+		return 0, false
+	}
+	largest := decimal.Zero
+	for i, oldTier := range current {
+		if oldTier.UpTo != latest[i].UpTo {
+			return 0, false
+		}
+		oldPrices, newPrices := oldTier.Prices.Values(), latest[i].Prices.Values()
+		for j, oldRaw := range oldPrices {
+			oldValue, oldErr := Amount(oldRaw)
+			newValue, newErr := Amount(newPrices[j])
+			if oldErr != nil || newErr != nil {
+				return 0, false
+			}
+			if oldValue.IsZero() {
+				if !newValue.IsZero() {
+					// 免费项开始收费没有有限的涨幅，不能被百分比阈值自动放行。
+					return 0, false
+				}
+				continue
+			}
+			// 先乘基点再向上取整，极小的超限也需要复核。
+			change := newValue.Sub(oldValue).Abs().Shift(4).DivRound(oldValue, 24)
+			if change.GreaterThan(largest) {
+				largest = change
+			}
+		}
+	}
+	if largest.GreaterThan(decimal.NewFromInt(1000000)) {
+		return 0, false
+	}
+	return int(largest.RoundCeil(0).IntPart()), true
+}
+
+// ReviewOfficialModelPrice applies an exact official match below the configured threshold
+// and returns a review candidate above it; it never extends a price using an expired promo date.
+func ReviewOfficialModelPrice(m *Model, url string, tiers []Tier, now int64, thresholdBPS int) (applied, pending bool, changeBPS int, validUntil int64, reason string) {
+	if m == nil {
+		return false, false, 0, 0, OfficialPriceReasonSource
+	}
+	if len(tiers) == 0 {
+		return false, false, 0, 0, OfficialPriceReasonMissing
+	}
+	if m.ID != m.OfficialModel || m.Currency != "USD" || m.Kind == "video" ||
+		strings.HasPrefix(m.ID, "claude-") != (url == ClaudePriceURL) ||
+		((m.Kind == "image") != strings.HasPrefix(m.ID, "gpt-image-")) {
+		return false, false, 0, 0, OfficialPriceReasonSource
 	}
 	if url == ClaudePriceURL {
 		if m.Source != "https://claude.com/pricing" && m.Source != url {
-			return false
+			return false, false, 0, 0, OfficialPriceReasonSource
 		}
-	} else if url != OpenAIPriceURL || (m.Source != url && m.Source != "https://developers.openai.com/api/docs/pricing" && m.Source != "https://developers.openai.com/api/docs/models/"+m.ID) {
-		return false
+	} else if url != OpenAIPriceURL || (m.Source != url &&
+		m.Source != "https://developers.openai.com/api/docs/pricing" &&
+		m.Source != "https://developers.openai.com/api/docs/models/"+m.ID) {
+		return false, false, 0, 0, OfficialPriceReasonSource
 	}
-	if (m.Kind == "image") != strings.HasPrefix(m.ID, "gpt-image-") {
-		return false
+	changeBPS, comparable := OfficialPriceChangeBPS(m.Tiers, tiers)
+	if !comparable {
+		return false, false, 0, 0, OfficialPriceReasonStructure
 	}
-	for i, t := range tiers {
-		if t.UpTo != m.Tiers[i].UpTo {
-			return false
-		}
-	}
-	equal := slices.Equal(m.Tiers, tiers)
-	if m.PriceMode == "" && !equal {
-		return false
-	}
-	end := now + 7*86400
-	// A new promotion or a changed deadline needs a reviewed billing contract.
-	if m.ID == "gpt-5.6-sol" {
-		end = min(end, time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC).Unix())
-	}
-	if end <= now {
-		return false
-	}
+	equal := changeBPS == 0
 	if m.VerifiedAt > now {
-		return false
+		return false, false, changeBPS, 0, OfficialPriceReasonSource
 	}
-	if m.PriceMode == "official" && equal && (m.ValidUntil == end || (m.ValidUntil > now+86400 && m.ValidUntil <= end)) {
-		return true
+	validUntil = now + 7*86400
+	// 促销截止时间只约束已核实的旧价，不能永久封禁同名模型的新标准价。
+	if m.ID == "gpt-5.6-sol" {
+		for _, promo := range OfficialModels() {
+			if promo.ID != m.ID {
+				continue
+			}
+			if delta, ok := OfficialPriceChangeBPS(promo.Tiers, tiers); ok && delta == 0 {
+				validUntil = min(validUntil, promo.ValidUntil)
+				if validUntil <= now {
+					return false, false, changeBPS, 0, OfficialPriceReasonPromotion
+				}
+			}
+		}
 	}
-	m.PriceMode, m.Tiers, m.VerifiedAt, m.ValidUntil = "official", tiers, now, end
-	return true
+	if validUntil <= now {
+		return false, false, changeBPS, 0, OfficialPriceReasonSource
+	}
+	if m.PriceMode == "manual" {
+		return false, false, changeBPS, validUntil, OfficialPriceReasonManual
+	}
+	if m.PriceMode == "" && !equal {
+		return false, true, changeBPS, validUntil, OfficialPriceReasonUnverified
+	}
+	if !equal && changeBPS > thresholdBPS {
+		return false, true, changeBPS, validUntil, OfficialPriceReasonReview
+	}
+	// 重复抓取只更新检查记录，不重置正在使用的核验时间和到期日。
+	if equal && m.PriceMode == "official" && m.ValidUntil > now+86400 && m.ValidUntil <= validUntil {
+		return true, false, 0, validUntil, ""
+	}
+	m.PriceMode, m.Tiers, m.VerifiedAt, m.ValidUntil = "official", slices.Clone(tiers), now, validUntil
+	return true, false, changeBPS, validUntil, ""
+}
+
+// RefreshOfficialModel keeps the legacy feed-worker contract for callers that do not
+// need review metadata. New scheduling paths use ReviewOfficialModelPrice directly.
+func RefreshOfficialModel(m *Model, url string, tiers []Tier, now int64) bool {
+	applied, _, _, _, _ := ReviewOfficialModelPrice(m, url, tiers, now, 1000000)
+	return applied
 }

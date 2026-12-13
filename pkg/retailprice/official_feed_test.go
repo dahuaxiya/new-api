@@ -5,7 +5,40 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
+
+// TestOfficialPromotionReview 验证促销到期只封住旧价，新价超阈值时不更新现价和有效期。
+func TestOfficialPromotionReview(t *testing.T) {
+	m := OfficialModels()[3]
+	require.Equal(t, "gpt-5.6-sol", m.ID)
+	m.PriceMode = "official"
+	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC).Unix()
+	old := m
+	applied, pending, _, until, reason := ReviewOfficialModelPrice(&m, OpenAIPriceURL, m.Tiers, now, DefaultReviewBPS)
+	require.False(t, applied || pending)
+	require.Zero(t, until)
+	require.Equal(t, OfficialPriceReasonPromotion, reason)
+	next := slices.Clone(m.Tiers)
+	next[0].Prices.Input, next[0].Prices.Output = "5", "30"
+	applied, pending, delta, until, reason := ReviewOfficialModelPrice(&m, OpenAIPriceURL, next, now, DefaultReviewBPS)
+	require.False(t, applied)
+	require.True(t, pending)
+	require.Equal(t, OfficialPriceReasonReview, reason)
+	require.Equal(t, 5000, delta)
+	require.Equal(t, now+7*86400, until)
+	require.Equal(t, old, m)
+	// 包含长上下文缓存项，不能先四舍五入到阈值以内。
+	next = slices.Clone(m.Tiers)
+	next[1].Prices.CacheRead = "0.88000001"
+	_, pending, delta, _, _ = ReviewOfficialModelPrice(&m, OpenAIPriceURL, next, now, DefaultReviewBPS)
+	require.True(t, pending)
+	require.Equal(t, 1001, delta)
+	next[1].Prices.CacheRead = "0.88"
+	applied, pending, _, _, _ = ReviewOfficialModelPrice(&m, OpenAIPriceURL, next, now, DefaultReviewBPS)
+	require.True(t, applied)
+	require.False(t, pending)
+}
 
 // TestOfficialStandardFeed fixes the currency, tier ordering and table boundary at the HTTP document boundary.
 func TestOfficialStandardFeed(t *testing.T) {
