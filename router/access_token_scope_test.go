@@ -102,13 +102,14 @@ func newAccessTokenScopeTestEngine(t *testing.T) *gin.Engine {
 	return engine
 }
 
-// TestRetailPricingSessionRoutes 验证改价和同步只允许后台会话，不向访问令牌开放。
+// TestRetailPricingSessionRoutes 验证改价、同步及经营数据查询只允许后台会话，不向访问令牌开放。
 func TestRetailPricingSessionRoutes(t *testing.T) {
 	registered := map[string]bool{}
 	for _, route := range newAccessTokenScopeTestEngine(t).Routes() {
 		registered[route.Method+" "+route.Path] = true
 	}
 	for _, key := range []string{
+		"GET /api/retail/admin/usage-costs",
 		"POST /api/retail/admin/pricing/official-sync",
 		"PUT /api/retail/admin/pricing/official-threshold",
 		"PUT /api/retail/admin/pricing/model-price",

@@ -69,6 +69,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/gpt-hosting/reset-credits/query":          accessTokenSessionRule,
 	"POST /api/gpt-hosting/reset-credits/use":            accessTokenSessionRule,
 	"GET /api/retail/admin/accounting":                   accessTokenSessionRule,
+	"GET /api/retail/admin/usage-costs":                  accessTokenSessionRule,
 	"GET /api/retail/admin/supplies":                     accessTokenSessionRule,
 	"GET /api/retail/admin/pricing":                      accessTokenSessionRule,
 	"GET /api/retail/admin/pricing/public-rates":         accessTokenSessionRule,

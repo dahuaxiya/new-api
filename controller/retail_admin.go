@@ -1,10 +1,12 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -72,6 +74,49 @@ func RetailSupplies(c *gin.Context) {
 		items = append(items, item)
 	}
 	c.JSON(200, gin.H{"success": true, "data": gin.H{"state": state, "group": cfg.Group, "items": items}})
+}
+
+// RetailUsageCosts 只供零售站 root 查询结算汇总。相对时间由服务器计算，避免浏览器时钟偏移。
+// 空时间或非法自定义范围不能退化成全历史查询。
+func RetailUsageCosts(c *gin.Context) {
+	var input struct {
+		Range string `form:"range" binding:"required,oneof=1h 6h 24h 7d all custom"`
+		Start int64  `form:"start" binding:"min=0"`
+		End   int64  `form:"end" binding:"min=0"`
+		Model string `form:"model" binding:"max=128"`
+		Group string `form:"group" binding:"max=128"`
+		User  string `form:"user" binding:"max=128"`
+	}
+	if !common.IsRetailSite() || c.ShouldBindQuery(&input) != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, model.ErrRetailSettlement)
+		return
+	}
+	now := time.Now().Unix()
+	filter := model.RetailUsageFilter{
+		End: now, Model: strings.TrimSpace(input.Model), Group: strings.TrimSpace(input.Group), User: strings.TrimSpace(input.User),
+	}
+	switch input.Range {
+	case "custom":
+		if input.Start <= 0 || input.End <= input.Start || input.End > 253402300799 {
+			common.ApiErrorStatus(c, http.StatusBadRequest, model.ErrRetailSettlement)
+			return
+		}
+		filter.Start, filter.End = input.Start, input.End
+	case "all":
+		filter.Start = 0
+	default:
+		hours := map[string]int64{"1h": 1, "6h": 6, "24h": 24, "7d": 168}
+		filter.Start = now - hours[input.Range]*3600
+	}
+	// 切换筛选或离开页面时取消数据库查询，超时不能把半份结果作为完整历史返回。
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 45*time.Second)
+	defer cancel()
+	rows, err := model.QueryRetailUsageCosts(ctx, filter)
+	if err != nil {
+		common.ApiError(c, model.ErrRetailSettlement)
+		return
+	}
+	common.ApiSuccess(c, gin.H{"rows": rows, "as_of": now})
 }
 
 // RetailAccounting 返回限量账务视图；入口只允许 root 会话，不包含客户请求正文或供货密钥。

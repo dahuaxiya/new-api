@@ -26,7 +26,7 @@ import { useAuthStore } from '@/stores/auth-store'
 export const Route = createFileRoute('/_authenticated/groups/')({
   validateSearch: z.object({
     tab: z
-      .enum(['routes', 'keys', 'rates', 'accounts'])
+      .enum(['routes', 'keys', 'rates', 'accounts', 'costs'])
       .optional()
       .catch(undefined),
   }),

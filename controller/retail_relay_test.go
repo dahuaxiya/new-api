@@ -972,7 +972,7 @@ func serveRetailCodexToolFixture(w http.ResponseWriter, raw []byte) {
 	}
 }
 
-// TestRetailAccountingBoundary 验证真实会话权限、同秒分页和人工退款的来源及金额约束。
+// TestRetailAccountingBoundary 验证账务和成本查询的权限、时间边界、同秒分页与退款约束。
 func TestRetailAccountingBoundary(t *testing.T) {
 	user, identity := setupSecurityEnrollmentTest(t)
 	oldSecure, oldOrigins := common.SessionCookieSecure, common.SessionCookieTrustedURLs
@@ -984,6 +984,7 @@ func TestRetailAccountingBoundary(t *testing.T) {
 	engine := gin.New()
 	root := engine.Group("/api/retail/admin", middleware.RootAuth())
 	root.GET("/accounting", RetailAccounting)
+	root.GET("/usage-costs", RetailUsageCosts)
 	root.POST("/charges/:id/refund", middleware.SessionCookieOriginGuard(), RefundRetailReservation)
 	request := func(method, path, body, origin, bearer string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "http://portal.test"+path, strings.NewReader(body))
@@ -997,10 +998,23 @@ func TestRetailAccountingBoundary(t *testing.T) {
 		return w
 	}
 	path := "/api/retail/admin/accounting"
+	costPath := "/api/retail/admin/usage-costs"
+	require.Equal(t, 401, request("GET", costPath+"?range=all", "", "", "").Code)
+	require.Equal(t, 403, request("GET", costPath+"?range=all", "", "", accessToken).Code)
 	require.Equal(t, 401, request("GET", path, "", "", "").Code)
 	require.Equal(t, 403, request("GET", path, "", "", accessToken).Code)
 	require.NoError(t, model.DB.Model(user).Update("role", common.RoleRootUser).Error)
 	require.NoError(t, model.PublishUserAuthCache(user.Id))
+	t.Setenv("SITE_MODE", "retail")
+	for _, query := range []string{"", "?range=other", "?range=custom&start=10&end=10", "?range=custom&start=-1&end=10"} {
+		require.Equal(t, 400, request("GET", costPath+query, "", "", accessToken).Code)
+	}
+	require.NoError(t, model.DB.AutoMigrate(&model.RetailPriceState{}))
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
+	for _, period := range []string{"1h", "6h", "24h", "7d", "all", "custom&start=1&end=10"} {
+		result := request("GET", costPath+"?range="+period, "", "", accessToken)
+		require.Contains(t, result.Body.String(), `"rows":[]`, result.Body.String())
+	}
 	created := time.Now().Unix() - 100
 	for index := range 105 {
 		require.NoError(t, model.DB.Create(&model.RetailCharge{ID: fmt.Sprintf("page-%03d", index), UserID: user.Id, Status: "settled", CreatedAt: created}).Error)

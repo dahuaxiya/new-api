@@ -17,10 +17,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { getRouteApi, useLocation } from '@tanstack/react-router'
-import { KeyRound, Network, SlidersHorizontal, UsersRound } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import {
+  KeyRound,
+  Network,
+  ReceiptText,
+  SlidersHorizontal,
+  UsersRound,
+} from 'lucide-react'
+import { lazy, Suspense, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { LoadingState } from '@/components/loading-state'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { RetailPricing } from '@/features/channels/components/retail-pricing'
 import { defaultBillingSettings } from '@/features/system-settings/billing/defaults'
@@ -40,6 +47,7 @@ import { RetailGroupLaunch } from './retail-group-launch'
 import './group-management.css'
 
 const route = getRouteApi('/_authenticated/groups/')
+const UsageCosts = lazy(() => import('./usage-costs'))
 type GroupTab = NonNullable<ReturnType<typeof route.useSearch>['tab']>
 
 /** 在原有管理页保留权限和设置加载流程，中转站才提供库存 Key 路由。
@@ -88,7 +96,7 @@ export function GroupManagement() {
 
 /** 每个页签首次打开时才读取对应配置；切换或在浏览器中后退时保留当前会话的编辑草稿。
  * @param props 当前价表管理员身份、账号设置，以及由路由控制的页签。
- * @return 本站分组、库存 Key 与倍率的管理入口。
+ * @return 本站分组、库存 Key、倍率与成本查询入口。成本页隐藏时保留筛选但不轮询。
  */
 export function GroupWorkspace(props: {
   identity: string
@@ -143,6 +151,10 @@ export function GroupWorkspace(props: {
             <SlidersHorizontal aria-hidden />
             {t('Rates and sync')}
           </TabsTrigger>
+          <TabsTrigger value='costs'>
+            <ReceiptText aria-hidden />
+            {t('Usage costs')}
+          </TabsTrigger>
           <TabsTrigger value='accounts'>
             <UsersRound aria-hidden />
             {t('Account groups')}
@@ -185,6 +197,17 @@ export function GroupWorkspace(props: {
             section={props.section}
             onSectionChange={(section) => props.onTabChange('rates', section)}
           />
+        )}
+      </TabsContent>
+      <TabsContent
+        value='costs'
+        keepMounted
+        className='min-w-0 data-hidden:hidden'
+      >
+        {visited.includes('costs') && (
+          <Suspense fallback={<LoadingState />}>
+            <UsageCosts identity={props.identity} active={tab === 'costs'} />
+          </Suspense>
         )}
       </TabsContent>
       <TabsContent

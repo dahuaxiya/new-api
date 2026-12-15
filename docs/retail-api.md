@@ -199,10 +199,21 @@ ALIPAY_WALLET_CONFIG=/run/new-api/alipay-wallet.json
 | 接口 | 用途 |
 | --- | --- |
 | `GET /api/retail/admin/accounting` | 每次至多返回各 100 条 charges、attempts、costs |
+| `GET /api/retail/admin/usage-costs` | 按收据分组与模型查询已结算文本请求的实扣和经营数据 |
 | `POST /api/retail/admin/charges/:id/refund` | 人工释放超过 24 小时未更新的预留 |
 | `POST /api/retail/admin/costs` | 追加真实采购成本 |
 
 账务查询可用 `request_id` 精确过滤。翻页使用回包 `data.next`：charges 的 `charge_before` 与 `charge_id` 必须一起传；attempts、costs 分别使用 `attempt_before`、`cost_before`。它们是三个独立序列，没有 next 的序列已到尾；不应不断重读它。同秒多笔账单不会仅因时间游标被跳过。按请求过滤时成本只含该请求尝试，订阅期间成本需另查。
+
+「分组管理 → 实际使用成本」使用 `range=1h|6h|24h|7d|all|custom`。`all` 只包括仍保留且有结算明细的日志，不能恢复已清理的记录。`custom` 需要 Unix 秒 `start` 和 `end`，含起点不含终点。`model` 和 `group` 按关键词筛选，`user` 为精确用户名或数字用户 ID。近 1、6、24 小时在页面可见时每 30 秒刷新；长时间范围手动刷新。
+
+同一用户、同一时间范围的完整汇总在查询成功后 30 秒内可直接筛选模型和分组，页面显示原查询时间。点击刷新始终重新查询。服务端同库按请求号汇总采购尝试，日志分库时按每批最多 500 个请求号回查业务库。
+
+零售站 SQLite 同库启动时，以 `retail_usage_hours.hour` 为主键登记已有消费日志对应的 Unix 小时。首次查询按需回填完整小时的产品和模型小计，后续查询直接合并。起止时间不满一小时的部分仍按秒查原始收据。日志补写、修订、清理和采购账变更通过同库触发器清空受影响的小计，增加版本号，防止旧查询回写过时金额。汇总不保存用户名、用户 ID 或请求明细。用户查询、日志分库和其他数据库保持原始日志查询。首次查询全部历史仍需读取保留的消费日志，若仅部分小时失效，只重算这些小时。
+
+每百万输入实扣 = 实扣总额（含输出、工具费）× 1,000,000 ÷ 总输入 Token，缓存命中率 = 缓存读取 Token ÷ 总输入 Token。销售额取当时的人民币钱包实扣，不代表支付渠道净到账。成本已核实占比按请求笔数计算；只有整行所有请求及重试均有已确认的人民币逐次成本时，才显示采购成本、毛利润和毛利率。不分摊订阅费、不用当前报价替代采购凭据、不计未关联到已结算文本请求的采购支出。销售额为零时不计算毛利率。
+
+毛利润 = 已结算收据 `retail_actual_cny` 合计 − 上游逐次采购支出。支出由 root 通过 `POST /api/retail/admin/costs` 登记，按 `request_id` 关联 `retail_attempts`，再按尝试 ID 和渠道匹配 `retail_costs` 的 `attempt` 类型记录。人民币成本按分换算为元。毛利率 = 毛利润 ÷ 销售额。此处未扣除支付手续费、服务器等费用，不是净利润。
 
 退款示例（`expected_reserved` 是读取到的 quota 整数）：
 

@@ -19,6 +19,187 @@ import (
 	"gorm.io/gorm"
 )
 
+// TestRetailUsageCostDatabases 验证密集同秒日志、历史归属、同库与分库采购聚合结果一致。
+func TestRetailUsageCostDatabases(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := useVM2APIEnrollmentDatabase(t, dialect)
+			t.Setenv("SITE_MODE", "retail")
+			t.Setenv("LOG_SQL_DSN", "")
+			// 从空库连续启动两次，非 SQLite 方言不应安装依赖同库触发器的汇总结构。
+			require.NoError(t, migrateDB())
+			require.NoError(t, migrateDB())
+			require.Equal(t, dialect == "sqlite", db.Migrator().HasTable("retail_usage_hours"))
+			require.NoError(t, db.Create(&RetailPriceState{ID: 1, Payload: `{"products":[{"id":"p1","name":"Main"}]}`}).Error)
+			entry := Log{UserId: 9, Username: "alice", CreatedAt: 100, Type: LogTypeConsume, ModelName: "gpt-test", RequestId: "settled-one",
+				Other: `{"retail_product":"p1","retail_billing_status":"settled","retail_actual_cny":"1.014567","retail_charge_breakdown":{"context":100,"cache_read":80,"output":7}}`}
+			require.NoError(t, db.Create(&entry).Error)
+			// 同一秒超过原来的 500 行批次，夹在两条结算记录中的待审核请求均不能贡献销售额。
+			pending := make([]Log, 499)
+			for index := range pending {
+				pending[index] = Log{CreatedAt: 100, Type: LogTypeConsume, ModelName: "gpt-test",
+					Other: `{"retail_product":"p1","retail_billing_status":"pending_review","retail_actual_cny":"2","retail_charge_breakdown":{"context":10}}`}
+			}
+			require.NoError(t, db.CreateInBatches(&pending, 30).Error)
+			second := Log{UserId: 10, Username: "bob", CreatedAt: 100, Type: LogTypeConsume, ModelName: entry.ModelName, RequestId: "unknown",
+				Other: `{"retail_product":"p1","retail_billing_status":"settled","retail_actual_cny":"0.01","retail_charge_breakdown":{"context":900,"cache_read":10,"output":3}}`}
+			require.NoError(t, db.Create(&second).Error)
+			second.Id, second.CreatedAt, second.ModelName = 0, 101, "other"
+			require.NoError(t, db.Create(&second).Error)
+			filter := RetailUsageFilter{End: 101}
+			rows, err := QueryRetailUsageCosts(t.Context(), filter)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			assert.Nil(t, rows[0].Cost)
+			assert.Equal(t, "1.024567", rows[0].Sales.String())
+			require.NoError(t, db.Create(&[]RetailAttempt{
+				{ID: 1, RequestID: entry.RequestId, ChannelID: 1, State: "failed", CostState: "confirmed"},
+				{ID: 2, RequestID: entry.RequestId, ChannelID: 2, State: "completed", CostState: "confirmed"},
+				{ID: 3, RequestID: "unknown", ChannelID: 1, CostState: "unknown"},
+				{ID: 4, RequestID: "unknown", ChannelID: 2, CostState: "confirmed"},
+			}).Error)
+			require.NoError(t, db.Create(&[]RetailCost{
+				{Reference: "retry", AttemptID: 1, ChannelID: 1, Kind: "attempt", Currency: "CNY", AmountMinor: 12},
+				{Reference: "final", AttemptID: 2, ChannelID: 2, Kind: "attempt", Currency: "CNY", AmountMinor: 38},
+				{Reference: "partial", AttemptID: 4, ChannelID: 2, Kind: "attempt", Currency: "CNY", AmountMinor: 1},
+			}).Error)
+			rows, err = QueryRetailUsageCosts(t.Context(), filter)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			assert.EqualValues(t, 2, rows[0].Requests)
+			assert.EqualValues(t, 1000, rows[0].Input)
+			assert.EqualValues(t, 90, rows[0].Cached)
+			assert.EqualValues(t, 10, rows[0].Output)
+			assert.Equal(t, "1.024567", rows[0].Sales.String())
+			assert.EqualValues(t, 1, rows[0].Confirmed)
+			assert.Nil(t, rows[0].Profit)
+			assert.Nil(t, rows[0].Cost)
+			// 使用独立 GORM 句柄走分库查询，业务库只允许按已选中的请求号批量核算。
+			LOG_DB = db.Session(&gorm.Session{NewDB: true})
+			split, err := QueryRetailUsageCosts(t.Context(), filter)
+			require.NoError(t, err)
+			require.Equal(t, rows, split)
+			LOG_DB = db
+			for _, user := range []string{"alice", "9"} {
+				filter = RetailUsageFilter{Start: 100, End: 102, User: user, Group: "mai", Model: "GPT"}
+				rows, err = QueryRetailUsageCosts(t.Context(), filter)
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				require.NotNil(t, rows[0].Cost)
+				require.NotNil(t, rows[0].Profit)
+				assert.Equal(t, "0.5", rows[0].Cost.String())
+				assert.Equal(t, "0.514567", rows[0].Profit.String())
+			}
+			require.NoError(t, db.Model(&RetailCost{}).Where("attempt_id = ?", 1).Update("currency", "USD").Error)
+			rows, err = QueryRetailUsageCosts(t.Context(), filter)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			assert.Nil(t, rows[0].Profit)
+			require.NoError(t, db.Model(&RetailCost{}).Where("attempt_id IN ?", []int{1, 2}).
+				Updates(map[string]any{"currency": "CNY", "amount_minor": 0}).Error)
+			rows, err = QueryRetailUsageCosts(t.Context(), filter)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.NotNil(t, rows[0].Cost)
+			assert.True(t, rows[0].Cost.IsZero())
+			assert.Equal(t, &rows[0].Sales, rows[0].Profit)
+			filter.Model = "gpt%"
+			rows, err = QueryRetailUsageCosts(t.Context(), filter)
+			require.NoError(t, err)
+			assert.Empty(t, rows)
+			filter.Model = ""
+			filter.Group = "unlisted"
+			rows, err = QueryRetailUsageCosts(t.Context(), filter)
+			require.NoError(t, err)
+			assert.Empty(t, rows)
+		})
+	}
+}
+
+// TestRetailUsageHours 验证同库小时汇总经过补账、迟到收据和清理后仍与原始账单一致。
+func TestRetailUsageHours(t *testing.T) {
+	db := useVM2APIEnrollmentDatabase(t, "sqlite")
+	t.Setenv("SITE_MODE", "retail")
+	t.Setenv("LOG_SQL_DSN", "separate")
+	// 先在发布版已有的表中写入旧收据，再执行两次正常启动流程，验证历史数据不会漏算。
+	require.NoError(t, db.AutoMigrate(&Log{}, &RetailAttempt{}, &RetailCost{}, &RetailPriceState{}))
+	entry := Log{Type: LogTypeConsume, UserId: 7, ModelName: "GPT", RequestId: "early", CreatedAt: 3600,
+		Other: `{"retail_product":"p1","retail_billing_status":"settled","retail_actual_cny":"0.12345678","retail_charge_breakdown":{"context":50,"cache_read":39}}`}
+	require.NoError(t, db.Create(&entry).Error)
+	// 分库模式不能维护跨库触发器，切回同库后必须从已有日志初始化。
+	require.NoError(t, migrateDB())
+	require.False(t, db.Migrator().HasTable("retail_usage_hours"))
+	t.Setenv("LOG_SQL_DSN", "")
+	require.NoError(t, migrateDB())
+	require.NoError(t, migrateDB())
+	require.True(t, db.Migrator().HasIndex(&Log{}, "idx_logs_request_id"))
+	later := entry
+	later.Id, later.UserId, later.CreatedAt, later.RequestId = 0, 8, 7210, "later"
+	require.NoError(t, db.Create(&later).Error)
+	window := RetailUsageFilter{End: 10800}
+	// 第一次就带模型筛选。回填必须保存该小时的所有模型，而不是把筛选结果当作完整汇总。
+	rows, err := QueryRetailUsageCosts(t.Context(), RetailUsageFilter{End: 10800, Model: "other"})
+	require.NoError(t, err)
+	assert.Empty(t, rows)
+	rows, err = QueryRetailUsageCosts(t.Context(), window)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "0.24691356", rows[0].Sales.String())
+	assert.Nil(t, rows[0].Profit)
+	var stale []retailUsageHour
+	require.NoError(t, db.Order("hour").Find(&stale).Error)
+	require.Len(t, stale, 2)
+	require.NotEmpty(t, stale[0].Payload)
+	require.NoError(t, db.Create(&[]RetailAttempt{
+		{ID: 1, ChannelID: 1, RequestID: entry.RequestId, CostState: "unknown"},
+		{ID: 2, ChannelID: 1, RequestID: later.RequestId, CostState: "unknown"},
+	}).Error)
+	for index, reference := range []string{"first", "second"} {
+		attempt := index + 1
+		require.NoError(t, RecordRetailCost(RetailCost{ActorID: 1, Reference: reference,
+			AttemptID: attempt, Kind: "attempt", Currency: "CNY", ChannelID: 1, AmountMinor: 10}))
+		// 模拟另一个查询在补账前取得快照、补账后才批量回填。旧版本不能覆盖已入账的采购成本。
+		require.NoError(t, saveUsageHours(db, stale))
+		rows, err = QueryRetailUsageCosts(t.Context(), window)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		assert.EqualValues(t, attempt, rows[0].Confirmed)
+		if attempt == 1 {
+			assert.Nil(t, rows[0].Cost)
+		}
+	}
+	require.NotNil(t, rows[0].Profit)
+	assert.Equal(t, "0.04691356", rows[0].Profit.String())
+	require.NoError(t, db.Create(&RetailPriceState{ID: 1, Payload: `{"products":[{"id":"p1","name":"Renamed"}]}`}).Error)
+	for _, filter := range []RetailUsageFilter{
+		{Start: 1, End: 7210, Group: "renamed"}, {Start: 3601, End: 10800}, {End: 10800, User: "7"},
+	} {
+		rows, err = QueryRetailUsageCosts(t.Context(), filter)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		assert.Equal(t, "Renamed", rows[0].Group)
+		assert.EqualValues(t, 1, rows[0].Requests)
+		assert.Equal(t, "0.12345678", rows[0].Sales.String())
+	}
+	// 移动时间和软删除都可能淘汰已有小时，后续补结算还必须让空小时重新生效。
+	require.NoError(t, db.Model(&later).Update("created_at", 10900).Error)
+	require.NoError(t, db.Delete(&entry).Error)
+	rows, err = QueryRetailUsageCosts(t.Context(), window)
+	require.NoError(t, err)
+	assert.Empty(t, rows)
+	late := Log{CreatedAt: 3800, Type: LogTypeConsume, ModelName: "other", Other: `{"retail_billing_status":"pending_review"}`}
+	require.NoError(t, db.Create(&late).Error)
+	rows, err = QueryRetailUsageCosts(t.Context(), window)
+	require.NoError(t, err)
+	assert.Empty(t, rows)
+	require.NoError(t, db.Model(&late).Update("other", entry.Other).Error)
+	rows, err = QueryRetailUsageCosts(t.Context(), window)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "other", rows[0].Model)
+	assert.Nil(t, rows[0].Cost)
+}
+
 // TestRetailVideoDatabases 在真实三方言验证视频预留、重复恢复结算、退款和消费日志去重。
 func TestRetailVideoDatabases(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {

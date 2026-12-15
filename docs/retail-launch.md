@@ -55,9 +55,11 @@
 3. 以后由原发布器在校验远端 `origin/release`、线上祖先、镜像/源码摘要、四把发布锁和批准的 Compose 差异之后，**用下面的调用替换原先的 `os.replace` + `docker compose up`**，不要再二次运行 Compose。把本次源码包内已核验的 `deploy/retail/retail_cutover.py` 按原名放在本次发布脚本旁供导入；不要改写上次发布回执里的脚本。`candidate` 为 `/opt/new-api-retail/.override-<VERSION>.yaml`。检查运行镜像、进程 SHA、前端指针、收据及公网流式请求的步骤照旧。
 
 ```python
-from retail_cutover import switch_retail_backend
-switch_retail_backend(locks, old_version, version, candidate, expected_config)
+from retail_safe_release import release_retail
+attempts = release_retail(locks, old_version, version, candidate, expected_config, verify)
 ```
+
+一并从同一源码包提取并校验 `deploy/retail/retail_safe_release.py`。`verify()` 必须在持锁期间复核现场基线和远端 `release` SHA，任何变化都要抛出异常。每轮先保持直通，最多等 20 秒寻找零售端口空闲窗口，随后由 `retail_cutover.py` 保护交接。只有排空超时、候选文件仍在、旧版健康且恢复直通、上一轮探针代理退出后才重新择时，最多三轮。三轮仍忙就延期，不自动断连。替换已开始时禁止自动重试。回执保存实际尝试次数。
 
 切换失败时，先核对正在运行的镜像和站点版本。替换开始后闸门只允许记录的新版本，不自动切回旧镜像，也不恢复旧数据库；发布进程意外退出也遵守这条规则。如果新版随后恢复健康，已启用的闸门会放行就绪探针。操作员在发布锁内重新验证实际版本和 `/health/ready`，再将准入片段恢复为随版本交付的 `luobo-retail-admission.conf`、执行 `nginx -t` 和平滑 reload。不能通过直接关闭闸门跳过版本核对。
 

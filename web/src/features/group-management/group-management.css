@@ -17,10 +17,15 @@
 }
 .gm-nav [data-slot='tabs-list'] {
   height: 42px;
+  max-width: 100%;
+  overflow-x: auto;
+  justify-content: start;
+  scrollbar-width: thin;
   gap: 20px;
   padding: 0;
 }
 .gm-nav [data-slot='tabs-trigger'] {
+  flex-shrink: 0;
   padding: 0 3px;
   gap: 8px;
   font-weight: 550;

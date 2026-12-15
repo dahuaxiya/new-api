@@ -429,6 +429,10 @@ func migrateDB() error {
 		if err := ensureSubscriptionPlanTableSQLite(); err != nil {
 			return err
 		}
+		// 只在零售同库模式维护小时汇总。分库无法在同一事务内感知日志和采购凭据的变更。
+		if common.IsRetailSite() && os.Getenv("LOG_SQL_DSN") == "" {
+			return migrateRetailUsageHours(DB)
+		}
 	} else {
 		if err := DB.AutoMigrate(&SubscriptionPlan{}); err != nil {
 			return err
