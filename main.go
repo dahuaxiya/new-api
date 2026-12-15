@@ -381,6 +381,11 @@ func InitResources() error {
 	if slot != "" {
 		// 旧进程清理采样时会删除同目录的 .pending 文件，不能让两个写入者共用该目录。
 		relaycapture.Default = relaycapture.NewStore("relay-diagnostics-" + slot)
+		// 新进程不会继承管理后台的内存策略。只在零售蓝绿节点开启全 Key 失败采集，
+		// 不继承指定会话。如目录不可用，保持旧版接流，不能带着失效的采集策略上线。
+		if err := relaycapture.Default.Configure(relaycapture.Policy{Failures: true}); err != nil {
+			return fmt.Errorf("initialize retail failure capture: %w", err)
+		}
 	}
 
 	logger.SetupLogger()

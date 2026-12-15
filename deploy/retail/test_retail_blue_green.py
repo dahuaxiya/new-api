@@ -275,6 +275,13 @@ http {{
             self.assertEqual(json.loads(self.request("GET", "/api/status")[1])["data"]["version"], new)
             self.assertTrue(json.loads(self.request("GET", "/api/setup")[1])["data"]["status"])
             self.assertTrue(self.gate.ready(new, self.gate.ports[record["slot"]], record["slot"], "waiting"))
+            # 预热实例必须已打开全 Key 失败采集。外网入口不能暴露诊断策略。
+            for port, expected in ((self.gate.ports[record["slot"]], "failures-only"), (self.public, None)):
+                with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=4)) as probe:
+                    probe.request("GET", "/health/ready")
+                    response = probe.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.getheader("X-Retail-Capture"), expected)
             self.assertTrue(self.gate.ready(old, self.gate.ports[record["old_slot"]]))
             self.assertTrue(self.gate.retire_when_drained(lambda: contextlib.nullcontext(self.locks),
                                                          new, self.verify, seconds=8))

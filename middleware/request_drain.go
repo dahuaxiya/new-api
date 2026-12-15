@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/pkg/relaycapture"
 )
 
 // RequestDrain 在 HTTP 入口维护排空边界；直接传递原 ResponseWriter，保留 SSE Flush 和协议升级能力。
@@ -67,6 +68,10 @@ func (d *RequestDrain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				w.Header().Set("X-Retail-Slot", slot)
 				w.Header().Set("X-Retail-Tasks", role)
+				// 仅向直连发布探针确认完整策略匹配。Nginx 会过滤该头，不能返回会话或 Key 标识。
+				if relaycapture.Default.Config() == (relaycapture.Policy{Failures: true}) {
+					w.Header().Set("X-Retail-Capture", "failures-only")
+				}
 			}
 			d.mu.Lock()
 			draining := d.draining

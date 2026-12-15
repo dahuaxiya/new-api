@@ -72,7 +72,7 @@ class BlueGreen(RetailCutover):
 
     def _route_text(self, slot):
         """只允许固定槽位；不把发布参数、请求头或变量拼成代理目标。"""
-        return f"proxy_pass http://127.0.0.1:{self.ports[slot]};\n"
+        return f"proxy_hide_header X-Retail-Capture;\nproxy_pass http://127.0.0.1:{self.ports[slot]};\n"
 
     def _check_route(self, slot):
         """要求所有后端引用只出现在同一个片段，禁止仍直连任一槽位或强制定时关闭旧连接。"""

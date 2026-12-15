@@ -71,7 +71,7 @@ retired = release.retire_when_drained(acquire_locks, version, verify, seconds=60
 现场发布器预先准备并校验 `/var/www/new-api-retail/<version>`，其中 `release.json` 的 `branch` 为 `release`，`revision` 和 `backend_revision` 均为候选完整提交号，`frontend_revision` 如实记录前端版本。发布器实现 `verify(phase, container_name)`，任一不符须抛异常。`ingress`、`published` 和 `retire` 三个阶段完成其他检查后，调用 `return release.read_ingresses({443: domain_name, 11443: port_entry_host})`。两个参数分别取自已核对的域名和独立端口证书对应的域名或 IP，不带协议或端口。探针只连本机 Nginx，校验证书和主机名，返回两个实际版本。使用私有 CA 时指定 `cafile`，保留公网独立复核。
 
 - `baseline`：启动候选前复核远端 SHA、线上祖先、当前指针、镜像和可执行文件、配置、挂载、资源、同库兼容性、其他站点和现场发布锁。首次从旧单实例切入时须确认无在途 Studio 后台生成，原进程没有等待脱离 HTTP 的生成任务的能力。
-- `candidate`：切流前再次核对基线和候选实际进程、容器配置差异、版本以及依赖。通过受控管理接口开启并回读全部 Key 的失败采样、关闭指定会话采样，不将凭据写入回执。各槽位分别保存诊断文件，切流后旧样本不在新版列表中。
+- `candidate`：切流前再次核对基线和候选实际进程、容器配置差异、版本以及依赖。零售蓝绿实例启动时开启全部 Key 的失败采样，关闭指定会话采样。切流前后直连回环端口读取 `/health/ready` 的 `X-Retail-Capture: failures-only`，仅当当前内存策略完全匹配时才有该头。Nginx 不转发该头。各槽位分别保存诊断文件，切流后旧样本不在新版列表中。
 - `ingress` 核对流式访问、其他站点和候选目录摘要，用两个入口的新连接检查 `/health/ready` 及 `/api/status` 的零售模式和精确版本。通过后 `BlueGreen` 原子切换前端指针。
 - `published` 复核管理后台、前端资源、失败采样运行态及两个入口，按版本幂等保存正式发布回执。
 - `retire`：重新验证已发布前后端和两处入口，确认旧实例没有未处理的脱离 HTTP 的工作。共享 Nginx 的旧 worker 全部退出、旧端口没有活动连接后才对原 ID 执行不限时的优雅停止。旧版正常退出后才原子更新任务指针；新版接管调度、清理及刷新任务，不再启动第二份定时任务。旧容器退出前，同一 Studio 任务的内存增量与取消操作不能跨进程转移，轮询等旧版写入终态。保留前一版本源码、镜像及前端。
