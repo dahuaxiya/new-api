@@ -89,13 +89,15 @@ class RetailCutover:
             raise RuntimeError(f"{Path(args[0]).name} preflight failed ({result.returncode})")
         return result.stdout.decode()
 
-    def ready(self, version):
-        """直连唯一容器，核实依赖、站点模式和精确版本；不接受重定向或静态页的 200。"""
-        conn = http.client.HTTPConnection("127.0.0.1", self.backend_port, timeout=1)
+    def ready(self, version, port=None, slot=None, role=None):
+        """直连指定回环端口，核实依赖、站点和精确版本；双实例还必须证明任务归属。"""
+        conn = http.client.HTTPConnection("127.0.0.1", port or self.backend_port, timeout=1)
         try:
             conn.request("GET", "/health/ready")
             health = conn.getresponse()
             if health.status != 200 or health.read(1):
+                return False
+            if slot and (health.getheader("X-Retail-Slot") != slot or health.getheader("X-Retail-Tasks") != role):
                 return False
             conn.request("GET", "/api/status")
             response = conn.getresponse()
@@ -254,15 +256,22 @@ class RetailCutover:
         self.route(DIRECT)
 
 
-def switch_retail_backend(locks, old_version, new_version, candidate, expected_config):
-    """仅替换已验证的零售 Compose 服务。调用方负责 release 远端 SHA、祖先、镜像摘要与发布回执。"""
+def require_publish_locks(locks):
+    """两个发布模式共用同一组锁，必须按后端、前端顺序持有真实文件，不能只匹配文件名。"""
     if len(locks) != len(PUBLISH_LOCKS):
         raise RuntimeError("existing backend and frontend release locks required")
     for handle, filename in zip(locks, PUBLISH_LOCKS):
         if not os.path.samestat(os.fstat(handle.fileno()), os.stat(filename)):
             raise RuntimeError("unexpected release lock or order")
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def switch_retail_backend(locks, old_version, new_version, candidate, expected_config):
+    """仅替换已验证的零售 Compose 服务。调用方负责 release 远端 SHA、祖先、镜像摘要与发布回执。"""
+    require_publish_locks(locks)
     app = COMPOSE_DIRECTORY
+    if (app / "private/retail-task-owner").exists():
+        raise RuntimeError("blue-green installed; single-container replacement forbidden")
     candidate = Path(candidate)
     if candidate.parent != app or candidate.is_symlink() or not candidate.is_file():
         raise RuntimeError("expected a staged override in the retail compose directory")

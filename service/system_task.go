@@ -133,7 +133,7 @@ func notifySystemTaskRunner() {
 // 返回通道关闭前不能关闭数据库；处理器仍须遵守上下文和业务自身的幂等约束。
 func StartSystemTaskRunner(ctx context.Context) <-chan struct{} {
 	systemTaskRunnerOnce.Do(func() {
-		if !common.IsMasterNode {
+		if !common.OwnsScheduledTasks() {
 			close(systemTaskRunnerDone)
 			return
 		}

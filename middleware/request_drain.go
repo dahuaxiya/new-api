@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
@@ -58,6 +59,15 @@ func (d *RequestDrain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.URL.Path == "/health/ready" {
+			// 蓝绿发布器需区分“可接 HTTP”和“已接管后台任务”，旧版退出前两者不能同时为真。
+			if slot := os.Getenv("RETAIL_SLOT"); slot != "" {
+				role := "waiting"
+				if common.OwnsScheduledTasks() {
+					role = "owner"
+				}
+				w.Header().Set("X-Retail-Slot", slot)
+				w.Header().Set("X-Retail-Tasks", role)
+			}
 			d.mu.Lock()
 			draining := d.draining
 			d.mu.Unlock()

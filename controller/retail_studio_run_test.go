@@ -28,6 +28,44 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestStudioBlueGreenDrain 新进程不能把旧进程仍在执行的生成误报成失败；退出必须等到工作槽归还。
+func TestStudioBlueGreenDrain(t *testing.T) {
+	t.Setenv("STUDIO_HISTORY_DIR", t.TempDir())
+	t.Setenv("RETAIL_SLOT", "green")
+	original := common.IsMasterNode
+	t.Cleanup(func() { common.IsMasterNode = original })
+	common.IsMasterNode = false
+	response := httptest.NewRecorder()
+	request, _ := gin.CreateTestContext(response)
+	request.Set("id", 1)
+	request.Request = httptest.NewRequest(http.MethodGet, "/?content=9&reasoning=2", nil)
+	row := studioHistoryRecord{ID: uuid.NewString(), Mode: "text", UpdatedAt: time.Now().UnixMilli(),
+		Running: true, Entries: []studioHistoryEntry{{Prompt: "fixture"}}}
+	request.Params = gin.Params{{Key: "id", Value: row.ID}}
+	require.NoError(t, os.MkdirAll(studioOwnerDir(request), 0700))
+	require.NoError(t, storeStudioRecord(studioOwnerDir(request), &row))
+	GetStudioRun(request)
+	require.JSONEq(t, `{"running":true,"content":"","reasoning":"","nextContent":9,"nextReasoning":2}`, response.Body.String())
+
+	studioSlots <- struct{}{}
+	done := make(chan struct{})
+	go func() {
+		WaitForStudioRuns()
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Error("exited before the detached worker finished")
+	case <-time.After(20 * time.Millisecond):
+	}
+	<-studioSlots
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("did not exit after the detached worker finished")
+	}
+}
+
 // TestStudioVideoValidation 拒绝无法计价的规格、旧会话和参考附件，保留合法视频入口。
 func TestStudioVideoValidation(t *testing.T) {
 	for _, scenario := range []string{"valid", "high-resolution", "zero", "oversized", "aspect", "model", "parent", "reference", "upload"} {

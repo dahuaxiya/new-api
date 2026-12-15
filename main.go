@@ -124,20 +124,6 @@ func main() {
 	// 数据看板
 	go model.UpdateQuotaData()
 
-	if os.Getenv("CHANNEL_UPDATE_FREQUENCY") != "" {
-		frequency, err := strconv.Atoi(os.Getenv("CHANNEL_UPDATE_FREQUENCY"))
-		if err != nil {
-			common.FatalLog(common.LogText("failed to parse CHANNEL_UPDATE_FREQUENCY: %s", err.Error()))
-		}
-		go controller.AutomaticallyUpdateChannels(frequency)
-	}
-
-	// Codex credential auto-refresh check every 10 minutes, refresh when expires within 1 day
-	service.StartCodexCredentialAutoRefreshTask()
-
-	// Subscription quota reset task (daily/weekly/monthly/custom)
-	service.StartSubscriptionQuotaResetTask()
-
 	// Report this process as a system instance so the System Info page can show
 	// all currently alive nodes in multi-instance deployments.
 	service.StartSystemInstanceReporter()
@@ -161,10 +147,9 @@ func main() {
 	controller.RegisterScheduledSystemTasks()
 	taskContext, stopTasks := context.WithCancel(context.Background())
 	defer stopTasks()
-	tasksDone := service.StartSystemTaskRunner(taskContext)
+	tasksDone := startScheduledTasks(taskContext)
 	if common.IsRetailSite() {
-		go controller.RunStudioHistoryCleanup(taskContext)
-		go logger.RunFileRetention(taskContext)
+		// 诊断文件按槽位隔离，每个实例只清理自己的暂存和采样文件。
 		go relaycapture.Default.Maintain(taskContext)
 	}
 
@@ -259,14 +244,14 @@ func main() {
 
 	// SSE streams may run for minutes; give them time to finish before forced exit
 	shutdownTimeout := time.Duration(common.GetEnvOrDefault("SHUTDOWN_TIMEOUT_SECONDS", 120)) * time.Second
-	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	ctx, cancel := shutdownContext(shutdownTimeout)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
 		_ = srv.Close()
 	}
 	// 强制断开后仍给处理器留出短暂结算/清理时间；仍未退出时直接结束进程，不能先关闭其数据库。
-	cleanup, cancelCleanup := context.WithTimeout(context.Background(), 5*time.Second)
+	cleanup, cancelCleanup := shutdownContext(5 * time.Second)
 	defer cancelCleanup()
 	if err := drain.Wait(cleanup); err != nil {
 		common.SysError(common.LogText("HTTP handlers did not finish after shutdown timeout"))
@@ -278,11 +263,55 @@ func main() {
 		common.SysError(common.LogText("System tasks did not finish after shutdown timeout"))
 		os.Exit(1)
 	}
+	if os.Getenv("RETAIL_SLOT") != "" {
+		controller.WaitForStudioRuns()
+	}
 	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
 	if common.DataExportEnabled {
 		model.SaveQuotaDataCache()
 	}
 	common.SysLog(common.LogText("server exited"))
+}
+
+// shutdownContext 蓝绿实例已从入口摘除，允许断开下游后仍在结算的处理器自然结束；普通实例保留原超时。
+func shutdownContext(timeout time.Duration) (context.Context, context.CancelFunc) {
+	if os.Getenv("RETAIL_SLOT") != "" {
+		return context.WithCancel(context.Background())
+	}
+	return context.WithTimeout(context.Background(), timeout)
+}
+
+// startScheduledTasks 让新实例先提供 HTTP 服务。交接之前不能调用带 sync.Once 的任务入口，否则之后无法再启动。
+func startScheduledTasks(ctx context.Context) <-chan struct{} {
+	frequencyText := os.Getenv("CHANNEL_UPDATE_FREQUENCY")
+	frequency, err := strconv.Atoi(frequencyText)
+	if frequencyText != "" && err != nil {
+		common.FatalLog(common.LogText("failed to parse CHANNEL_UPDATE_FREQUENCY: %s", err.Error()))
+	}
+	start := func() <-chan struct{} {
+		if frequencyText != "" {
+			go controller.AutomaticallyUpdateChannels(frequency)
+		}
+		service.StartAuthArtifactCleanup()
+		service.StartCodexCredentialAutoRefreshTask()
+		service.StartSubscriptionQuotaResetTask()
+		if common.IsRetailSite() {
+			go controller.RunStudioHistoryCleanup(ctx)
+			go logger.RunFileRetention(ctx)
+		}
+		return service.StartSystemTaskRunner(ctx)
+	}
+	if os.Getenv("RETAIL_SLOT") == "" {
+		return start()
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if common.WaitRetailTaskOwner(ctx) {
+			<-start()
+		}
+	}()
+	return done
 }
 
 func InjectUmamiAnalytics() {
@@ -345,6 +374,14 @@ func InitResources() error {
 	if err := common.ValidateSiteMode(); err != nil {
 		return err
 	}
+	if err := common.ValidateRetailSlot(); err != nil {
+		return err
+	}
+	slot := os.Getenv("RETAIL_SLOT")
+	if slot != "" {
+		// 旧进程清理采样时会删除同目录的 .pending 文件，不能让两个写入者共用该目录。
+		relaycapture.Default = relaycapture.NewStore("relay-diagnostics-" + slot)
+	}
 
 	logger.SetupLogger()
 
@@ -358,6 +395,9 @@ func InitResources() error {
 	if err != nil {
 		common.FatalLog(common.LogText("failed to initialize database: %s", err.Error()))
 		return err
+	}
+	if slot != "" && model.GetSetup() == nil {
+		return errors.New("retail blue-green requires an initialized database")
 	}
 	if err = authz.Init(model.DB); err != nil {
 		common.FatalLog(common.LogText("failed to initialize authorization: %s", err.Error()))
@@ -381,7 +421,9 @@ func InitResources() error {
 	model.InitOptionMap()
 
 	// 清理旧的磁盘缓存文件
-	common.CleanupOldCacheFiles()
+	if slot == "" {
+		common.CleanupOldCacheFiles()
+	}
 
 	// Initialize SQL Database
 	err = model.InitLogDB()
@@ -417,8 +459,6 @@ func InitResources() error {
 		common.SysError(common.LogText("failed to load custom OAuth providers: %s", err.Error()))
 		// Don't return error, custom OAuth is not critical
 	}
-
-	service.StartAuthArtifactCleanup()
 
 	return nil
 }

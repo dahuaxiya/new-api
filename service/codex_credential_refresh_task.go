@@ -31,9 +31,10 @@ func shouldAutoRefreshCodexChannelStatus(status int) bool {
 	return status == common.ChannelStatusEnabled || status == common.ChannelStatusAutoDisabled
 }
 
+// StartCodexCredentialAutoRefreshTask 由当前任务所有者启动，避免两个版本并发刷新同一凭据。
 func StartCodexCredentialAutoRefreshTask() {
 	codexCredentialRefreshOnce.Do(func() {
-		if !common.IsMasterNode {
+		if !common.OwnsScheduledTasks() {
 			return
 		}
 

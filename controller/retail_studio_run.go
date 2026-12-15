@@ -32,6 +32,14 @@ var studioRuns sync.Map
 var studioSlots = make(chan struct{}, 12)
 var studioUploadSlots = make(chan struct{}, 8)
 
+// WaitForStudioRuns 只供蓝绿退出阶段调用，必须先等 HTTP 处理器和系统调度器退出，确保不再有新的生产者。
+func WaitForStudioRuns() {
+	// Studio 在返回 202 后仍可能执行付费调用；每个工作槽直到结果落盘和结算结束才释放。
+	for len(studioSlots) > 0 {
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 const interruptedRun = "Generation was interrupted. Check usage before trying again."
 
 type studioIntent struct {
@@ -761,7 +769,7 @@ func studioResultImage(ctx context.Context, data []byte) ([]byte, error) {
 	return nil, reason
 }
 
-// GetStudioRun returns only bytes after the caller's cursors. Terminal snapshots are read from disk.
+// GetStudioRun 返回当前实例的增量，旧版仍持有任务时等它写入终态，不能按进程重启处理。
 func GetStudioRun(c *gin.Context) {
 	id := c.Param("id")
 	if !historyID(id) {
@@ -800,6 +808,13 @@ func GetStudioRun(c *gin.Context) {
 	var row studioHistoryRecord
 	if common.DecodeJson(r, &row) != nil || len(row.Entries) == 0 {
 		historyError(c, 500)
+		return
+	}
+	if row.Running && os.Getenv("RETAIL_SLOT") != "" && !common.OwnsScheduledTasks() {
+		// 切流后轮询会落到新版；旧进程的内存游标不可见，保留客户端已读位置，避免重复派发视频。
+		content, _ := strconv.Atoi(c.Query("content"))
+		reasoning, _ := strconv.Atoi(c.Query("reasoning"))
+		c.JSON(200, gin.H{"running": true, "content": "", "reasoning": "", "nextContent": max(0, content), "nextReasoning": max(0, reasoning)})
 		return
 	}
 	if row.Mode == "video" && resumeStudioVideo(c.GetInt("id"), key, &row) {

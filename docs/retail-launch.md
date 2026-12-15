@@ -44,7 +44,45 @@
 
 供货白名单配置通过只读目录挂载，修改前校验后原子替换 `retail.json`。不要把容器单文件挂载当作可热更新配置。所有发布包保留源码、revision 与 SHA-256；切换前核对现场版本并取得后端、前端发布锁。
 
+### 零售双实例蓝绿发布
+
+蓝槽 `127.0.0.1:3002`、绿槽 `127.0.0.1:3003`，每次只将一个槽位作为新请求的目标。预热期间旧版照常服务。入口平滑切换后，新连接直接到新版，不使用准入队列，也不重放 POST。已由旧 worker 接收的请求、正在上传的请求体、SSE 和已升级的 WebSocket 留在原实例；同一条 WS 后续发送的帧不会迁移。HTTP keep-alive 可能重连。**切流成功和旧版回收分别记时**，后者可能晚很多。
+
+**启用条件。** 仅支持同一 Linux 主机上的本地 SQLite WAL、固定的 `SESSION_SECRET` / `CRYPTO_SECRET`、只读私有目录、关闭批量更新和内存缓存。预留两套容器的内存、CPU、文件句柄和磁盘空间；不能复制一份 DB 分别写。两版必须已在临时库验证可并发读写同一结构、兼容钱包预留和结算、前后端协议和权限策略。候选以 `NODE_TYPE=slave` 启动，跳过主节点自动迁移和策略初始化。需要改表、迁移配置、更新内置权限、依赖单进程锁或要求跨实例精确限流的版本不能直接使用。缺少兼容性证据时停止发布，不自动退回单容器模式。
+
+**首次安装须另行授权。** 仍按根目录规范核对已推送的 `release`、线上祖先、现场版本、入口、摘要、其他站点和四把锁。保留原容器及原配置备份，不重启应用。
+
+1. 先确认现有准入片段是 `DIRECT`、没有排队探针、没有强制 `worker_shutdown_timeout`、`3003` 空闲。保留原来的准入片段文件供状态检查，创建 root 所有的 `/var/lib/luobo-retail-admission`。在 `/opt/new-api-retail/private/retail-task-owner` 写一行 `blue <当前实际 VERSION>`，以换行结尾，容器仅可读。旧的 `new-api-retail` 是首次蓝槽；后续容器分别为 `new-api-retail-green` 和 `new-api-retail-blue`。
+2. 安装 `deploy/retail/luobo-retail-backend.conf` 到 `/etc/nginx/snippets/`。将两个零售入口及共用片段中相邻的 `include .../luobo-retail-admission.conf;` 和 `proxy_pass http://127.0.0.1:3002;` **一起**换成 `include /etc/nginx/snippets/luobo-retail-backend.conf;`，不改变鉴权、WS、缓冲、超时、请求体或其他站点。核对 `nginx -T` 中所有实际零售路径后 `nginx -t`、平滑 reload，分别实测 `443` 和 `11443` 仍指向原版。原来的示例 `nginx-proxy.conf` 仅供单容器模式。
+3. 保留 `compose.yaml` 和 `compose.override.yaml` 作为已审阅的基础配置，确认 Compose 支持 `!override`。发布器生成独立项目的 `compose.blue.yaml` / `compose.green.yaml`，只覆盖镜像、容器名、回环端口、版本和节点角色。以后读取活动片段、容器 ID、进程启动时间和 `release.json` 判断线上基线，不能再固定检查原容器名、`3002` 或原 override 中的镜像。不要运行默认项目 `compose up/down`。
+
+**发布器接入。** 从候选源码包提取并校验 `retail_blue_green.py` 和 `retail_cutover.py`，由原发布器调用，不提供免校验的独立切换命令。`acquire_locks()` 是发布器已有的上下文管理器，按 `PUBLISH_LOCKS` 的顺序取得后端、前端四把锁并返回文件句柄，离开时释放。`image_id` 是经核实的本地 Docker image ID，不是 tag。
+
+```python
+from retail_blue_green import BlueGreen
+
+release = BlueGreen()
+with acquire_locks() as locks:
+    receipt = release.promote(locks, old_version, version, image, image_id, verify, revision=revision)
+
+retired = release.retire_when_drained(acquire_locks, version, verify, seconds=600)
+```
+
+现场发布器预先准备并校验 `/var/www/new-api-retail/<version>`，其中 `release.json` 的 `branch` 为 `release`，`revision` 和 `backend_revision` 均为候选完整提交号，`frontend_revision` 如实记录前端版本。发布器实现 `verify(phase, container_name)`，任一不符须抛异常。`ingress`、`published` 和 `retire` 三个阶段完成其他检查后，调用 `return release.read_ingresses({443: domain_name, 11443: port_entry_host})`。两个参数分别取自已核对的域名和独立端口证书对应的域名或 IP，不带协议或端口。探针只连本机 Nginx，校验证书和主机名，返回两个实际版本。使用私有 CA 时指定 `cafile`，保留公网独立复核。
+
+- `baseline`：启动候选前复核远端 SHA、线上祖先、当前指针、镜像和可执行文件、配置、挂载、资源、同库兼容性、其他站点和现场发布锁。首次从旧单实例切入时须确认无在途 Studio 后台生成，原进程没有等待脱离 HTTP 的生成任务的能力。
+- `candidate`：切流前再次核对基线和候选实际进程、容器配置差异、版本以及依赖。通过受控管理接口开启并回读全部 Key 的失败采样、关闭指定会话采样，不将凭据写入回执。各槽位分别保存诊断文件，切流后旧样本不在新版列表中。
+- `ingress` 核对流式访问、其他站点和候选目录摘要，用两个入口的新连接检查 `/health/ready` 及 `/api/status` 的零售模式和精确版本。通过后 `BlueGreen` 原子切换前端指针。
+- `published` 复核管理后台、前端资源、失败采样运行态及两个入口，按版本幂等保存正式发布回执。
+- `retire`：重新验证已发布前后端和两处入口，确认旧实例没有未处理的脱离 HTTP 的工作。共享 Nginx 的旧 worker 全部退出、旧端口没有活动连接后才对原 ID 执行不限时的优雅停止。旧版正常退出后才原子更新任务指针；新版接管调度、清理及刷新任务，不再启动第二份定时任务。旧容器退出前，同一 Studio 任务的内存增量与取消操作不能跨进程转移，轮询等旧版写入终态。保留前一版本源码、镜像及前端。
+
+**异常和续跑。** 预热不通过，入口仍指向旧版。核对未接流候选的 ID、版本和配置后仅处理该候选。`blue-green.json` 位于上述状态目录，存在时禁止覆盖槽位。`switching` 表示实际接管结果未确认，`frontend` 表示前端指针切换或验收尚未确认。保留两版，核对现场后在锁内调用 `release.confirm_ingress(locks, version, verify)`。它会重新核实两处入口、worker、容器身份和启动时间，已切换的指针只做验收。`draining` / `stopping` 可用相同版本继续调用 `retire_when_drained`。等待期间释放发布锁。返回 `False` 时保留回执，安排再次收尾，不强杀旧进程。共用 Nginx 的其他站点长连接也可能延后回收。容器重启、异常退出、前端发布失败或任务交接未确认须人工核对，不能自行回滚、切换任务归属或恢复旧库。
+
+**隔离演练。** 在下节的 VM 中进入 `deploy/retail`，另设 `RETAIL_HANDOFF_TEST_BINARY` 为匹配 VM 架构的 Linux New API 绝对路径，运行 `python3 -B -m unittest -v test_retail_blue_green test_retail_cutover test_retail_safe_release`。合成服务覆盖旧 SSE、WS 和新版 POST 重叠、预热失败、入口验收异常、退出失败和中断续跑。应用用例使用临时 SQLite，连续切换三次。设置 `RETAIL_HANDOFF_TEST_LEGACY_BINARY` 可指定首次交接前的旧版二进制，否则全程使用同一次构建的不同 `VERSION`。就绪检查和任务接管通过不能证明所有业务兼容。
+
 ### 更换零售后端时保留入口
+
+> **旧单容器方案，仅供识别迁移前的配置和隔离测试。禁止用于萝卜零售生产发布。** 如蓝绿发布的前提不满足，保持现网不动，不执行以下安装、切换或重试步骤。
 
 正常运行时准入片段只有一行注释，请求仍由 Nginx 直接发给原来的 `127.0.0.1:3002`。只有换版时，新请求才等待一个**没有客户请求头和正文**的内部 `GET /health/ready`；排队的是探针，不是模型请求。旧连接仍能完成。旧 worker 或直连后端的连接在 8 秒内没有排空，就放弃本次换版、让排队请求继续走旧版，不强断 WebSocket 或 SSE。共用 Nginx 的其他站点有长连接时也可能延期。已有额外 `auth_request` 鉴权、`satisfy any` 或会强制关闭旧连接的 `worker_shutdown_timeout` 时，不启用这套流程；不要为了发布杀 worker 或删除访问控制。
 

@@ -25,9 +25,10 @@ var (
 	subscriptionCleanupLast  atomic.Int64
 )
 
+// StartSubscriptionQuotaResetTask 只在定时任务交接完成后调用，提前调用会消耗本进程唯一的启动机会。
 func StartSubscriptionQuotaResetTask() {
 	subscriptionResetOnce.Do(func() {
-		if !common.IsMasterNode {
+		if !common.OwnsScheduledTasks() {
 			return
 		}
 		gopool.Go(func() {
