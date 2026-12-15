@@ -78,10 +78,24 @@ func buildMaskedTokenResponse(token *model.Token) *tokenResponse {
 	return &tokenResponse{Token: &maskedToken, AutoGroups: autoGroups}
 }
 
-func buildMaskedTokenResponses(tokens []*model.Token) []*tokenResponse {
+// buildMaskedTokenResponses 为列表、搜索、详情和更新响应提供一致的调用组标识。
+// @param userID 当前已认证的用户编号。
+// @param tokens 已按用户筛选的密钥记录，顺序与分页结果一致。
+// @return 脱敏副本；可选元信息读取失败时仍可管理密钥。
+func buildMaskedTokenResponses(userID int, tokens []*model.Token) []*tokenResponse {
+	groups, err := model.RetailKeyGroups(userID, tokens)
+	if err != nil {
+		// 列表本身不依赖零售价表；不记录数据库内容或凭据，也不猜测用户的分组。
+		common.SysError(common.LogText("failed to load retail key product metadata"))
+	}
 	maskedTokens := make([]*tokenResponse, 0, len(tokens))
 	for _, token := range tokens {
-		maskedTokens = append(maskedTokens, buildMaskedTokenResponse(token))
+		response := buildMaskedTokenResponse(token)
+		if response != nil && common.IsRetailSite() {
+			// 只改响应副本。零售站不接受旧式路由组，失效绑定也不能沿用库里的历史值。
+			response.Group = groups[token.Id]
+		}
+		maskedTokens = append(maskedTokens, response)
 	}
 	return maskedTokens
 }
@@ -136,6 +150,8 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) boo
 	return true
 }
 
+// GetAllTokens 分页返回本人脱敏密钥，仅为当前页补充可见产品。
+// @param c 由用户鉴权中间件设置账号 ID 的请求上下文。
 func GetAllTokens(c *gin.Context) {
 	userId := c.GetInt("id")
 	pageInfo := common.GetPageQuery(c)
@@ -146,10 +162,12 @@ func GetAllTokens(c *gin.Context) {
 	}
 	total, _ := model.CountUserTokens(userId)
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(buildMaskedTokenResponses(tokens))
+	pageInfo.SetItems(buildMaskedTokenResponses(userId, tokens))
 	common.ApiSuccess(c, pageInfo)
 }
 
+// SearchTokens 保持搜索结果与列表的脱敏和产品可见性规则一致。
+// @param c 已认证请求，查询条件只缩小当前账号的可见范围。
 func SearchTokens(c *gin.Context) {
 	userId := c.GetInt("id")
 	keyword := c.Query("keyword")
@@ -163,10 +181,12 @@ func SearchTokens(c *gin.Context) {
 		return
 	}
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(buildMaskedTokenResponses(tokens))
+	pageInfo.SetItems(buildMaskedTokenResponses(userId, tokens))
 	common.ApiSuccess(c, pageInfo)
 }
 
+// GetToken 返回本人单条脱敏密钥及当前产品，供客户端在确认关联前复核。
+// @param c 路径中的编号只用于定位密钥，归属以认证账号为准。
 func GetToken(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	userId := c.GetInt("id")
@@ -179,7 +199,7 @@ func GetToken(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	common.ApiSuccess(c, buildMaskedTokenResponse(token))
+	common.ApiSuccess(c, buildMaskedTokenResponses(userId, []*model.Token{token})[0])
 }
 
 func GetTokenAutoGroups(c *gin.Context) {
@@ -460,6 +480,7 @@ func DeleteToken(c *gin.Context) {
 }
 
 // UpdateToken 保留未提供的托管目标；改选账号前校验归属并使令牌缓存失效。
+// @param c 当前用户的编辑请求，零售调用组仅在响应时映射，不能用回传的 group 切组。
 func UpdateToken(c *gin.Context) {
 	userId := c.GetInt("id")
 	statusOnly := c.Query("status_only")
@@ -599,7 +620,7 @@ func UpdateToken(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
-		"data":    buildMaskedTokenResponse(cleanToken),
+		"data":    buildMaskedTokenResponses(userId, []*model.Token{cleanToken})[0],
 	})
 }
 

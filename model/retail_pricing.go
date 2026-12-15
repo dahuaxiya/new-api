@@ -264,6 +264,92 @@ func PublishRetailPriceBook(expected int64, book retailprice.Book, ratesOnly []r
 	})
 }
 
+// retailGroupID 将产品编号映射为稳定的调用组标识，名称变化不影响绑定。
+// @param productID 已发布的产品编号，合法字符不包括 @。
+// @return 仅对 New API 保留值加前缀，避免与自动选组和全部分组混淆。
+func retailGroupID(productID string) string {
+	if productID == "auto" || productID == "all" {
+		return "@" + productID
+	}
+	return productID
+}
+
+// RetailUserGroups 让分组目录与密钥列表按同一份已发布价表判断可见性，不依赖实时询价。
+// @param userID 服务端认证的账号编号，零表示公开目录，不能视为默认账号组。
+// @return 调用组标识到显示名的映射；尚未发布价表时返回空目录。
+func RetailUserGroups(userID int) (map[string]string, error) {
+	var owner User
+	if userID > 0 {
+		if err := DB.Select("id", "group").First(&owner, userID).Error; err != nil {
+			return nil, err
+		}
+	}
+	visible := make(map[string]string)
+	var state RetailPriceState
+	if err := DB.Select("payload").First(&state, 1).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return visible, nil
+		}
+		return nil, err
+	}
+	var catalog struct {
+		Products []retailprice.Product `json:"products"`
+	}
+	if err := common.UnmarshalJsonStr(state.Payload, &catalog); err != nil {
+		return nil, err
+	}
+	for _, product := range catalog.Products {
+		// 公开请求不继承任何账号组的私有授权，已下架产品对两种目录都不可见。
+		if userID <= 0 && !product.Public {
+			continue
+		}
+		if product.ID != "" && product.Name != "" && product.AllowsGroup(owner.Group) {
+			visible[retailGroupID(product.ID)] = product.Name
+		}
+	}
+	return visible, nil
+}
+
+// RetailKeyGroups 按页查询当前账号零售 Key 的有效分组，托管站不产生额外查询。
+// @param userID 已认证的账号，不能从请求参数中取值。
+// @param tokens 已按所属账号查询的一页密钥或单条详情。
+// @return 以密钥编号索引的调用组标识；缺失、已撤下或无权查看的产品不返回。
+func RetailKeyGroups(userID int, tokens []*Token) (map[int]string, error) {
+	if !common.IsRetailSite() || userID <= 0 {
+		return nil, nil
+	}
+	ids := make([]int, 0, len(tokens))
+	for _, token := range tokens {
+		if token != nil && token.UserId == userID && token.ServiceMode == TokenServiceRetail {
+			ids = append(ids, token.Id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	// 同时约束所属账号和本页 ID，避免逐把查策略或带出其他账号的旧绑定。
+	var policies []RetailKeyPricePolicy
+	if err := DB.Select("token_id", "payload").Where("user_id = ? AND token_id IN ?", userID, ids).Find(&policies).Error; err != nil || len(policies) == 0 {
+		return nil, err
+	}
+	visible, err := RetailUserGroups(userID)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[int]string)
+	for _, row := range policies {
+		var policy retailprice.KeyPolicy
+		// 单条遗留策略异常不影响同页其他 Key，也不能把工作台策略当作普通零售绑定。
+		if common.UnmarshalJsonStr(row.Payload, &policy) != nil || policy.StudioCurrent {
+			continue
+		}
+		if group := retailGroupID(policy.ProductID); visible[group] != "" {
+			result[row.TokenID] = group
+		}
+	}
+	return result, nil
+}
+
 // GetRetailKeyPolicy verifies key ownership, including for policies that have not yet been configured.
 func GetRetailKeyPolicy(userID, tokenID int) (retailprice.KeyPolicy, int64, error) {
 	var token Token

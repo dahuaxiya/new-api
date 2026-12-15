@@ -444,6 +444,165 @@ func TestTokenMigrationFromChar48ToVarchar128Postgres(t *testing.T) {
 	runTokenMigrationCompatibilityTest(t, db, "postgres", managedTokensTable)
 }
 
+// TestRetailTokenProducts 验证分组目录与脱敏响应使用同一标识，回传 group 不会改变绑定。
+func TestRetailTokenProducts(t *testing.T) {
+	t.Setenv("SITE_MODE", "retail")
+	// 本用例只启动独立数据库，编辑 Key 时不能访问进程外的缓存。
+	previousRedis := common.RedisEnabled
+	common.RedisEnabled = false
+	t.Cleanup(func() { common.RedisEnabled = previousRedis })
+	for _, database := range []struct {
+		name, env string
+		typ       common.DatabaseType
+	}{
+		{"sqlite", "", common.DatabaseTypeSQLite},
+		{"mysql", "TEST_MYSQL_DSN", common.DatabaseTypeMySQL},
+		{"postgres", "TEST_POSTGRES_DSN", common.DatabaseTypePostgreSQL},
+	} {
+		t.Run(database.name, func(t *testing.T) {
+			dsn := os.Getenv(database.env)
+			if database.env != "" && dsn == "" {
+				t.Skip(database.env + " is not configured")
+			}
+			previous, previousLog := model.DB, model.LOG_DB
+			mainType, logType := common.MainDatabaseType(), common.LogDatabaseType()
+			t.Cleanup(func() {
+				model.DB, model.LOG_DB = previous, previousLog
+				common.SetDatabaseTypes(mainType, logType)
+			})
+			db, _ := newAuditTestDatabase(t, database.name, dsn)
+			model.DB = db
+			common.SetDatabaseTypes(database.typ, database.typ)
+			t.Setenv("LOG_SQL_DSN", "")
+			require.NoError(t, model.InitLogDB())
+			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.RetailPriceState{}, &model.RetailKeyPricePolicy{}))
+			versionSQL := "SELECT version()"
+			if database.name == "sqlite" {
+				versionSQL = "SELECT sqlite_version()"
+			}
+			var version string
+			require.NoError(t, db.Raw(versionSQL).Scan(&version).Error)
+			t.Logf("database version: %s", version)
+			require.NoError(t, db.Create(&model.User{Id: 1, Username: "owner", Group: "member"}).Error)
+			require.NoError(t, db.Create(&model.RetailPriceState{ID: 1, Version: 1, Payload: `{"products":[
+				{"id":"fast","name":"极速","user_groups":["member"],"binding_group":"internal"},
+				{"id":"auto","name":"极速","public":true},
+				{"id":"all","name":"普通","public":true},
+				{"id":"hidden","name":"私有","user_groups":["admin"]},
+				{"id":"old","name":"下架","public":true,"withdrawn":true}]}`}).Error)
+			for userID, path := range []string{"/api/user/groups", "/api/user/self/groups"} {
+				ctx, recorder := newAuthenticatedContext(t, http.MethodGet, path, nil, userID)
+				GetUserGroups(ctx)
+				response := decodeAPIResponse(t, recorder)
+				require.True(t, response.Success)
+				var groups map[string]map[string]string
+				require.NoError(t, common.Unmarshal(response.Data, &groups))
+				expected := map[string]map[string]string{
+					"@auto": {"desc": "极速", "ratio": ""},
+					"@all":  {"desc": "普通", "ratio": ""},
+				}
+				if userID == 1 {
+					expected["fast"] = map[string]string{"desc": "极速", "ratio": ""}
+				}
+				assert.Equal(t, expected, groups)
+			}
+			// 模拟同页混合普通 Key、跨账号遗留策略和已失效的产品，不能整页误配。
+			for index, product := range []string{"fast", "hidden", "old", "fast", "fast", "fast", "auto", "all"} {
+				token := model.Token{Id: index + 1, UserId: 1, ServiceMode: model.TokenServiceRetail,
+					Key: fmt.Sprintf("test-private-value-%04d", index), Name: fmt.Sprintf("item%d", index)}
+				if index == 3 {
+					token.ServiceMode = ""
+					token.Group = "legacy"
+				}
+				if index == 5 {
+					token.UserId = 2
+				}
+				require.NoError(t, db.Create(&token).Error)
+				policy := model.RetailKeyPricePolicy{UserID: token.UserId, TokenID: token.Id, Payload: `{"product_id":"` + product + `"}`}
+				if index == 4 {
+					policy.UserID = 2
+				}
+				require.NoError(t, db.Create(&policy).Error)
+			}
+			for _, route := range []struct {
+				path    string
+				handler gin.HandlerFunc
+			}{{"/api/token/", GetAllTokens}, {"/api/token/search?keyword=item0", SearchTokens}, {"/api/token/1", GetToken}} {
+				ctx, recorder := newAuthenticatedContext(t, http.MethodGet, route.path, nil, 1)
+				ctx.Params = gin.Params{{Key: "id", Value: "1"}}
+				route.handler(ctx)
+				response := decodeAPIResponse(t, recorder)
+				require.True(t, response.Success, route.path)
+				body := string(response.Data)
+				assert.Equal(t, 1, strings.Count(body, `"group":"fast"`))
+				if route.path == "/api/token/" {
+					assert.Contains(t, body, `"group":"@auto"`)
+					assert.Contains(t, body, `"group":"@all"`)
+				}
+				assert.Contains(t, body, "test**********0000")
+				for _, forbidden := range []string{"private-value", "internal", "私有", "下架", "item5", "retail_product", "legacy", `"group":"hidden"`, `"group":"old"`} {
+					assert.NotContains(t, body, forbidden)
+				}
+			}
+			// 通用客户端可能把读到的分组原样回传，甚至在编辑名称时误选其他组。
+			ctx, recorder := newAuthenticatedContext(t, http.MethodPut, "/api/token/", gin.H{
+				"id": 1, "name": "renamed", "group": "@all", "unlimited_quota": true,
+			}, 1)
+			UpdateToken(ctx)
+			response := decodeAPIResponse(t, recorder)
+			require.True(t, response.Success, response.Message)
+			assert.Contains(t, string(response.Data), `"group":"fast"`)
+			var stored model.Token
+			require.NoError(t, db.First(&stored, 1).Error)
+			assert.Empty(t, stored.Group)
+			assert.Equal(t, "renamed", stored.Name)
+			require.NoError(t, db.Model(&model.RetailPriceState{}).Where("id = ?", 1).
+				Update("payload", `{"products":[{"id":"fast","name":"新名称","public":true}]}`).Error)
+			renamed, err := model.RetailUserGroups(1)
+			require.NoError(t, err)
+			assert.Equal(t, "新名称", renamed["fast"])
+			assert.Equal(t, "fast", buildMaskedTokenResponses(1, []*model.Token{&stored})[0].Group)
+			assert.Empty(t, stored.Group)
+			t.Setenv("SITE_MODE", "hosting")
+			ordinary := &model.Token{Id: 4, UserId: 1, Group: "legacy"}
+			assert.Equal(t, "legacy", buildMaskedTokenResponses(1, []*model.Token{ordinary})[0].Group)
+		})
+	}
+}
+
+// TestGroupDirectoryModes 验证普通站沿用传统倍率，零售站未发布或发布内容异常时不混入路由组。
+func TestGroupDirectoryModes(t *testing.T) {
+	t.Setenv("SITE_MODE", "hosting")
+	user := setupTokenAutoGroupsControllerTest(t)
+	configureTokenAutoGroupsTest(t, "2", `["default","vip"]`)
+	ctx, recorder := newAuthenticatedContext(t, http.MethodGet, "/api/user/self/groups", nil, user.Id)
+	GetUserGroups(ctx)
+	response := decodeAPIResponse(t, recorder)
+	require.True(t, response.Success)
+	var groups map[string]map[string]any
+	require.NoError(t, common.Unmarshal(response.Data, &groups))
+	assert.Equal(t, "VIP", groups["vip"]["desc"])
+	assert.Equal(t, float64(1), groups["vip"]["ratio"])
+
+	t.Setenv("SITE_MODE", "retail")
+	require.NoError(t, model.DB.AutoMigrate(&model.RetailPriceState{}, &model.RetailKeyPricePolicy{}))
+	ctx, recorder = newAuthenticatedContext(t, http.MethodGet, "/api/user/self/groups", nil, user.Id)
+	GetUserGroups(ctx)
+	response = decodeAPIResponse(t, recorder)
+	require.True(t, response.Success)
+	assert.JSONEq(t, `{}`, string(response.Data))
+
+	// 损坏的价表不能被当作有效空目录，也不能用旧路由组顶替销售组。
+	require.NoError(t, model.DB.Create(&model.RetailPriceState{ID: 1, Version: 1, Payload: `{"products":"bad"}`}).Error)
+	ctx, recorder = newAuthenticatedContext(t, http.MethodGet, "/api/user/self/groups", nil, user.Id)
+	GetUserGroups(ctx)
+	assert.False(t, decodeAPIResponse(t, recorder).Success)
+	token := &model.Token{Id: 1, UserId: user.Id, ServiceMode: model.TokenServiceRetail, Group: "legacy"}
+	require.NoError(t, model.DB.Create(&model.RetailKeyPricePolicy{TokenID: 1, UserID: user.Id, Payload: `{"product_id":"vip"}`}).Error)
+	assert.Empty(t, buildMaskedTokenResponses(user.Id, []*model.Token{token})[0].Group)
+	assert.Equal(t, "legacy", token.Group)
+}
+
 func TestGetAllTokensMasksKeyInResponse(t *testing.T) {
 	db := setupTokenControllerTestDB(t)
 	token := seedToken(t, db, 1, "list-token", "abcd1234efgh5678")
@@ -1028,7 +1187,7 @@ func TestRetailKeyRoutesAndBilling(t *testing.T) {
 	user := setupTokenAutoGroupsControllerTest(t)
 	t.Setenv("LOG_SQL_DSN", "")
 	require.NoError(t, model.InitLogDB())
-	require.NoError(t, model.DB.AutoMigrate(&model.GPTHostingGrant{}, &model.GPTHostingBinding{}, &model.GPTHostingInventory{}, &model.Channel{}, &model.RetailCharge{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.GPTHostingGrant{}, &model.GPTHostingBinding{}, &model.GPTHostingInventory{}, &model.Channel{}, &model.RetailCharge{}, &model.RetailKeyPricePolicy{}))
 	t.Setenv("GPT_HOSTING_ENABLED", "true")
 	oldRatios := ratio_setting.GroupRatio2JSONString()
 	t.Cleanup(func() { _ = ratio_setting.UpdateGroupRatioByJSONString(oldRatios) })

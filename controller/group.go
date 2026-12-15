@@ -28,11 +28,25 @@ func GetGroups(c *gin.Context) {
 	c.JSON(http.StatusOK, result)
 }
 
+// GetUserGroups 返回当前站点可选的调用组，零售站只展示销售分组，不混入采购组。
+// @param c 公开目录或个人目录的请求上下文，账号只取自认证中间件。
 func GetUserGroups(c *gin.Context) {
 	usableGroups := make(map[string]map[string]any)
-	userGroup := ""
 	userId := c.GetInt("id")
-	userGroup, _ = model.GetUserGroup(userId, false)
+	if common.IsRetailSite() {
+		groups, err := model.RetailUserGroups(userId)
+		if err != nil {
+			common.ApiError(c, common.NewMessage("Unable to load retail pricing"))
+			return
+		}
+		for group, name := range groups {
+			// 同组不同模型可能有不同售价，空倍率表示没有统一报价。
+			usableGroups[group] = map[string]any{"desc": name, "ratio": ""}
+		}
+		common.ApiSuccess(c, usableGroups)
+		return
+	}
+	userGroup, _ := model.GetUserGroup(userId, false)
 	userUsableGroups := service.GetUserUsableGroups(userGroup)
 	for groupName, _ := range ratio_setting.GetGroupRatioCopy() {
 		// UserUsableGroups contains the groups that the user can use
