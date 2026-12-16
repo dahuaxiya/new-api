@@ -73,7 +73,7 @@ func QueryRetailUsageCosts(ctx context.Context, filter RetailUsageFilter) ([]*Re
 	}
 	totals := make(usageTotals)
 	canReuse := DB == LOG_DB && common.UsingMainDatabase(common.DatabaseTypeSQLite) &&
-		common.IsRetailSite() && (filter.User == "" || filter.Start == 0) &&
+		common.IsRetailSite() && (filter.User == "" || filter.Start == 0 || filter.ChargesOnly) &&
 		(filter.Start+3599)/3600 < filter.End/3600 && DB.WithContext(ctx).Migrator().HasTable("retail_usage_hours")
 	if canReuse && filter.Start == 0 {
 		// 版本表和归属通知在同一事务内安装。蓝绿切换期间旧库尚未迁移时仍可读原始收据。
@@ -111,6 +111,34 @@ func QueryRetailUsageCosts(ctx context.Context, filter RetailUsageFilter) ([]*Re
 	return rows, nil
 }
 
+// addReceipt 让个人预计算与实时查询共用结算口径。无效或非文本收据不计入请求数，
+// 只有有效记录才返回所属行，供管理员查询继续核对采购凭据。
+func (totals usageTotals) addReceipt(model string, other []byte) *RetailUsageCost {
+	var receipt usageReceipt
+	if common.Unmarshal(other, &receipt) != nil || receipt.Status != "settled" || receipt.Product == "" {
+		return nil
+	}
+	detail := receipt.Detail
+	amount, parseErr := decimal.NewFromString(receipt.Actual)
+	// 图片、视频和缺失计量字段的旧收据不能当作零输入文本。断流后实际结算的费用仍须计入。
+	if detail == nil || detail.Context == nil || detail.Cached < 0 || detail.Cached > *detail.Context ||
+		detail.Output < 0 || parseErr != nil || amount.IsNegative() {
+		return nil
+	}
+	key := [2]string{receipt.Product, model}
+	row := totals[key]
+	if row == nil {
+		row = &RetailUsageCost{Product: receipt.Product, Model: model}
+		totals[key] = row
+	}
+	row.Requests++
+	row.Input += *detail.Context
+	row.Cached += detail.Cached
+	row.Output += detail.Output
+	row.Sales = row.Sales.Add(amount)
+	return row
+}
+
 // readReceipts 流式累加真实结算收据。需要预计算的小时独立存放，边界散单直接加入本次结果。
 func (totals usageTotals) readReceipts(ctx context.Context, logs, main *gorm.DB, filter RetailUsageFilter, pending map[int64]usageTotals) error {
 	query := logs.WithContext(ctx).Model(&Log{}).
@@ -118,7 +146,13 @@ func (totals usageTotals) readReceipts(ctx context.Context, logs, main *gorm.DB,
 	if filter.User != "" {
 		// 数字按用户 ID 精确查，用户名不作模糊匹配，避免混入相似账号的账单。
 		if id, parseErr := strconv.Atoi(filter.User); parseErr == nil && id > 0 {
-			query = query.Where("user_id = ?", id)
+			if query.Dialector.Name() == "sqlite" && filter.End-filter.Start <= 3600 {
+				// SQLite 偏好 user_id 等值索引，导致刷新当前小时也回表查完个人历史。
+				// 仅在短窗口排除该索引，保留整数 ID 等值约束，改走已有时间索引。
+				query = query.Where("+logs.user_id = ?", id)
+			} else {
+				query = query.Where("user_id = ?", id)
+			}
 		} else {
 			query = query.Where("username = ?", filter.User)
 		}
@@ -166,33 +200,14 @@ func (totals usageTotals) readReceipts(ctx context.Context, logs, main *gorm.DB,
 		if modelText != "" && !strings.Contains(strings.ToLower(model.String), modelText) {
 			continue
 		}
-		// RawBytes 只在本次迭代内有效。逐行解码避免复制大段日志，实扣保留原始十进制精度。
-		var receipt usageReceipt
-		if common.Unmarshal(other, &receipt) != nil || receipt.Status != "settled" || receipt.Product == "" {
-			continue
-		}
-		detail := receipt.Detail
-		amount, parseErr := decimal.NewFromString(receipt.Actual)
-		// 图片、视频和缺失计量字段的旧收据不能当作零输入文本。断流后实际结算的费用仍须计入。
-		if detail == nil || detail.Context == nil || detail.Cached < 0 || detail.Cached > *detail.Context ||
-			detail.Output < 0 || parseErr != nil || amount.IsNegative() {
-			continue
-		}
-		key := [2]string{receipt.Product, model.String}
 		target := totals
 		if hour := pending[createdAt/3600]; hour != nil {
 			target = hour
 		}
-		row := target[key]
+		row := target.addReceipt(model.String, other)
 		if row == nil {
-			row = &RetailUsageCost{Product: receipt.Product, Model: model.String}
-			target[key] = row
+			continue
 		}
-		row.Requests++
-		row.Input += *detail.Context
-		row.Cached += detail.Cached
-		row.Output += detail.Output
-		row.Sales = row.Sales.Add(amount)
 		if hasCosts && !split && minor.Valid {
 			row.addConfirmedCost(minor.Int64)
 		} else if split && requestID.String != "" {

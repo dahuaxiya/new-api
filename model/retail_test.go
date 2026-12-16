@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -215,6 +216,18 @@ func TestRetailUsageHistory(t *testing.T) {
 	require.NoError(t, db.Create(&first).Error)
 	require.NoError(t, db.Create(&second).Error)
 	require.NoError(t, db.Create(&tail).Error)
+	require.NoError(t, preparePersonalHours(t.Context(), 2))
+	// 首尾两个不完整小时分别回查明细，中间完整小时只取该账号，不能多算边界秒。
+	for _, start := range []int64{3599, 3600, 3602} {
+		rows, err := QueryRetailUsageCosts(t.Context(), RetailUsageFilter{User: "7", ChargesOnly: true, Start: start, End: 10801})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		if start == 3602 {
+			assert.EqualValues(t, 1, rows[0].Requests)
+		} else {
+			assert.EqualValues(t, 2, rows[0].Requests)
+		}
+	}
 	for _, account := range []string{"", "7", "8", "alice"} {
 		rows, err := QueryRetailUsageCosts(t.Context(), RetailUsageFilter{User: account, End: 7201, Model: "m2"})
 		require.NoError(t, err)
@@ -249,6 +262,57 @@ func TestRetailUsageHistory(t *testing.T) {
 	}
 	_, err := QueryRetailUsageCosts(t.Context(), RetailUsageFilter{ChargesOnly: true, End: 10800})
 	require.ErrorIs(t, err, ErrRetailSettlement)
+	// 回填后旧账号在该小时已无记录，不能因为旧缓存行仍存在而读回改属前的费用。
+	require.NoError(t, preparePersonalHours(t.Context(), 3))
+	window := RetailUsageFilter{Start: 3600, End: 7200, User: "7", ChargesOnly: true}
+	rows, err := QueryRetailUsageCosts(t.Context(), window)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	window.User = "8"
+	rows, err = QueryRetailUsageCosts(t.Context(), window)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	require.NoError(t, db.Delete(&first).Error)
+	rows, err = QueryRetailUsageCosts(t.Context(), window)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "m2", rows[0].Model)
+}
+
+// TestRetailUsagePersonalGaps 验证回填前跨多天的空白时段不会触发多次个人历史扫描，
+// 回填后若中间已有可用小计，前后缺口也不能覆盖这笔已计算的费用。
+func TestRetailUsagePersonalGaps(t *testing.T) {
+	db := useVM2APIEnrollmentDatabase(t, "sqlite")
+	t.Setenv("SITE_MODE", "retail")
+	t.Setenv("LOG_SQL_DSN", "")
+	require.NoError(t, migrateDB())
+	for _, hour := range []int64{1, 2, 25, 26, 49, 50} {
+		require.NoError(t, db.Create(&Log{UserId: 7, CreatedAt: hour*3600 + 5, Type: LogTypeConsume, ModelName: "gpt",
+			Other: `{"retail_product":"p","retail_billing_status":"settled","retail_actual_cny":"0.01","retail_charge_breakdown":{"context":10}}`}).Error)
+	}
+	window := RetailUsageFilter{Start: 3600, End: 51 * 3600, User: "7", ChargesOnly: true}
+	trace := &migrationSQLRecorder{}
+	totals := make(usageTotals)
+	require.NoError(t, totals.collectPersonalHours(t.Context(), db.Session(&gorm.Session{Logger: trace}), window))
+	require.Len(t, totals, 1)
+	assert.Equal(t, "0.06", totals[[2]string{"p", "gpt"}].Sales.String())
+	scans := 0
+	for _, statement := range trace.statements {
+		if strings.Contains(statement, "FROM `logs`") {
+			scans++
+		}
+	}
+	assert.Equal(t, 1, scans, "全未回填时不能按有消费的天数重复查询个人历史")
+
+	// 单独发布中间一小时，模拟部分回填。边界外两笔不计入，中间一笔只计一次。
+	var middle retailUsageHour
+	require.NoError(t, db.Table("retail_usage_hours").Where("hour = ?", 25).Take(&middle).Error)
+	require.NoError(t, preparePersonalHour(db, middle))
+	window.Start, window.End = 3606, 50*3600+5
+	rows, err := QueryRetailUsageCosts(t.Context(), window)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "0.04", rows[0].Sales.String())
 }
 
 // TestRetailUsageHistoryHandoff 验证候选在旧库上仍可读账，接管后补建的索引与明细一致且可重复预热。
@@ -262,6 +326,7 @@ func TestRetailUsageHistoryHandoff(t *testing.T) {
 		require.NoError(t, db.Exec("DROP TRIGGER "+trigger).Error)
 	}
 	require.NoError(t, db.Migrator().DropTable("retail_usage_history_state"))
+	require.NoError(t, db.Migrator().DropTable("retail_user_usage_hours"))
 	entry := Log{UserId: 7, CreatedAt: 3601, Type: LogTypeConsume, ModelName: "gpt",
 		Other: `{"retail_product":"p","retail_billing_status":"settled","retail_actual_cny":"0.01","retail_charge_breakdown":{"context":10}}`}
 	require.NoError(t, db.Create(&entry).Error)
@@ -270,8 +335,18 @@ func TestRetailUsageHistoryHandoff(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, before, 1)
 	require.False(t, db.Migrator().HasTable("retail_usage_history_state"))
-	for range 2 {
+	for pass := range 3 {
+		if pass == 1 {
+			// 已发布版本有全站版本表、没有个人表。接管前只读本人明细，不能借查询提前改库。
+			require.NoError(t, db.Migrator().DropTable("retail_user_usage_hours"))
+			personal, err := QueryRetailUsageCosts(t.Context(), RetailUsageFilter{End: 7200, User: "7", ChargesOnly: true})
+			require.NoError(t, err)
+			require.Len(t, personal, 1)
+			assert.Equal(t, "0.01", personal[0].Sales.String())
+			require.False(t, db.Migrator().HasTable("retail_user_usage_hours"))
+		}
 		require.NoError(t, prepareRetailUsageHistory(t.Context(), window))
+		require.True(t, db.Migrator().HasTable("retail_user_usage_hours"))
 		revision, err := usageHistoryRevision(db, 2)
 		require.NoError(t, err)
 		require.Equal(t, int64(1), revision)
@@ -279,6 +354,14 @@ func TestRetailUsageHistoryHandoff(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, before, after)
 	}
+	// 在临时库模拟全站采购核算不可用。任务应报告失败，同时仍为个人回填新产生的完整小时。
+	entry.Id, entry.CreatedAt = 0, 7201
+	require.NoError(t, db.Create(&entry).Error)
+	require.NoError(t, db.Migrator().DropTable(&RetailCost{}))
+	require.Error(t, prepareRetailUsageHistory(t.Context(), RetailUsageFilter{End: 10800}))
+	var count int64
+	require.NoError(t, db.Table("retail_user_usage_hours").Where("hour = 2 AND user_id = 7").Count(&count).Error)
+	assert.EqualValues(t, 1, count)
 }
 
 // TestRetailUsageHistoryRevision 验证只有缓存范围内的变更才使历史失效，跨小时提交仍能追到账单。

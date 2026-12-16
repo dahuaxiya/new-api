@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -40,7 +41,7 @@ type usageHistorySnapshot struct {
 var usageHistory = hot.NewHotCache[usageHistoryKey, usageHistorySnapshot](hot.LRU, 128).
 	WithTTL(2 * time.Hour).Build()
 
-// WarmRetailUsageHistory 只在接管后台任务后预计算全站完整小时，不阻塞启动或主动枚举客户。
+// WarmRetailUsageHistory 只在接管后台任务后预计算完整小时，不阻塞启动，也不加载客户目录。
 // 失败时仍可按需查询；每轮限制时间，停机或失去任务所有权时沿用调用方的取消信号。
 func WarmRetailUsageHistory(ctx context.Context) {
 	if !common.OwnsScheduledTasks() || !common.IsRetailSite() || DB != LOG_DB || !common.UsingMainDatabase(common.DatabaseTypeSQLite) {
@@ -49,14 +50,15 @@ func WarmRetailUsageHistory(ctx context.Context) {
 	for ctx.Err() == nil {
 		now := time.Now()
 		window := RetailUsageFilter{End: now.Truncate(time.Hour).Unix()}
-		run, cancel := context.WithTimeout(ctx, 30*time.Second)
-		err := prepareRetailUsageHistory(run, window)
-		cancel()
+		err := prepareRetailUsageHistory(ctx, window)
 		if err != nil && ctx.Err() == nil {
 			common.SysError(common.LogText("failed to prepare retail usage history: %s", err.Error()))
 		}
-		// 只在启动和跨整点后计算一次；补账由前台请求在同一读快照内重新验账。
-		next := time.Now().Truncate(time.Hour).Add(time.Hour + time.Minute)
+		// 以本轮截止点为准，避免首次回填跨过整点后漏掉下一个小时。
+		next := now.Truncate(time.Hour).Add(time.Hour + time.Minute)
+		if err != nil {
+			next = time.Now().Add(time.Minute)
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -68,8 +70,10 @@ func WarmRetailUsageHistory(ctx context.Context) {
 // prepareRetailUsageHistory 仅由任务持有者调用。蓝绿槽位以从节点启动，不会执行主库迁移；
 // 旧进程退出后才允许在已有小时索引上补建版本表和通知，不能在候选预热期间改库。
 func prepareRetailUsageHistory(ctx context.Context, window RetailUsageFilter) error {
-	db := DB.WithContext(ctx)
-	if !db.Migrator().HasTable("retail_usage_history_state") {
+	run, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	db := DB.WithContext(run)
+	if !db.Migrator().HasTable("retail_usage_history_state") || !db.Migrator().HasTable("retail_user_usage_hours") {
 		// 缺失旧索引或触发器时不能在接管过程中扫描全库修复。保留明细查询，等待单独处理。
 		var installed int64
 		if err := db.Table("sqlite_master").Where("type='trigger' AND name GLOB 'usage_hour_v1_*'").Count(&installed).Error; err != nil {
@@ -82,7 +86,11 @@ func prepareRetailUsageHistory(ctx context.Context, window RetailUsageFilter) er
 			return err
 		}
 	}
-	return make(usageTotals).readHours(ctx, window)
+	// 表和触发器就绪后，两类汇总互不依赖。全站核算采购超时不能让个人回填永远排不上，
+	// 个人任务沿用外层的停机信号并按小时限时。任一失败都要通知调度器重试。
+	siteErr := make(usageTotals).readHours(run, window)
+	cancel()
+	return errors.Join(siteErr, preparePersonalHours(ctx, window.End/3600))
 }
 
 // migrateRetailUsageHours 仅用于 SQLite 同库。先建按小时的主键索引，首次查询才解析存量收据。
@@ -98,6 +106,14 @@ func migrateRetailUsageHours(db *gorm.DB) error {
 		if err := tx.Exec(`CREATE TABLE IF NOT EXISTS retail_usage_history_state (
 			id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL
 		)`).Error; err != nil {
+			return err
+		}
+		// 新表只存个人计量与实扣，不在大日志表上同步建索引。user_id=0 是整小时完成标记，
+		// 用来区分“该账号没有消费”和“尚未回填”，绝不作为查询账号。
+		if err := tx.Exec(`CREATE TABLE IF NOT EXISTS retail_user_usage_hours (
+			hour INTEGER NOT NULL, user_id INTEGER NOT NULL, revision INTEGER NOT NULL,
+			payload TEXT NOT NULL, PRIMARY KEY(hour, user_id)
+		) WITHOUT ROWID`).Error; err != nil {
 			return err
 		}
 		// 小时索引只增不删。首次升级时一次性记录版本总和，之后只累加变更量；
@@ -244,10 +260,14 @@ func (totals usageTotals) readHistory(ctx context.Context, tx *gorm.DB, filter R
 	history := cached.totals.cloneHistory()
 	var updates []retailUsageHour
 	if cached.endHour < end {
-		// 只有全站可以读全站小时表；个人首次查询和增量都必须使用带账号条件的原始日志。
+		// 全站小计不能拆分到个人。个人查询按登录 ID 取小时小计，管理员筛选用户还需从明细核对采购。
 		window := RetailUsageFilter{Start: cached.endHour * 3600, End: end * 3600, User: filter.User, ChargesOnly: filter.ChargesOnly}
 		if filter.User == "" {
 			if err := history.collectHours(ctx, tx, window, &updates); err != nil {
+				return nil, err
+			}
+		} else if filter.ChargesOnly {
+			if err := history.collectPersonalHours(ctx, tx, window); err != nil {
 				return nil, err
 			}
 		} else if err := history.readReceipts(ctx, tx.Unscoped().Where("+logs.deleted_at IS NULL"), tx, window, nil); err != nil {
@@ -278,6 +298,9 @@ func (totals usageTotals) readHours(ctx context.Context, filter RetailUsageFilte
 			var err error
 			updates, err = totals.readHistory(ctx, tx, filter)
 			return err
+		}
+		if filter.ChargesOnly {
+			return totals.collectPersonalHours(ctx, tx, filter)
 		}
 		return totals.collectHours(ctx, tx, filter, &updates)
 	}, &sql.TxOptions{ReadOnly: true})

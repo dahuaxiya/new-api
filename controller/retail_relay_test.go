@@ -972,6 +972,111 @@ func serveRetailCodexToolFixture(w http.ResponseWriter, raw []byte) {
 	}
 }
 
+// TestRetailUsageAccountIsolation 在临时零售同库中用三个独立登录会话交替查询。
+// 同一分组、同一模型、同一小时必须按登录账号隔离，管理员切回个人范围也不应看到经营字段。
+func TestRetailUsageAccountIsolation(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	previousDB, previousLog := model.DB, model.LOG_DB
+	mainType, logType := common.MainDatabaseType(), common.LogDatabaseType()
+	master, redis, path, secret := common.IsMasterNode, common.RedisEnabled, common.SQLitePath, common.SessionSecret
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = previousDB, previousLog
+		common.SetDatabaseTypes(mainType, logType)
+		common.IsMasterNode, common.RedisEnabled, common.SQLitePath, common.SessionSecret = master, redis, path, secret
+	})
+	t.Setenv("SQL_DSN", "local")
+	t.Setenv("LOG_SQL_DSN", "")
+	t.Setenv("SITE_MODE", "retail")
+	common.IsMasterNode, common.RedisEnabled, common.SessionSecret = true, false, uuid.NewString()
+	common.SQLitePath = filepath.Join(t.TempDir(), "accounts.db") + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_txlock=immediate"
+	require.NoError(t, model.InitDB())
+	require.NoError(t, model.InitLogDB())
+	t.Cleanup(func() { require.NoError(t, model.CloseDB()) })
+
+	engine := gin.New()
+	engine.GET("/api/retail/usage-costs", middleware.UserAuth(), middleware.DisableCache(), RetailSelfUsageCosts)
+	engine.GET("/api/retail/admin/usage-costs", middleware.AdminAuth(), middleware.DisableCache(), RetailUsageCosts)
+	const personal = "/api/retail/usage-costs?range=all"
+	const business = "/api/retail/admin/usage-costs?range=all"
+	customers := []model.User{
+		{Username: "cost-alice", Role: common.RoleCommonUser},
+		{Username: "cost-bob", Role: common.RoleCommonUser},
+		{Username: "cost-admin", Role: common.RoleAdminUser},
+	}
+	var sessions []string
+	hour := time.Now().Unix()/3600 - 2
+	amounts := []string{"1.11", "2.22", "3.33"}
+	for index := range customers {
+		user := &customers[index]
+		user.AffCode, user.Group, user.Status, user.AuthVersion = fmt.Sprintf("cu%d", index), "default", common.UserStatusEnabled, 1
+		require.NoError(t, model.DB.Create(user).Error)
+		require.NoError(t, model.PublishUserAuthCache(user.Id))
+		login, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "usage-test")
+		require.NoError(t, err)
+		sessions = append(sessions, login.AccessToken)
+		// 每笔都有可核实的采购凭据，避免把原本就没有利润数据误判为隔离成功。
+		attempt := model.RetailAttempt{ID: index + 1, RequestID: uuid.NewString(), ChannelID: 1, CostState: "confirmed"}
+		require.NoError(t, model.DB.Create(&attempt).Error)
+		require.NoError(t, model.DB.Create(&model.RetailCost{
+			AttemptID: attempt.ID, ChannelID: 1, Reference: attempt.RequestID, Currency: "CNY", Kind: "attempt", AmountMinor: 10,
+		}).Error)
+		require.NoError(t, model.DB.Create(&model.Log{
+			RequestId: attempt.RequestID,
+			UserId:    user.Id, Username: user.Username, CreatedAt: hour*3600 + 5, Type: model.LogTypeConsume, ModelName: "shared",
+			Other: fmt.Sprintf(`{"retail_product":"same","retail_billing_status":"settled","retail_actual_cny":"%s","retail_charge_breakdown":{"context":100}}`, amounts[index]),
+		}).Error)
+	}
+	// 等待真实任务发布完成标记，避免仅验证尚未预热的明细路径。先停止任务再关闭临时库。
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		model.WarmRetailUsageHistory(ctx)
+	}()
+	t.Cleanup(func() { cancel(); <-stopped })
+	require.Eventually(t, func() bool {
+		var count int64
+		err := model.DB.Table("retail_user_usage_hours").Where("hour = ? AND user_id = 0", hour).Count(&count).Error
+		return err == nil && count == 1
+	}, 5*time.Second, 10*time.Millisecond)
+
+	request := func(account int, url string, status int) gjson.Result {
+		req := httptest.NewRequest(http.MethodGet, url, nil)
+		req.Header.Set("Authorization", "Bearer "+sessions[account])
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, req)
+		require.Equal(t, status, response.Code)
+		if status == http.StatusOK {
+			require.True(t, gjson.GetBytes(response.Body.Bytes(), "success").Bool())
+		}
+		return gjson.GetBytes(response.Body.Bytes(), "data.rows")
+	}
+	all := request(2, business, http.StatusOK)
+	require.Equal(t, "6.66", all.Get("0.sales").String())
+	require.EqualValues(t, 3, all.Get("0.confirmed").Int())
+	require.Equal(t, "0.3", all.Get("0.cost").String())
+	require.Equal(t, "6.36", all.Get("0.profit").String())
+	require.Equal(t, amounts[0], request(2, business+"&user=cost-alice", http.StatusOK).Get("0.sales").String())
+	for _, account := range []int{0, 1, 2, 1, 0} {
+		rows := request(account, personal, http.StatusOK)
+		require.Len(t, rows.Array(), 1)
+		require.Equal(t, amounts[account], rows.Get("0.sales").String())
+		require.EqualValues(t, 1, rows.Get("0.requests").Int())
+		for _, field := range []string{"cost", "profit", "confirmed"} {
+			require.False(t, rows.Get("0."+field).Exists())
+		}
+	}
+	for _, account := range []int{0, 1} {
+		other := customers[1-account]
+		request(account, business, http.StatusForbidden)
+		request(account, personal+"&user="+other.Username, http.StatusBadRequest)
+		request(account, personal+"&user_id="+strconv.Itoa(other.Id), http.StatusBadRequest)
+		recent := request(account, "/api/retail/usage-costs?range=24h&model=shared&group=same", http.StatusOK)
+		require.Equal(t, amounts[account], recent.Get("0.sales").String())
+		require.False(t, recent.Get("0.profit").Exists())
+	}
+}
+
 // TestRetailAccountingBoundary 验证账务和成本查询的权限、时间边界、同秒分页与退款约束。
 func TestRetailAccountingBoundary(t *testing.T) {
 	user, identity := setupSecurityEnrollmentTest(t)
