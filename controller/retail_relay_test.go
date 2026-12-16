@@ -984,7 +984,8 @@ func TestRetailAccountingBoundary(t *testing.T) {
 	engine := gin.New()
 	root := engine.Group("/api/retail/admin", middleware.RootAuth())
 	root.GET("/accounting", RetailAccounting)
-	root.GET("/usage-costs", RetailUsageCosts)
+	engine.GET("/api/retail/admin/usage-costs", middleware.AdminAuth(), RetailUsageCosts)
+	engine.GET("/api/retail/usage-costs", middleware.UserAuth(), RetailSelfUsageCosts)
 	root.POST("/charges/:id/refund", middleware.SessionCookieOriginGuard(), RefundRetailReservation)
 	request := func(method, path, body, origin, bearer string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "http://portal.test"+path, strings.NewReader(body))
@@ -1003,14 +1004,39 @@ func TestRetailAccountingBoundary(t *testing.T) {
 	require.Equal(t, 403, request("GET", costPath+"?range=all", "", "", accessToken).Code)
 	require.Equal(t, 401, request("GET", path, "", "", "").Code)
 	require.Equal(t, 403, request("GET", path, "", "", accessToken).Code)
+	t.Setenv("SITE_MODE", "retail")
+	require.NoError(t, model.DB.AutoMigrate(&model.RetailPriceState{}))
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
+	selfPath := "/api/retail/usage-costs?range=all"
+	require.Equal(t, 401, request("GET", selfPath, "", "", "").Code)
+	entry := model.Log{UserId: user.Id, Type: model.LogTypeConsume, CreatedAt: 100, ModelName: "mine",
+		Other: `{"retail_product":"p","retail_billing_status":"settled","retail_actual_cny":"1.23","retail_charge_breakdown":{"context":10}}`}
+	other := entry
+	other.UserId, other.ModelName = user.Id+1, "separate"
+	require.NoError(t, model.LOG_DB.Create(&entry).Error)
+	require.NoError(t, model.LOG_DB.Create(&other).Error)
+	for _, extra := range []string{"&user=other", "&user_id=2"} {
+		require.Equal(t, 400, request("GET", selfPath+extra, "", "", accessToken).Code)
+	}
+	personal := request("GET", selfPath, "", "", accessToken)
+	require.Equal(t, 200, personal.Code, personal.Body.String())
+	require.Contains(t, personal.Body.String(), `"model":"mine"`)
+	for _, field := range []string{"separate", `"cost"`, `"profit"`, `"confirmed"`} {
+		require.NotContains(t, personal.Body.String(), field)
+	}
+	require.NoError(t, model.DB.Model(user).Update("role", common.RoleAdminUser).Error)
+	require.NoError(t, model.PublishUserAuthCache(user.Id))
+	all := request("GET", costPath+"?range=all", "", "", accessToken)
+	require.Contains(t, all.Body.String(), `"model":"separate"`)
+	require.Contains(t, all.Body.String(), `"confirmed"`)
+	require.NotContains(t, request("GET", selfPath, "", "", accessToken).Body.String(), `"confirmed"`)
+	require.NoError(t, model.LOG_DB.Delete(&entry).Error)
+	require.NoError(t, model.LOG_DB.Delete(&other).Error)
 	require.NoError(t, model.DB.Model(user).Update("role", common.RoleRootUser).Error)
 	require.NoError(t, model.PublishUserAuthCache(user.Id))
-	t.Setenv("SITE_MODE", "retail")
 	for _, query := range []string{"", "?range=other", "?range=custom&start=10&end=10", "?range=custom&start=-1&end=10"} {
 		require.Equal(t, 400, request("GET", costPath+query, "", "", accessToken).Code)
 	}
-	require.NoError(t, model.DB.AutoMigrate(&model.RetailPriceState{}))
-	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
 	for _, period := range []string{"1h", "6h", "24h", "7d", "all", "custom&start=1&end=10"} {
 		result := request("GET", costPath+"?range="+period, "", "", accessToken)
 		require.Contains(t, result.Body.String(), `"rows":[]`, result.Body.String())

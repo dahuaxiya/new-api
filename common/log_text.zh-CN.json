@@ -1,4 +1,5 @@
 {
+  "failed to prepare retail usage history: %s": "预计算历史使用成本失败：%s",
   "system task checkpoint unavailable: type=%s": "系统任务检查点不可用: 类型=%s",
   "HTTP handlers did not finish after shutdown timeout": "退出超时后 HTTP 请求处理仍未结束",
   "System tasks did not finish after shutdown timeout": "退出超时后系统任务仍未结束",

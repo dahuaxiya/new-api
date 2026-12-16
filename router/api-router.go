@@ -34,7 +34,8 @@ func SetApiRouter(router *gin.Engine) {
 		retailAdmin.GET("/credentials", controller.GetRetailCredentials)
 		retailAdmin.PUT("/credentials", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("retail-supply-groups"), controller.PutRetailCredential)
 		retailAdmin.GET("/accounting", controller.RetailAccounting)
-		retailAdmin.GET("/usage-costs", controller.RetailUsageCosts)
+		// 经营汇总允许管理员只读查询，其余采购、改价和退款接口仍要求 root。
+		apiRouter.GET("/retail/admin/usage-costs", middleware.AdminAuth(), middleware.DisableCache(), controller.RetailUsageCosts)
 		retailAdmin.GET("/supplies", controller.RetailSupplies)
 		retailAdmin.POST("/supplies/groups", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("retail-supply-groups"), controller.CreateRetailSupplyGroup)
 		retailAdmin.PUT("/pricing/model-tariff", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("retail-pricing"), controller.PutRetailXingTariff)
@@ -64,6 +65,7 @@ func SetApiRouter(router *gin.Engine) {
 		// group in the handler so anonymous callers cannot inspect other groups.
 		apiRouter.GET("/retail/public/catalog", middleware.DisableCache(), controller.GetPublicRetailCatalog)
 		retailUser.GET("/catalog", controller.GetRetailCatalog)
+		retailUser.GET("/usage-costs", controller.RetailSelfUsageCosts)
 		retailUser.GET("/studio", controller.GetRetailStudio)
 		retailUser.POST("/studio/runs/:id", middleware.SessionCookieOriginGuard(), controller.StartStudioRun(router))
 		retailUser.GET("/studio/runs/:id", controller.GetStudioRun)

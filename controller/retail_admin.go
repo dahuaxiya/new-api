@@ -76,9 +76,26 @@ func RetailSupplies(c *gin.Context) {
 	c.JSON(200, gin.H{"success": true, "data": gin.H{"state": state, "group": cfg.Group, "items": items}})
 }
 
-// RetailUsageCosts 只供零售站 root 查询结算汇总。相对时间由服务器计算，避免浏览器时钟偏移。
-// 空时间或非法自定义范围不能退化成全历史查询。
+// RetailUsageCosts 仅接受管理员会话，允许按用户查询并返回采购核算信息。
 func RetailUsageCosts(c *gin.Context) {
+	if c.GetInt("role") < common.RoleAdminUser {
+		common.ApiErrorStatus(c, http.StatusForbidden, model.ErrRetailSettlement)
+		return
+	}
+	retailUsageSummary(c, false)
+}
+
+// RetailSelfUsageCosts 始终使用登录账号，即使管理员选择“只看我的”也只返回个人扣费。
+func RetailSelfUsageCosts(c *gin.Context) {
+	if c.GetInt("id") <= 0 {
+		common.ApiErrorStatus(c, http.StatusUnauthorized, model.ErrRetailSettlement)
+		return
+	}
+	retailUsageSummary(c, true)
+}
+
+// retailUsageSummary 由服务端确定查询范围和时间；非法自定义时间不能退化成全历史。
+func retailUsageSummary(c *gin.Context, self bool) {
 	var input struct {
 		Range string `form:"range" binding:"required,oneof=1h 6h 24h 7d all custom"`
 		Start int64  `form:"start" binding:"min=0"`
@@ -94,6 +111,14 @@ func RetailUsageCosts(c *gin.Context) {
 	now := time.Now().Unix()
 	filter := model.RetailUsageFilter{
 		End: now, Model: strings.TrimSpace(input.Model), Group: strings.TrimSpace(input.Group), User: strings.TrimSpace(input.User),
+	}
+	if self {
+		// 拒绝外部指定账号，不能把客户端传来的用户名或 ID 用作个人缓存键。
+		if c.QueryArray("user") != nil || c.QueryArray("user_id") != nil {
+			common.ApiErrorStatus(c, http.StatusBadRequest, model.ErrRetailSettlement)
+			return
+		}
+		filter.User, filter.ChargesOnly = strconv.Itoa(c.GetInt("id")), true
 	}
 	switch input.Range {
 	case "custom":
@@ -114,6 +139,18 @@ func RetailUsageCosts(c *gin.Context) {
 	rows, err := model.QueryRetailUsageCosts(ctx, filter)
 	if err != nil {
 		common.ApiError(c, model.ErrRetailSettlement)
+		return
+	}
+	if self {
+		// 仅允许个人计量和实扣字段，后续新增经营字段也不会自动进入客户响应。
+		charges := make([]gin.H, 0, len(rows))
+		for _, row := range rows {
+			charges = append(charges, gin.H{
+				"product": row.Product, "group": row.Group, "model": row.Model, "requests": row.Requests,
+				"input": row.Input, "cached": row.Cached, "output": row.Output, "sales": row.Sales,
+			})
+		}
+		common.ApiSuccess(c, gin.H{"rows": charges, "as_of": now})
 		return
 	}
 	common.ApiSuccess(c, gin.H{"rows": rows, "as_of": now})

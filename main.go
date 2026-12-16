@@ -296,6 +296,7 @@ func startScheduledTasks(ctx context.Context) <-chan struct{} {
 		service.StartCodexCredentialAutoRefreshTask()
 		service.StartSubscriptionQuotaResetTask()
 		if common.IsRetailSite() {
+			go model.WarmRetailUsageHistory(ctx)
 			go controller.RunStudioHistoryCleanup(ctx)
 			go logger.RunFileRetention(ctx)
 		}

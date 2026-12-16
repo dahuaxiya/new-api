@@ -16,6 +16,7 @@ import (
 type RetailUsageFilter struct {
 	Start, End         int64
 	Model, Group, User string
+	ChargesOnly        bool
 }
 
 // RetailUsageCost 以历史产品 ID 和模型为粒度。金额均为人民币元，缺失与已确认零成本不同。
@@ -58,15 +59,27 @@ func (row *RetailUsageCost) matches(names logProductNames, modelText, groupText 
 }
 
 // QueryRetailUsageCosts 按收据统计文本请求，不能按 Key 当前归属或当前售价重算过去的账。
-// 只有未指定用户的完整小时可复用全站汇总，用户查询始终交给原始日志索引。
+// 个人查询只复用同一身份的历史小计，不从全站小时汇总推断个人费用。
 func QueryRetailUsageCosts(ctx context.Context, filter RetailUsageFilter) ([]*RetailUsageCost, error) {
+	if filter.ChargesOnly {
+		// 客户入口只允许正整数 ID，不能因身份缺失而回退到全站或用户名查询。
+		if id, err := strconv.Atoi(filter.User); err != nil || id <= 0 {
+			return nil, ErrRetailSettlement
+		}
+	}
 	names, err := readLogProductNames(ctx)
 	if err != nil {
 		return nil, err
 	}
 	totals := make(usageTotals)
-	if filter.User == "" && DB == LOG_DB && common.UsingMainDatabase(common.DatabaseTypeSQLite) &&
-		common.IsRetailSite() && (filter.Start+3599)/3600 < filter.End/3600 && DB.WithContext(ctx).Migrator().HasTable("retail_usage_hours") {
+	canReuse := DB == LOG_DB && common.UsingMainDatabase(common.DatabaseTypeSQLite) &&
+		common.IsRetailSite() && (filter.User == "" || filter.Start == 0) &&
+		(filter.Start+3599)/3600 < filter.End/3600 && DB.WithContext(ctx).Migrator().HasTable("retail_usage_hours")
+	if canReuse && filter.Start == 0 {
+		// 版本表和归属通知在同一事务内安装。蓝绿切换期间旧库尚未迁移时仍可读原始收据。
+		canReuse = DB.WithContext(ctx).Migrator().HasTable("retail_usage_history_state")
+	}
+	if canReuse {
 		err = totals.readHours(ctx, filter)
 	} else {
 		err = totals.readReceipts(ctx, visibleUsageLogs(true), DB, filter, nil)
@@ -115,11 +128,13 @@ func (totals usageTotals) readReceipts(ctx context.Context, logs, main *gorm.DB,
 		// instr 按字面匹配 % 和 _。SQLite lower 只处理 ASCII，非 ASCII 仍交给 Go 复核。
 		query = query.Where("instr(lower(model_name), ?) > 0 OR length(CAST(model_name AS BLOB)) <> length(model_name)", modelText)
 	}
-	// 凭据尚未导入时，不必为每条消费日志探测尝试表。只取一行，避免全表 COUNT。
+	// 客户查询不接触采购表；管理员也只需探测一条凭据，空表无需逐请求关联尝试。
 	var marker int
-	check := main.WithContext(ctx).Model(&RetailCost{}).Select("1").Limit(1).Scan(&marker)
-	if check.Error != nil {
-		return check.Error
+	if !filter.ChargesOnly {
+		check := main.WithContext(ctx).Model(&RetailCost{}).Select("1").Limit(1).Scan(&marker)
+		if check.Error != nil {
+			return check.Error
+		}
 	}
 	hasCosts := marker != 0
 	split := hasCosts && DB != LOG_DB

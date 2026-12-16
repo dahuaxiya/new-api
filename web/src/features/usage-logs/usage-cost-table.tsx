@@ -8,6 +8,7 @@ import {
   DataTableView,
   useDataTable,
 } from '@/components/data-table'
+import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatLocalCurrencyAmount } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
@@ -21,9 +22,9 @@ export type UsageCostRow = {
   cached: number
   output: number
   sales: string
-  confirmed: number
-  cost: string | null
-  profit: string | null
+  confirmed?: number
+  cost?: string | null
+  profit?: string | null
 }
 
 /** 金额用收据的人民币单位，不跟随站点的美元汇率二次换算。
@@ -33,10 +34,12 @@ export type UsageCostRow = {
 export function UsageCostTable(props: {
   rows?: UsageCostRow[]
   business: boolean
+  onFilter: (field: 'model' | 'group', value: string) => void
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const data = useMemo(() => props.rows ?? [], [props.rows])
+  const onFilter = props.onFilter
   const columns = useMemo<ColumnDef<UsageCostRow>[]>(() => {
     /** 金额和百分比只在渲染时格式化，不能让带币种符号的字符串参与排序。
      * @param id 稳定列标识，不随语言变化。
@@ -63,7 +66,22 @@ export function UsageCostTable(props: {
         cell: ({ getValue }) => {
           const value = getValue<string | number | undefined>()
           if (value === undefined) return '—'
-          if (typeof value === 'string') return value
+          if (typeof value === 'string') {
+            if (!value || (id !== 'group' && id !== 'model')) {
+              return value || '—'
+            }
+            return (
+              <Button
+                type='button'
+                variant='link'
+                className='h-auto p-0'
+                title={`${t('Search')}: ${title} · ${value}`}
+                onClick={() => onFilter(id, value)}
+              >
+                {value}
+              </Button>
+            )
+          }
           if (kind === 'percent') return `${formatNumber(value * 100, locale)}%`
           if (kind === 'money') {
             return `¥${formatLocalCurrencyAmount(value, {
@@ -95,7 +113,8 @@ export function UsageCostTable(props: {
         column(
           'coverage',
           t('Cost coverage'),
-          (row) => row.confirmed / row.requests,
+          (row) =>
+            row.confirmed == null ? undefined : row.confirmed / row.requests,
           'percent'
         ),
         column(
@@ -141,7 +160,7 @@ export function UsageCostTable(props: {
       column('cached', t('Cache read'), (row) => row.cached),
       column('output', t('Output tokens'), (row) => row.output),
     ]
-  }, [locale, props.business, t])
+  }, [locale, props.business, onFilter, t])
   const { table } = useDataTable({
     columns,
     data,

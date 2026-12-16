@@ -110,6 +110,7 @@ func TestRetailPricingSessionRoutes(t *testing.T) {
 	}
 	for _, key := range []string{
 		"GET /api/retail/admin/usage-costs",
+		"GET /api/retail/usage-costs",
 		"POST /api/retail/admin/pricing/official-sync",
 		"PUT /api/retail/admin/pricing/official-threshold",
 		"PUT /api/retail/admin/pricing/model-price",

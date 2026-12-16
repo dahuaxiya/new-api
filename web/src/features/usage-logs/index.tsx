@@ -17,14 +17,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { getRouteApi, useNavigate } from '@tanstack/react-router'
-import { useCallback, useMemo } from 'react'
+import { lazy, Suspense, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
 import type { NavGroup } from '@/components/layout/types'
+import { LoadingState } from '@/components/loading-state'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { CacheStatsDialog } from '@/features/system-settings/general/channel-affinity/cache-stats-dialog'
 import { useSidebarConfig } from '@/hooks/use-sidebar-config'
+import { useStatus } from '@/hooks/use-status'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { UserInfoDialog } from './components/dialogs/user-info-dialog'
 import { RetailLogCatalogProvider } from './components/retail-log-group'
@@ -43,11 +46,13 @@ import {
 
 const route = getRouteApi('/_authenticated/usage-logs/$section')
 const TASK_LOG_SECTIONS = ['drawing', 'task'] as const
+const UsageCosts = lazy(() => import('./usage-costs'))
 
 const SECTION_META: Record<UsageLogsSectionId, { titleKey: string }> = {
   common: {
     titleKey: 'Common Logs',
   },
+  costs: { titleKey: 'Usage costs' },
   drawing: {
     titleKey: 'Drawing Logs',
   },
@@ -56,6 +61,7 @@ const SECTION_META: Record<UsageLogsSectionId, { titleKey: string }> = {
   },
 }
 
+/** 零售站将实际成本与普通日志并列；切换账号或查看范围时销毁旧表单和候选列表。 */
 function UsageLogsContent() {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -72,7 +78,14 @@ function UsageLogsContent() {
     affinityDialogOpen,
     setAffinityDialogOpen,
   } = useUsageLogsContext()
-  const { canManageScope, viewScope, setViewScope } = useLogsViewScope()
+  const { canManageScope, viewScope, setViewScope, isAdminView } =
+    useLogsViewScope()
+  const retail = useStatus().status?.site_mode === 'retail'
+  const identity = useAuthStore((state) =>
+    state.auth.user
+      ? `${state.auth.user.id}:${state.auth.session?.sid}:${isAdminView}`
+      : ''
+  )
   const tabNavGroups = useMemo<NavGroup[]>(
     () => [
       {
@@ -118,10 +131,9 @@ function UsageLogsContent() {
     [setViewScope]
   )
 
-  const pageMeta =
-    activeCategory === 'common' ? SECTION_META.common : SECTION_META.task
-  const showTaskSwitcher =
-    activeCategory !== 'common' && visibleSections.length > 1
+  const isTask = activeCategory === 'drawing' || activeCategory === 'task'
+  const pageMeta = isTask ? SECTION_META.task : SECTION_META.common
+  const sections = isTask ? visibleSections : (['common', 'costs'] as const)
 
   return (
     <>
@@ -141,10 +153,10 @@ function UsageLogsContent() {
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
           <div className='flex h-full min-h-0 flex-col gap-4'>
-            {showTaskSwitcher && (
+            {(isTask ? visibleSections.length > 1 : retail) && (
               <Tabs value={activeCategory} onValueChange={handleSectionChange}>
                 <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
-                  {visibleSections.map((section) => (
+                  {sections.map((section) => (
                     <TabsTrigger key={section} value={section}>
                       {t(SECTION_META[section].titleKey)}
                     </TabsTrigger>
@@ -152,14 +164,25 @@ function UsageLogsContent() {
                 </TabsList>
               </Tabs>
             )}
-            <div className='min-h-0 flex-1'>
-              {activeCategory === 'common' ? (
-                <RetailLogCatalogProvider>
-                  <UsageLogsTable logCategory={activeCategory} />
-                </RetailLogCatalogProvider>
-              ) : (
-                <UsageLogsTable logCategory={activeCategory} />
+            <div className='min-h-0 min-w-0 flex-1'>
+              {activeCategory === 'costs' && retail && identity && (
+                <div className='h-full overflow-auto'>
+                  <Suspense fallback={<LoadingState />}>
+                    <UsageCosts
+                      key={identity}
+                      identity={identity}
+                      admin={isAdminView}
+                    />
+                  </Suspense>
+                </div>
               )}
+              {(activeCategory === 'common' ||
+                (activeCategory === 'costs' && !retail)) && (
+                <RetailLogCatalogProvider>
+                  <UsageLogsTable logCategory='common' />
+                </RetailLogCatalogProvider>
+              )}
+              {isTask && <UsageLogsTable logCategory={activeCategory} />}
             </div>
           </div>
         </SectionPageLayout.Content>

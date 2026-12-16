@@ -30,18 +30,24 @@ const sample: UsageCostRow = {
 
 /** 只模拟网络请求，保留表单、查询、排序及切换视角的真实交互。
  * @param rows 每次成功查询返回的结算汇总行。
+ * @param admin 是否查看全站汇总。
  * @return 可核对查询条件的请求记录。
  */
-function mountCosts(rows: UsageCostRow[]) {
-  const get = vi.spyOn(api, 'get').mockResolvedValue({
-    data: { success: true, data: { rows, as_of: 1797316161 } },
-  })
+function mountCosts(rows: UsageCostRow[], admin = true) {
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data: url.startsWith('/api/user/search')
+        ? { items: [{ username: 'alice', id: 42 }] }
+        : { rows, as_of: 1797316161 },
+    },
+  }))
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   render(
     <QueryClientProvider client={client}>
-      <UsageCosts identity='root:test' active />
+      <UsageCosts identity='viewer:test' admin={admin} />
     </QueryClientProvider>
   )
   return get
@@ -90,8 +96,9 @@ it('reuses fresh group totals without mixing users', async () => {
   ])
   expect(await screen.findByText('bravo')).toBeInTheDocument()
   const submit = screen.getByRole('button', { name: 'Search' })
-  await user.type(screen.getByLabelText('Model name'), 'GPT')
-  await user.type(screen.getByLabelText('Group name'), 'ONE')
+  await user.type(screen.getByRole('combobox', { name: 'Model name' }), 'GPT')
+  await user.keyboard('{Escape}')
+  await user.type(screen.getByRole('combobox', { name: 'Group name' }), 'ONE')
   await user.click(submit)
   await waitFor(() => expect(screen.queryByText('bravo')).toBeNull())
   expect(screen.getByText('alpha')).toBeInTheDocument()
@@ -99,10 +106,14 @@ it('reuses fresh group totals without mixing users', async () => {
   await user.click(screen.getByRole('button', { name: 'Refresh' }))
   expect(get).toHaveBeenCalledTimes(2)
   expect(screen.queryByText('bravo')).toBeNull()
-  await user.type(screen.getByLabelText('Username or user ID'), '42')
+  await user.type(
+    screen.getByRole('combobox', { name: 'Username or user ID' }),
+    '42'
+  )
   await user.click(submit)
-  await waitFor(() => expect(get).toHaveBeenCalledTimes(3))
-  expect(get.mock.calls.at(-1)?.[1]?.params).toMatchObject({ user: '42' })
+  await waitFor(() =>
+    expect(get.mock.calls.at(-1)?.[1]?.params).toMatchObject({ user: '42' })
+  )
 })
 
 /** 全历史不带自定义时间，用户和分组等条件一起提交；清空后回到近一天。 */
@@ -114,10 +125,15 @@ it('combines all-history filters and resets the submitted query', async () => {
     screen.getByRole('combobox', { name: 'Time range' }),
     'all'
   )
-  await user.type(screen.getByLabelText('Username or user ID'), '42')
-  await user.type(screen.getByLabelText('Model name'), 'gpt')
-  await user.type(screen.getByLabelText('Group name'), 'main')
-  expect(get).toHaveBeenCalledTimes(1)
+  await user.type(
+    screen.getByRole('combobox', { name: 'Username or user ID' }),
+    '42'
+  )
+  await user.type(screen.getByRole('combobox', { name: 'Model name' }), 'gpt')
+  await user.type(screen.getByRole('combobox', { name: 'Group name' }), 'main')
+  expect(
+    get.mock.calls.filter(([url]) => url.endsWith('/usage-costs'))
+  ).toHaveLength(1)
   await user.click(screen.getByRole('button', { name: 'Search' }))
   await waitFor(() =>
     expect(get).toHaveBeenLastCalledWith(
@@ -125,8 +141,6 @@ it('combines all-history filters and resets the submitted query', async () => {
       expect.objectContaining({
         params: {
           range: 'all',
-          group: 'main',
-          model: 'gpt',
           user: '42',
           start: undefined,
           end: undefined,
@@ -139,9 +153,68 @@ it('combines all-history filters and resets the submitted query', async () => {
     expect(get.mock.calls.at(-1)?.[1]?.params).toMatchObject({
       range: '24h',
       user: '',
-      model: '',
-      group: '',
     })
+  )
+})
+
+/** 个人视角不请求用户列表和经营数据，点击模型与分组逐步缩小结果而不混入同名前缀。 */
+it('limits self queries to personal charges and filters clicked cells exactly', async () => {
+  const user = userEvent.setup()
+  const get = mountCosts(
+    [
+      sample,
+      { ...sample, model: 'gpt-test-mini' },
+      { ...sample, product: 'two', group: 'alpha-plus' },
+    ],
+    false
+  )
+  const model = (await screen.findAllByRole('button', { name: 'gpt-test' }))[0]
+  expect(screen.queryByRole('tab', { name: 'Business metrics' })).toBeNull()
+  expect(
+    screen.queryByRole('combobox', { name: 'Username or user ID' })
+  ).toBeNull()
+  expect(get.mock.calls[0][0]).toBe('/api/retail/usage-costs')
+  expect(get.mock.calls[0][1]?.params).not.toHaveProperty('user')
+  await user.click(model)
+  expect(screen.getByRole('combobox', { name: 'Model name' })).toHaveValue(
+    'gpt-test'
+  )
+  await waitFor(() => expect(screen.queryByText('gpt-test-mini')).toBeNull())
+  await user.click(screen.getByRole('button', { name: 'alpha' }))
+  await waitFor(() => expect(screen.queryByText('alpha-plus')).toBeNull())
+  expect(screen.getByRole('combobox', { name: 'Group name' })).toHaveValue(
+    'alpha'
+  )
+  await user.click(
+    screen.getByRole('button', { name: 'Clear search: Model name' })
+  )
+  expect(await screen.findByText('gpt-test-mini')).toBeInTheDocument()
+  expect(get).toHaveBeenCalledTimes(1)
+})
+
+/** 即使已筛到单行，下拉仍能切换到原始范围中的其他值，无需重新扫描历史。 */
+it('applies dropdown choices immediately and keeps alternative models available', async () => {
+  const user = userEvent.setup()
+  const get = mountCosts([sample, { ...sample, model: 'gpt-test-mini' }])
+  await screen.findByText('gpt-test-mini')
+  const input = screen.getByRole('combobox', { name: 'Model name' })
+  await user.click(input)
+  await user.click(await screen.findByRole('option', { name: 'gpt-test' }))
+  await waitFor(() =>
+    expect(screen.queryByRole('button', { name: 'gpt-test-mini' })).toBeNull()
+  )
+  await user.click(input)
+  await user.click(await screen.findByRole('option', { name: 'gpt-test-mini' }))
+  expect(
+    await screen.findByRole('button', { name: 'gpt-test-mini' })
+  ).toBeInTheDocument()
+  expect(get).toHaveBeenCalledTimes(1)
+  await user.click(
+    screen.getByRole('combobox', { name: 'Username or user ID' })
+  )
+  await user.click(await screen.findByRole('option', { name: 'alice' }))
+  await waitFor(() =>
+    expect(get.mock.calls.at(-1)?.[1]?.params).toMatchObject({ user: 'alice' })
   )
 })
 

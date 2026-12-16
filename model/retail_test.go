@@ -200,6 +200,161 @@ func TestRetailUsageHours(t *testing.T) {
 	assert.Nil(t, rows[0].Cost)
 }
 
+// TestRetailUsageHistory 验证整点增量、边界秒和收据归属变更均不会污染其他账号的历史。
+func TestRetailUsageHistory(t *testing.T) {
+	db := useVM2APIEnrollmentDatabase(t, "sqlite")
+	t.Setenv("SITE_MODE", "retail")
+	t.Setenv("LOG_SQL_DSN", "")
+	require.NoError(t, migrateDB())
+	first := Log{UserId: 7, Username: "alice", CreatedAt: 3601, Type: LogTypeConsume, ModelName: "m1",
+		Other: `{"retail_product":"p","retail_billing_status":"settled","retail_actual_cny":"0.01","retail_charge_breakdown":{"context":100}}`}
+	second := first
+	second.UserId, second.Username, second.ModelName = 8, "bob", "m2"
+	tail := first
+	tail.CreatedAt = 7201
+	require.NoError(t, db.Create(&first).Error)
+	require.NoError(t, db.Create(&second).Error)
+	require.NoError(t, db.Create(&tail).Error)
+	for _, account := range []string{"", "7", "8", "alice"} {
+		rows, err := QueryRetailUsageCosts(t.Context(), RetailUsageFilter{User: account, End: 7201, Model: "m2"})
+		require.NoError(t, err)
+		if account == "7" || account == "alice" {
+			require.Empty(t, rows)
+		} else {
+			require.Len(t, rows, 1)
+			assert.Equal(t, "m2", rows[0].Model)
+		}
+	}
+	for _, end := range []int64{7201, 7202, 7202, 10800, 10801, 7201} {
+		rows, err := QueryRetailUsageCosts(t.Context(), RetailUsageFilter{User: "7", End: end, ChargesOnly: true})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		assert.Equal(t, "m1", rows[0].Model)
+		if end == 7201 {
+			assert.Equal(t, "0.01", rows[0].Sales.String())
+		} else {
+			assert.Equal(t, "0.02", rows[0].Sales.String())
+		}
+	}
+	// 单独改变归属，不更新金额或时间，必须让旧账号、新账号和用户名条件同时失效。
+	require.NoError(t, db.Model(&first).Updates(map[string]any{"user_id": 8, "username": "bob"}).Error)
+	for _, account := range []string{"7", "alice", "8", ""} {
+		rows, err := QueryRetailUsageCosts(t.Context(), RetailUsageFilter{User: account, End: 7201, ChargesOnly: account == "7"})
+		require.NoError(t, err)
+		if account == "7" || account == "alice" {
+			require.Empty(t, rows)
+		} else {
+			require.Len(t, rows, 2)
+		}
+	}
+	_, err := QueryRetailUsageCosts(t.Context(), RetailUsageFilter{ChargesOnly: true, End: 10800})
+	require.ErrorIs(t, err, ErrRetailSettlement)
+}
+
+// TestRetailUsageHistoryHandoff 验证候选在旧库上仍可读账，接管后补建的索引与明细一致且可重复预热。
+func TestRetailUsageHistoryHandoff(t *testing.T) {
+	db := useVM2APIEnrollmentDatabase(t, "sqlite")
+	t.Setenv("SITE_MODE", "retail")
+	t.Setenv("LOG_SQL_DSN", "")
+	require.NoError(t, migrateDB())
+	// 仅在隔离测试库恢复旧版结构，保留原有九个小时失效触发器。
+	for _, trigger := range []string{"usage_history_insert", "usage_history_update", "usage_owner_v1"} {
+		require.NoError(t, db.Exec("DROP TRIGGER "+trigger).Error)
+	}
+	require.NoError(t, db.Migrator().DropTable("retail_usage_history_state"))
+	entry := Log{UserId: 7, CreatedAt: 3601, Type: LogTypeConsume, ModelName: "gpt",
+		Other: `{"retail_product":"p","retail_billing_status":"settled","retail_actual_cny":"0.01","retail_charge_breakdown":{"context":10}}`}
+	require.NoError(t, db.Create(&entry).Error)
+	window := RetailUsageFilter{End: 7200}
+	before, err := QueryRetailUsageCosts(t.Context(), window)
+	require.NoError(t, err)
+	require.Len(t, before, 1)
+	require.False(t, db.Migrator().HasTable("retail_usage_history_state"))
+	for range 2 {
+		require.NoError(t, prepareRetailUsageHistory(t.Context(), window))
+		revision, err := usageHistoryRevision(db, 2)
+		require.NoError(t, err)
+		require.Equal(t, int64(1), revision)
+		after, err := QueryRetailUsageCosts(t.Context(), window)
+		require.NoError(t, err)
+		require.Equal(t, before, after)
+	}
+}
+
+// TestRetailUsageHistoryRevision 验证只有缓存范围内的变更才使历史失效，跨小时提交仍能追到账单。
+func TestRetailUsageHistoryRevision(t *testing.T) {
+	db := useVM2APIEnrollmentDatabase(t, "sqlite")
+	t.Setenv("SITE_MODE", "retail")
+	t.Setenv("LOG_SQL_DSN", "")
+	require.NoError(t, migrateDB())
+
+	const currentHour = 36000
+	readRevision := func() int64 {
+		revision, err := usageHistoryRevision(db, currentHour/3600)
+		require.NoError(t, err)
+		return revision
+	}
+	assertRevisionChanged := func(previous int64) int64 {
+		current := readRevision()
+		require.Greater(t, current, previous)
+		return current
+	}
+	active := Log{UserId: 7, Username: "alice", CreatedAt: currentHour + 30, Type: LogTypeConsume, ModelName: "gpt",
+		RequestId: "active", Other: `{"retail_product":"p","retail_billing_status":"settled","retail_actual_cny":"0.01","retail_charge_breakdown":{"context":10}}`}
+	initial := readRevision()
+	require.NoError(t, db.Create(&active).Error)
+	assert.Equal(t, initial, readRevision(), "当前小时实时读取，不应导致历史失效")
+
+	historical := active
+	historical.Id, historical.CreatedAt, historical.RequestId = 0, currentHour-3600, "historical"
+	require.NoError(t, db.Create(&historical).Error)
+	version := assertRevisionChanged(initial)
+
+	currentAttempt := RetailAttempt{ID: 1, RequestID: active.RequestId, ChannelID: 1, CostState: "unknown"}
+	historicalAttempt := RetailAttempt{ID: 2, RequestID: historical.RequestId, ChannelID: 1, CostState: "unknown"}
+	require.NoError(t, db.Create(&currentAttempt).Error)
+	assert.Equal(t, version, readRevision())
+	require.NoError(t, db.Create(&historicalAttempt).Error)
+	version = assertRevisionChanged(version)
+
+	activeCost := RetailCost{Reference: "active-cost", AttemptID: currentAttempt.ID, ChannelID: 1, Kind: "attempt", Currency: "CNY", AmountMinor: 1}
+	historicalCost := RetailCost{Reference: "historical-cost", AttemptID: historicalAttempt.ID, ChannelID: 1, Kind: "attempt", Currency: "CNY", AmountMinor: 1}
+	require.NoError(t, db.Create(&activeCost).Error)
+	assert.Equal(t, version, readRevision())
+	require.NoError(t, db.Create(&historicalCost).Error)
+	version = assertRevisionChanged(version)
+	require.NoError(t, db.Model(&historicalCost).Update("amount_minor", 2).Error)
+	version = assertRevisionChanged(version)
+
+	require.NoError(t, db.Model(&historical).Update("user_id", 11).Error)
+	version = assertRevisionChanged(version)
+	require.NoError(t, db.Model(&active).Update("user_id", 12).Error)
+	assert.Equal(t, version, readRevision())
+
+	filter := RetailUsageFilter{User: "11", End: currentHour, ChargesOnly: true}
+	rows, err := QueryRetailUsageCosts(t.Context(), filter)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "0.01", rows[0].Sales.String())
+	require.NoError(t, db.Model(&historical).Update("other",
+		`{"retail_product":"p","retail_billing_status":"settled","retail_actual_cny":"0.02","retail_charge_breakdown":{"context":10}}`).Error)
+	rows, err = QueryRetailUsageCosts(t.Context(), filter)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "0.02", rows[0].Sales.String(), "历史更正后应立即显示实际扣费")
+
+	// 模拟整点后的查询已完成，而上一个小时的收据才提交。不能以触发器执行时的时钟判定归属。
+	filter.End += 3600
+	rows, err = QueryRetailUsageCosts(t.Context(), filter)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.NoError(t, db.Model(&active).Update("user_id", 11).Error)
+	rows, err = QueryRetailUsageCosts(t.Context(), filter)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "0.03", rows[0].Sales.String())
+}
+
 // TestRetailVideoDatabases 在真实三方言验证视频预留、重复恢复结算、退款和消费日志去重。
 func TestRetailVideoDatabases(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {

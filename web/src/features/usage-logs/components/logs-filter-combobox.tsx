@@ -39,11 +39,13 @@ interface LogsFilterComboboxProps {
   loading?: boolean
   masked?: boolean
   onChange: (value: string) => void
+  onSelect?: (value: string) => void
+  maxLength?: number
   onSearch: (value: string) => void
 }
 
 /**
- * 同一输入框既能选候选，也能手输历史值。选项只更新筛选草稿；没有高亮候选时回车提交。
+ * 普通日志选项只更新草稿；传入 onSelect 的页面可以在选中或清空后直接提交。
  * @param props value 是可编辑草稿，候选匹配不修改实际提交的值和大小写。
  * @return 与桌面和手机抽屉共用的筛选输入框。
  */
@@ -95,7 +97,7 @@ export function LogsFilterCombobox(props: LogsFilterComboboxProps) {
         setOpen(true)
       }}
       onValueChange={(value) => {
-        if (value != null) props.onChange(value)
+        if (value != null) (props.onSelect ?? props.onChange)(value)
       }}
     >
       <div ref={anchor}>
@@ -105,6 +107,7 @@ export function LogsFilterCombobox(props: LogsFilterComboboxProps) {
           triggerAriaLabel={props.label}
           showTrigger={!props.value}
           autoComplete='off'
+          maxLength={props.maxLength}
           autoCapitalize='none'
           spellCheck={false}
           enterKeyHint='search'
@@ -146,7 +149,8 @@ export function LogsFilterCombobox(props: LogsFilterComboboxProps) {
                 title={clearLabel}
                 aria-label={clearLabel}
                 onClick={() => {
-                  props.onChange('')
+                  const clear = props.onSelect ?? props.onChange
+                  clear('')
                   setEdited(false)
                   setOpen(false)
                   input.current?.focus()

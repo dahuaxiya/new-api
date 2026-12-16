@@ -30,7 +30,15 @@ export const Route = createFileRoute('/_authenticated/groups/')({
       .optional()
       .catch(undefined),
   }),
-  beforeLoad: () => {
+  beforeLoad: ({ search }) => {
+    // 兼容旧收藏链接，目标页面按当前登录身份决定查询范围。
+    if (search.tab === 'costs') {
+      throw redirect({
+        to: '/usage-logs/$section',
+        params: { section: 'costs' },
+        replace: true,
+      })
+    }
     const { auth } = useAuthStore.getState()
     if (auth.user?.role !== ROLE.SUPER_ADMIN) {
       throw redirect({ to: '/403' })
