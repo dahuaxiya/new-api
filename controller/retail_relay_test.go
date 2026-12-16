@@ -1846,7 +1846,14 @@ func TestRetailPublicRates(t *testing.T) {
 			require.Nil(t, rows)
 		})
 	}
-	for _, rate := range []string{"0", "-0.1", "100.00000001", "null", `"0.1"`, "1e99", "0.123456789", "{}"} {
+	// 公开源按整站验收，生图的有效长小数不能让同一份快照中的 GPT 分组下架。
+	mixed := strings.Replace(valid, "0.05000001", `0.045454545454545456},{"group":"chatgpt 10x 号池","name":"GPT","rate":0.12`, 1)
+	rates, _, accepted := parseRetailPublicRates([]byte(mixed), now)
+	require.True(t, accepted)
+	require.Len(t, rates, 2)
+	require.Equal(t, "0.045454545454545456", rates[0].Multiplier)
+	require.Equal(t, "0.12", rates[1].Multiplier)
+	for _, rate := range []string{"0", "-0.1", "100.000000000000000001", "null", `"0.1"`, "1e99", "0.1234567890123456789", "{}"} {
 		t.Run("invalid_rate_"+rate, func(t *testing.T) {
 			rows, _, ok := parseRetailPublicRates([]byte(strings.Replace(valid, "0.05000001", rate, 1)), now)
 			require.False(t, ok)

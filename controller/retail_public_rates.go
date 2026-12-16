@@ -5,7 +5,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -16,7 +15,6 @@ import (
 	"github.com/QuantumNous/new-api/pkg/retailprice"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
-	"github.com/shopspring/decimal"
 )
 
 const retailPublicRatesURL = "https://aixingxing.pro/api/public/rates"
@@ -26,7 +24,6 @@ var retailPublicRatesClient = &http.Client{
 	// Only this public endpoint is trusted. Never follow a redirect to another host or internal service.
 	CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 }
-var retailPublicRateNumber = regexp.MustCompile(`^(0|[1-9][0-9]{0,2})(\.[0-9]{1,8})?$`)
 
 type retailPublicRate = retailprice.PublicRate
 
@@ -119,12 +116,8 @@ func parseRetailSiteRates(body []byte, fetchedAt time.Time, origin string) ([]re
 			return nil, 0, false
 		}
 		// Parse the JSON number as a decimal string; float64 rounding must never alter a supplier multiplier.
-		raw := strings.TrimSpace(string(group.Rate))
-		if !retailPublicRateNumber.MatchString(raw) {
-			return nil, 0, false
-		}
-		rate, err := decimal.NewFromString(raw)
-		if err != nil || !rate.IsPositive() || rate.GreaterThan(decimal.NewFromInt(100)) {
+		rate, err := retailprice.ProcurementMultiplier(strings.TrimSpace(string(group.Rate)))
+		if err != nil {
 			return nil, 0, false
 		}
 		seen[group.Group] = true

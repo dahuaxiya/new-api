@@ -2,6 +2,7 @@ package retailprice
 
 import (
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -41,6 +42,21 @@ type PublicRate struct {
 	Group      string `json:"group"`
 	Name       string `json:"name"`
 	Multiplier string `json:"multiplier"`
+}
+
+var procurementPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,2})(\.[0-9]{1,18})?$`)
+
+// ProcurementMultiplier 统一解析上游采购倍率。公开源可返回 18 位小数，不能先按金额精度舍入再比较成本。
+// 手工配置和钱包金额仍在各自的写入入口按原精度校验。
+func ProcurementMultiplier(raw string) (decimal.Decimal, error) {
+	if !procurementPattern.MatchString(raw) {
+		return decimal.Zero, ErrConfig
+	}
+	value, err := decimal.NewFromString(raw)
+	if err != nil || !value.IsPositive() || value.GreaterThan(decimal.NewFromInt(100)) {
+		return decimal.Zero, ErrConfig
+	}
+	return value, nil
 }
 
 // PublicRateSnapshot records both source publication and retrieval times for auditing.
@@ -118,7 +134,7 @@ func (b Book) ValidateBindings(now int64) error {
 	return validatePublicSnapshot(b.PublicRateSync.Snapshot, "https://aixingxing.pro/api/public/rates", now)
 }
 
-// validatePublicSnapshot 校验单一来源的完整报价，拒绝重复分组及不精确的金额。
+// validatePublicSnapshot 校验单一来源的完整报价，快照回读与抓取使用相同的采购倍率边界。
 func validatePublicSnapshot(snapshot *PublicRateSnapshot, source string, now int64) error {
 	if snapshot == nil {
 		return nil
@@ -128,8 +144,8 @@ func validatePublicSnapshot(snapshot *PublicRateSnapshot, source string, now int
 	}
 	groups := map[string]bool{}
 	for _, rate := range snapshot.Groups {
-		value, err := Amount(rate.Multiplier)
-		if !ValidBindingGroup(rate.Group) || groups[rate.Group] || err != nil || !value.IsPositive() || value.GreaterThan(decimal.NewFromInt(100)) {
+		_, err := ProcurementMultiplier(rate.Multiplier)
+		if !ValidBindingGroup(rate.Group) || groups[rate.Group] || err != nil {
 			return ErrConfig
 		}
 		groups[rate.Group] = true

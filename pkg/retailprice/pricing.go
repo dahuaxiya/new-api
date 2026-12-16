@@ -562,10 +562,10 @@ func (p KeyPolicy) Validate() error {
 	return nil
 }
 
-// SaleFactor includes receipts, fees and margin after the upstream cost buffer.
+// SaleFactor uses the exact procurement multiplier before applying receipts, fees, margin and buffer.
 // USD numeric-as-CNY and native CNY both use their numeric official coefficients exactly once.
 func (b Book) SaleFactor(multiplier string) (decimal.Decimal, error) {
-	u, err := Amount(multiplier)
+	u, err := ProcurementMultiplier(multiplier)
 	if err != nil {
 		return decimal.Zero, err
 	}
@@ -821,9 +821,10 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 				if factor.LessThanOrEqual(saleFactor) {
 					// 无锚点的历史组保留可用线路中最低的原始倍率供诊断。
 					if product.FixedSaleMultiplier != "" && product.RateSourceChannelID == 0 {
-						prior, _ := Amount(groupMultiplier)
-						current, _ := Amount(r.Multiplier)
-						if groupMultiplier == "" || current.LessThan(prior) {
+						// 两个倍率都已通过 SaleFactor 校验；首条线路还没有可比较的历史值。
+						prior, priorErr := ProcurementMultiplier(groupMultiplier)
+						current, _ := ProcurementMultiplier(r.Multiplier)
+						if priorErr != nil || current.LessThan(prior) {
 							groupMultiplier = r.Multiplier
 						}
 					}

@@ -56,6 +56,41 @@ func TestLegacyFollowQuote(t *testing.T) {
 	require.Equal(t, "1.222", q.SaleFactorText())
 }
 
+// TestPublicMultiplierPrecision 验证公开采购倍率经过快照读写后仍能精确比较成本，手工配置不扩精度。
+func TestPublicMultiplierPrecision(t *testing.T) {
+	const upstream = "0.045454545454545456"
+	const source = "https://aixingxing.pro/api/public/rates"
+	book, key := fixture(t)
+	product := &book.Products[0]
+	product.Public, product.BindingGroup, product.RateSourceChannelID = true, "local", 101
+	book.GroupBindings = []retailprice.GroupBinding{{LocalGroup: "local", ChannelID: 101, UpstreamGroup: "up"}}
+	book.RateSiteByChannel = map[int]int{101: 1}
+	book.SiteFeeds = map[int]retailprice.SiteRateFeed{1: {URL: source, Snapshot: &retailprice.PublicRateSnapshot{
+		Source: source, UpdatedAt: 1, FetchedAt: 1, Groups: []retailprice.PublicRate{{Group: "up", Multiplier: upstream}},
+	}}}
+	book.MarginBPS = 1000
+	raw, err := common.Marshal(book)
+	require.NoError(t, err)
+	var restored retailprice.Book
+	require.NoError(t, common.Unmarshal(raw, &restored))
+	require.NoError(t, restored.ValidateBindings(2))
+	quote, err := restored.MakeQuote(1, "default", key, "gpt-4o", 1, []int{101}, 2)
+	require.NoError(t, err)
+	require.Equal(t, upstream, quote.GroupMultiplier)
+	require.Equal(t, "0.051", quote.SaleFactorText())
+	// 如果先按八位小数截断采购成本，就会错误地放行这条亏损线路。
+	restored.Products[0].FollowSaleMultiplier = "0.05"
+	restored.SiteFeeds[1].Snapshot.Groups[0].Multiplier = "0.050000000000000001"
+	_, err = restored.MakeQuote(2, "default", key, "gpt-4o", 1, []int{101}, 2)
+	require.ErrorIs(t, err, retailprice.ErrExpired)
+	restored.SiteFeeds[1].Snapshot.Groups[0].Multiplier = upstream + "1"
+	require.ErrorIs(t, restored.ValidateBindings(2), retailprice.ErrConfig)
+	_, err = retailprice.Amount(upstream)
+	require.ErrorIs(t, err, retailprice.ErrConfig)
+	_, err = retailprice.FixedFactor(upstream)
+	require.ErrorIs(t, err, retailprice.ErrConfig)
+}
+
 // TestVideoQuoteFreezesBoundedUsage 验证视频选路、按秒预留及恢复报价的数量边界。
 func TestVideoQuoteFreezesBoundedUsage(t *testing.T) {
 	book, key := fixture(t)
