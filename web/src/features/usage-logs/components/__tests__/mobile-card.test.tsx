@@ -172,7 +172,9 @@ it.each([false, true])(
         },
       ],
     })
-    const button = screen.getByRole('button', { name: `Model: ${longName}` })
+    const button = screen.getByRole('button', {
+      name: `Filter: Model: ${longName}`,
+    })
     const modelText = within(button).getByText(longName)
     expect(modelText).toHaveClass(
       'line-clamp-2',
@@ -184,7 +186,9 @@ it.each([false, true])(
       'min-h-6',
       'py-px'
     )
-    button.focus()
+    screen
+      .getByRole('button', { name: `Copy to clipboard: Model: ${longName}` })
+      .focus()
     await user.keyboard('{Enter}')
     expect(copy).toHaveBeenCalledWith(longName)
     expect(
@@ -263,10 +267,29 @@ it.each([false, true])(
   }
 )
 
+/** 空摘要不能导致详情入口被隐藏，也不能将令牌挤进分组和用户所在行。 */
+it('keeps an independent details action and separates token from identity', async () => {
+  const user = userEvent.setup()
+  renderLogs({ logs: [{ ...log, other: '' }] })
+  const identity = screen
+    .getByText('正式用户')
+    .closest('[data-slot="log-identity"]')
+  expect(identity).toHaveTextContent('enterprise-production')
+  expect(identity).not.toHaveTextContent(log.token_name)
+  const details = screen.getByRole('button', {
+    name: 'Click to view full details',
+  })
+  expect(details).toHaveAttribute('data-empty-preview', 'true')
+  await user.click(details)
+  expect(await screen.findByRole('dialog')).toBeVisible()
+})
+
 it('retains the user avatar and model badge in the mobile summary', () => {
   renderLogs()
   expect(screen.getByText('正')).toBeVisible()
-  const modelButton = screen.getByRole('button', { name: `Model: ${longName}` })
+  const modelButton = screen.getByRole('button', {
+    name: `Filter: Model: ${longName}`,
+  })
   expect(modelButton.querySelector('[data-slot="status-badge"]')).not.toBeNull()
 })
 
@@ -339,7 +362,8 @@ it('shows loading placeholders without displaying stale log fields', () => {
   ).not.toBeInTheDocument()
 })
 
-it('shows the cache hit rate and filterable retail group without a multiplier', () => {
+/** 验证移动端在分组旁展示历史销售倍率，忽略旧的普通计费倍率。 */
+it('shows the recorded sale factor beside the filterable retail group', () => {
   renderLogs({
     logs: [
       {
@@ -349,13 +373,13 @@ it('shows the cache hit rate and filterable retail group without a multiplier', 
           cache_tokens: 300,
           retail_billing_status: 'settled',
           group_ratio: 0,
+          retail_charge_breakdown: { sale_factor: '0.3200' },
         }),
       },
     ],
   })
   expect(screen.getByText('Cache hit rate 25%')).toBeVisible()
-  expect(
-    screen.getByRole('button', { name: 'Filter: Group: retail' })
-  ).toBeVisible()
+  const group = screen.getByRole('button', { name: 'Filter: Group: retail' })
+  expect(within(group).getByText('×0.32')).toBeVisible()
   expect(screen.queryByText(/Group Ratio/)).not.toBeInTheDocument()
 })

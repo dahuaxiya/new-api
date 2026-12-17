@@ -51,6 +51,7 @@ interface UsageLogsMobileListProps<TData> {
   logCategory: LogCategory
 }
 
+/** 占位与对应卡片使用相同的内边距，避免数据到达时横向跳动。 */
 function UsageLogsMobileSkeleton(props: { separate: boolean }) {
   const { t } = useTranslation()
   return (
@@ -69,7 +70,7 @@ function UsageLogsMobileSkeleton(props: { separate: boolean }) {
           key={i}
           className={
             props.separate
-              ? 'border-border/60 bg-card space-y-2 rounded-xl border p-2.5'
+              ? 'border-border/60 bg-card space-y-2 rounded-xl border p-3'
               : 'border-border/40 space-y-2.5 border-b p-3 last:border-b-0'
           }
         >
@@ -236,6 +237,7 @@ function DrawingLogsCard<TData>({
   )
 }
 
+/** 按当前可见列构建卡片，通用日志和任务日志各自保留独立布局。 */
 export function UsageLogsMobileList<TData>({
   table,
   isLoading = false,
@@ -295,7 +297,7 @@ export function UsageLogsMobileList<TData>({
             key={row.id}
             className={cn(
               logCategory === 'common'
-                ? 'border-border/60 bg-card min-w-0 rounded-xl border p-2.5'
+                ? 'border-border/60 bg-card min-w-0 rounded-xl border p-3'
                 : 'border-border/40 border-b border-l-2 border-l-transparent p-3 transition-colors last:border-b-0',
               tintClass
             )}

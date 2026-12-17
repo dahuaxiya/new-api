@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import dayjs from 'dayjs'
 import { RefreshCw, Search, X } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
@@ -12,13 +12,13 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { searchUsers } from '@/features/users/api'
 import { useDebounce } from '@/hooks/use-debounce'
 import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import { LogsFilterCombobox } from './components/logs-filter-combobox'
+import { logUserOptions } from './lib/log-user-options'
 import {
   UsageCostLabel,
   UsageCostSummary,
@@ -50,46 +50,6 @@ const defaults: Filters = {
   user: '',
   start: '',
   end: '',
-}
-
-/** 下拉和直接回车共用一次用户查询，避免把昵称作为日志表中的登录名过滤。
- * @param identity 管理员身份，用于隔离缓存。
- * @param keyword 用户名或昵称片段，空串取首屏。
- * @return 以账号 ID 为键的显示信息及匹配总数，不能把第一页当作所有匹配。
- */
-function costUserOptions(identity: string, keyword: string) {
-  return queryOptions({
-    queryKey: ['usage-cost-users', identity, keyword],
-    queryFn: async () => {
-      const { data } = requireServerSuccess(
-        await searchUsers({ keyword, page_size: 20 })
-      )
-      const items = (data?.items ?? []).map((entry) => ({
-        id: String(entry.id),
-        name: entry.display_name?.trim() || entry.username,
-        username: entry.username,
-      }))
-      const counts = new Map<string, number>()
-      for (const account of items) {
-        counts.set(account.name, (counts.get(account.name) ?? 0) + 1)
-      }
-      const accounts = new Map<string, { label: string; hint: string }>()
-      for (const account of items) {
-        const { name, username, id } = account
-        // SSO 登录名是系统生成的；重名时才补充编号，避免把昵称当成唯一标识。
-        const hint =
-          name !== username && !username.startsWith('sso_') ? username : ''
-        accounts.set(id, {
-          label: counts.get(name) === 1 ? name : `${name} #${id}`,
-          hint,
-        })
-      }
-      return { accounts, total: data?.total ?? items.length }
-    },
-    staleTime: 15000,
-    gcTime: 0,
-    retry: false,
-  })
 }
 
 /** 查询已提交的筛选快照，不把正在编辑的输入框内容带进自动刷新。
@@ -147,7 +107,7 @@ export default function UsageCosts(props: {
   const typed = userLabel ? '' : draftUser.trim()
   const keyword = useDebounce(typed, 300)
   const users = useQuery({
-    ...costUserOptions(props.identity, keyword),
+    ...logUserOptions(props.identity, keyword),
     enabled: props.admin && lookup && keyword === typed,
   })
   // 防抖期间上一次的候选不属于当前输入，不能让回车选中旧账号。
@@ -228,7 +188,7 @@ export default function UsageCosts(props: {
     if (props.admin && next.user && !/^\d+$/.test(next.user)) {
       // 直接按回车可能早于防抖查询；只有唯一结果可以自动选中，不能猜测重名用户。
       const result = await client
-        .fetchQuery(costUserOptions(props.identity, next.user))
+        .fetchQuery(logUserOptions(props.identity, next.user))
         .catch(() => null)
       // 查询期间可能已编辑、重新提交或重置，迟到的响应不能覆盖后一次选择。
       if (

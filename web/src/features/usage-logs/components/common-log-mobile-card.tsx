@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { flexRender, type Cell } from '@tanstack/react-table'
-import { ChevronRight, KeyRound } from 'lucide-react'
+import { Eye, KeyRound } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -34,17 +34,14 @@ import {
 
 import type { UsageLog } from '../data/schema'
 import { formatModelName, logTokenName, parseLogOther } from '../lib/format'
-import {
-  isRetailLog,
-  logCacheHitRate,
-  recordedSettlement,
-} from '../lib/log-billing'
+import { logCacheHitRate, recordedSettlement } from '../lib/log-billing'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
   isTimingLogType,
 } from '../lib/utils'
 import { LogBreakdown } from './log-breakdown'
+import { LogBadgeFilter } from './log-filter-value'
 import { ModelBadge, ResponseModelDetails } from './model-badge'
 import { StreamTpsCell, TimingMetricsCell } from './timing-metrics-cell'
 import { useUsageLogsContext } from './usage-logs-provider'
@@ -58,8 +55,8 @@ type LogField = {
 }
 
 /**
- * Mobile summaries use tappable fields; desktop tooltip cells cannot reveal full text on touch.
- * Reasoning effort reuses the visible desktop cell so missing values and column preferences agree.
+ * 手机端点击令牌或模型直接筛选，独立图标保留触屏查看完整内容的入口。
+ * 分组和倍率复用桌面分组列，避免令牌行重复显示或使用另一套倍率规则。
  * @param props Recorded log and visible cells control the fields available on mobile.
  * @return Mobile log summary with cache rate and applicable group metadata.
  */
@@ -77,20 +74,8 @@ export function CommonLogMobileCard<TData>(props: {
   const timing = isTimingLogType(log.type)
   const model = formatModelName(log)
   const config = getLogTypeConfig(log.type)
-  const retail = isRetailLog(other)
   const cacheHitRate = logCacheHitRate(log, other)
   const groupCell = displayable ? props.cells.get('group') : undefined
-  const groupRatio =
-    other?.user_group_ratio != null && other.user_group_ratio !== -1
-      ? other.user_group_ratio
-      : other?.group_ratio
-  const showGroupRatio =
-    displayable &&
-    !retail &&
-    groupRatio != null &&
-    groupRatio !== 1 &&
-    Number.isFinite(groupRatio) &&
-    props.cells.has('token_name')
   const fields: Record<FieldName, LogField> = {
     model: {
       label: t('Model'),
@@ -146,11 +131,15 @@ export function CommonLogMobileCard<TData>(props: {
       cacheWrite > 0)
 
   return (
-    <div className='min-w-0 space-y-1.5 text-sm leading-5'>
-      <div className='flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2'>
+    <div className='relative flex min-w-0 flex-col gap-2 text-sm leading-5 has-[[data-empty-preview=true]]:[&>[data-slot=log-heading]]:pe-9'>
+      <div
+        data-slot='log-heading'
+        className='flex min-h-8 min-w-0 flex-wrap items-center gap-x-2 gap-y-1'
+      >
         {fields.model.visible && (
           <div className='min-w-0 flex-[1_1_7rem]'>
             <ModelBadge
+              createdAt={log.created_at}
               modelName={model.name}
               actualModel={model.actualModel}
               responseModel={model.responseModel}
@@ -235,11 +224,11 @@ export function CommonLogMobileCard<TData>(props: {
             </div>
           )}
       </div>
-      {(userCell ||
-        groupCell ||
-        visibleMetadata.length > 0 ||
-        showGroupRatio) && (
-        <div className='flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5'>
+      {(userCell || groupCell) && (
+        <div
+          data-slot='log-identity'
+          className='flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5'
+        >
           {/* Give each filter its natural width. A long name moves to the next line
               instead of losing all its space to the logo and multiplier in a half-width cell. */}
           {groupCell && (
@@ -252,18 +241,48 @@ export function CommonLogMobileCard<TData>(props: {
           )}
           {userCell &&
             flexRender(userCell.column.columnDef.cell, userCell.getContext())}
+        </div>
+      )}
+      {visibleMetadata.length > 0 && (
+        <div className='flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1'>
           {visibleMetadata.map((id) => {
             const field = fields[id]
-            let fieldContent = <span className='truncate'>{field.value}</span>
-            if (id === 'token') {
-              fieldContent = (
-                <StatusBadge
-                  label={field.value}
-                  copyable={false}
-                  icon={KeyRound}
-                  className='border-border/60 bg-muted/30 text-foreground max-w-full rounded-md border px-1.5 py-0.5 text-sm'
-                />
+            let fieldContent = <span className='min-w-0 py-1.5'>••••</span>
+            // 脱敏时不能把令牌名传入按钮的标题或无障碍标签。
+            if (context.sensitiveVisible) {
+              const inspect = (
+                <Button
+                  variant='ghost'
+                  aria-label={`${field.label}: ${field.value}`}
+                  aria-haspopup='dialog'
+                  onClick={() => setSelectedField(id)}
+                  className='text-foreground h-auto min-h-8 min-w-0 shrink justify-start px-0 py-1 text-left text-sm font-normal'
+                >
+                  {id === 'token' ? (
+                    <Eye className='text-muted-foreground mx-2 size-4' />
+                  ) : (
+                    <span className='truncate'>{field.value}</span>
+                  )}
+                </Button>
               )
+              fieldContent =
+                id === 'token' ? (
+                  <LogBadgeFilter
+                    field='token'
+                    value={log.token_name}
+                    createdAt={log.created_at}
+                    action={inspect}
+                  >
+                    <StatusBadge
+                      label={field.value}
+                      copyable={false}
+                      icon={KeyRound}
+                      className='text-foreground max-w-full px-1.5 py-0.5 text-sm'
+                    />
+                  </LogBadgeFilter>
+                ) : (
+                  inspect
+                )
             }
             return (
               <div
@@ -273,27 +292,10 @@ export function CommonLogMobileCard<TData>(props: {
                 <span className='text-muted-foreground max-w-[40%] shrink-0 text-xs [overflow-wrap:anywhere]'>
                   {field.label}
                 </span>
-                {context.sensitiveVisible ? (
-                  <Button
-                    variant='ghost'
-                    aria-label={`${field.label}: ${field.value}`}
-                    aria-haspopup='dialog'
-                    onClick={() => setSelectedField(id)}
-                    className='text-foreground h-auto min-h-8 min-w-0 flex-1 shrink justify-start px-0 py-1 text-left text-sm font-normal'
-                  >
-                    {fieldContent}
-                  </Button>
-                ) : (
-                  <span className='min-w-0 py-1.5'>••••</span>
-                )}
+                {fieldContent}
               </div>
             )
           })}
-          {showGroupRatio && (
-            <div className='text-muted-foreground w-full [overflow-wrap:anywhere]'>
-              {t('Group Ratio')}: {groupRatio}×
-            </div>
-          )}
         </div>
       )}
       {showTokens && (
@@ -328,16 +330,13 @@ export function CommonLogMobileCard<TData>(props: {
           )}
         </div>
       )}
+      {/* 仅收起没有摘要的底栏，仍由原按钮打开详情，避免整卡点击抢走快捷筛选。 */}
       {contentCell && (
-        <div className='relative min-w-0 border-t pt-2 [&_button]:min-h-8 [&_button]:w-full [&_button]:max-w-full [&_button]:pr-5 [&_button]:text-sm [&_button>span]:line-clamp-2 [&_button>span]:[overflow-wrap:anywhere] [&_button>span]:whitespace-normal'>
+        <div className='min-w-0 border-t pt-2 has-[[data-empty-preview]]:contents [&_[data-empty-preview]]:absolute [&_[data-empty-preview]]:end-0 [&_[data-empty-preview]]:top-0'>
           {flexRender(
             contentCell.column.columnDef.cell,
             contentCell.getContext()
           )}
-          <ChevronRight
-            aria-hidden='true'
-            className='text-primary pointer-events-none absolute top-4 right-0 size-4'
-          />
         </div>
       )}
       <Dialog

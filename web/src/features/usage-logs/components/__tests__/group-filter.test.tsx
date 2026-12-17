@@ -77,6 +77,9 @@ const usernameLog = usageLogSchema.parse({
   username: 'login-name',
   display_name: 'Display Name',
   token_name: 'example-token',
+  model_name: 'example-model',
+  request_id: 'req-XYZ',
+  upstream_request_id: 'upstream-ABC',
   group: 'sample-group',
   session_id: 'Case-Sensitive-Id',
 })
@@ -92,7 +95,9 @@ function UsernameFixture({ mobile }: { mobile: boolean }) {
     .getRowModel()
     .rows[0].getVisibleCells()
     .filter(({ column }) =>
-      ['group', 'user', 'token_name', 'content'].includes(column.id)
+      ['group', 'user', 'token_name', 'model_name', 'content'].includes(
+        column.id
+      )
     )
   return (
     <>
@@ -129,6 +134,36 @@ async function renderFilter(
   retail = false
 ) {
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url.startsWith('/api/user/search?')) {
+      const items = [
+        { id: 21, username: 'sso_21', display_name: '小林' },
+        { id: 22, username: 'sso_22', display_name: '小林' },
+      ]
+      return { data: { success: true, data: { items, total: 2 } } }
+    }
+    if (url === '/api/channel/search') {
+      const items = [{ id: 42, name: '华东线路' }]
+      return { data: { success: true, data: { items, total: 1 } } }
+    }
+    if (url.startsWith('/api/token/?')) {
+      const items = [{ name: 'personal-key' }]
+      return { data: { success: true, data: { items, total: 1 } } }
+    }
+    if (url === '/api/user/22/tokens') {
+      const items = [
+        {
+          id: 7,
+          name: 'editor',
+          key: 'masked',
+          status: 1,
+          hosting_seat_id: '',
+          created_time: 1,
+          accessed_time: 1,
+          expired_time: -1,
+        },
+      ]
+      return { data: { success: true, data: { items, total: 1 } } }
+    }
     if (url === '/api/retail/catalog') {
       return {
         data: {
@@ -478,6 +513,7 @@ it('keeps custom model searches usable when model choices fail to load', async (
   )
 })
 
+/** 装饰性品牌图标不应改变候选的读屏名称和排序。 */
 it('ranks model name prefixes and clears the input without resetting other filters', async () => {
   const router = await renderFilter(
     '/usage-logs/common?group=premium',
@@ -486,9 +522,12 @@ it('ranks model name prefixes and clears the input without resetting other filte
   )
   const input = screen.getByRole('combobox', { name: 'Model Name' })
   await userEvent.type(input, 'gpt')
-  expect(
-    screen.getAllByRole('option').map((option) => option.textContent)
-  ).toEqual(['gpt', 'gpt-6', 'a-gpt'])
+  const options = screen.getAllByRole('option')
+  expect(options).toHaveLength(3)
+  expect(options[0]).toHaveAccessibleName('gpt')
+  expect(options[1]).toHaveAccessibleName('gpt-6')
+  expect(within(options[1]).getAllByTitle('OpenAI').length).toBeGreaterThan(0)
+  expect(options[2]).toHaveAccessibleName('a-gpt')
   await userEvent.click(
     screen.getByRole('button', { name: 'Clear search: Model Name' })
   )
@@ -523,9 +562,10 @@ it('selects and applies a model inside the mobile filter drawer', async () => {
   )
 })
 
+/** 手填历史会话不要求当前页有候选，重置后清空草稿。 */
 it('shows the session ID filter and applies and resets it', async () => {
   const router = await renderFilter()
-  const input = screen.getByRole('textbox', { name: 'Session ID' })
+  const input = screen.getByRole('combobox', { name: 'Session ID' })
   await userEvent.type(input, 'session-example')
   await userEvent.click(screen.getByRole('button', { name: 'Search' }))
   await waitFor(() =>
@@ -538,6 +578,128 @@ it('shows the session ID filter and applies and resets it', async () => {
   await waitFor(() => expect(input).toHaveValue(''))
   expect(router.state.location.search).not.toHaveProperty('sessionId')
 })
+
+/** 同名用户靠编号区分，提交时仍用日志登录名和渠道数字编号。 */
+it('selects a nickname and channel name without submitting labels to logs', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'admin', role: 10 })
+  const router = await renderFilter()
+  const user = screen.getByRole('combobox', { name: 'Nickname or username' })
+  expect(
+    vi.mocked(api.get).mock.calls.some(([url]) => url.includes('/search'))
+  ).toBe(false)
+  await userEvent.type(user, '小林')
+  await userEvent.click(await screen.findByRole('option', { name: /小林 #22/ }))
+  expect(user).toHaveValue('小林 #22')
+  await userEvent.click(screen.getByRole('button', { name: /^Collapse/ }))
+  await userEvent.click(screen.getByRole('button', { name: /^Expand/ }))
+  expect(
+    screen.getByRole('combobox', { name: 'Nickname or username' })
+  ).toHaveValue('小林 #22')
+  await userEvent.type(
+    screen.getByRole('combobox', { name: 'Channel name or ID' }),
+    '华东'
+  )
+  await userEvent.click(await screen.findByRole('option', { name: /华东线路/ }))
+  expect(router.state.location.search).not.toHaveProperty('channel')
+  await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+  await waitFor(() =>
+    expect(router.state.location.search).toMatchObject({
+      username: 'sso_22',
+      channel: '42',
+      page: 1,
+    })
+  )
+  expect(
+    screen.getByRole('button', { name: 'Clear: Username' })
+  ).toHaveTextContent('小林 #22')
+  expect(
+    screen.getByRole('button', { name: 'Clear: Channel ID' })
+  ).toHaveTextContent('华东线路')
+})
+
+/** 选择账号后只提供该账号的令牌名，不将掩码或其他用户的令牌放入候选。 */
+it('limits token choices to the selected account even before applying the user filter', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'admin', role: 10 })
+  await renderFilter(undefined, undefined, undefined, 'desktop')
+  await userEvent.click(
+    screen.getByRole('combobox', { name: 'Nickname or username' })
+  )
+  await userEvent.click(await screen.findByRole('option', { name: /小林 #22/ }))
+  await userEvent.click(screen.getByRole('combobox', { name: 'Token Name' }))
+  expect(await screen.findByRole('option', { name: 'editor' })).toBeVisible()
+  expect(screen.queryByRole('option', { name: 'example-token' })).toBeNull()
+  expect(screen.queryByText('masked')).toBeNull()
+})
+
+/** 不把未选中的渠道文本转成 0，避免意外查询全部渠道。 */
+it('blocks unresolved channel text but accepts a historical numeric ID', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'admin', role: 10 })
+  const router = await renderFilter()
+  const channel = screen.getByRole('combobox', { name: 'Channel name or ID' })
+  await userEvent.type(channel, 'unknown{Enter}')
+  expect(router.state.location.search).toEqual({})
+  await userEvent.clear(channel)
+  await userEvent.type(channel, '789{Enter}')
+  await waitFor(() => expect(router.state.location.search.channel).toBe('789'))
+})
+
+/** 个人视图只取本人令牌名称，不能查询后台用户或渠道。 */
+it('offers personal token names without accessing admin directories', async () => {
+  useAuthStore.getState().auth.setUser({ id: 8, username: 'client', role: 1 })
+  const router = await renderFilter()
+  expect(
+    screen.queryByRole('combobox', { name: 'Nickname or username' })
+  ).toBeNull()
+  expect(
+    screen.queryByRole('combobox', { name: 'Channel name or ID' })
+  ).toBeNull()
+  await userEvent.click(screen.getByRole('combobox', { name: 'Token Name' }))
+  await userEvent.click(
+    await screen.findByRole('option', { name: 'personal-key' })
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+  await waitFor(() =>
+    expect(router.state.location.search.token).toBe('personal-key')
+  )
+  expect(
+    vi
+      .mocked(api.get)
+      .mock.calls.some(([url]) =>
+        /^\/api\/(user\/search|channel|user\/\d+\/tokens)/.test(url)
+      )
+  ).toBe(false)
+})
+
+/** 当前页中的历史值可直接选用，删除单个条件不清空其他筛选。 */
+it.each([
+  ['Session ID', 'sessionId', 'Case-Sensitive-Id'],
+  ['Request ID', 'requestId', 'req-XYZ'],
+  ['Upstream Request ID', 'upstreamRequestId', 'upstream-ABC'],
+  ['Token Name', 'token', 'example-token'],
+])(
+  'selects and removes a page suggestion for %s',
+  async (label, field, value) => {
+    const router = await renderFilter(
+      '/usage-logs/common?group=sample-group',
+      undefined,
+      undefined,
+      'desktop'
+    )
+    await userEvent.click(screen.getByRole('combobox', { name: label }))
+    await userEvent.click(await screen.findByRole('option', { name: value }))
+    await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await waitFor(() =>
+      expect(router.state.location.search).toHaveProperty(field, value)
+    )
+    await userEvent.click(
+      screen.getByRole('button', { name: `Clear: ${label}` })
+    )
+    await waitFor(() =>
+      expect(router.state.location.search).not.toHaveProperty(field)
+    )
+    expect(router.state.location.search.group).toBe('sample-group')
+  }
+)
 
 /** 跨日补结算仍按完整请求 ID 定位；再次点击搜索不能悄悄恢复今天的日期。 */
 it('keeps wallet request links date-free unless an explicit bound was selected', async () => {
@@ -623,6 +785,45 @@ it('switches from a historical request to its account logs by tapping the mobile
   expect(router.state.location.search).not.toHaveProperty('upstreamRequestId')
 })
 
+/** 点击名称直接提交原值，清除单项不影响同一批日志的其他条件。 */
+it.each(['desktop', 'mobile'] as const)(
+  'stacks token and model filters on the current group and date range (%s)',
+  async (layout) => {
+    const router = await renderFilter(
+      '/usage-logs/common?page=4&group=sample-group&startTime=123000&endTime=456000',
+      undefined,
+      undefined,
+      layout
+    )
+    await userEvent.click(screen.getByText('example-token'))
+    expect(router.state.location.search).toMatchObject({
+      token: 'example-token',
+      page: 1,
+    })
+    await userEvent.click(screen.getByText('example-model'))
+    expect(router.state.location.search).toMatchObject({
+      token: 'example-token',
+      model: 'example-model',
+      group: 'sample-group',
+      startTime: 123000,
+      endTime: 456000,
+    })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Clear: Model Name' })
+    )
+    expect(router.state.location.search).not.toHaveProperty('model')
+    expect(router.state.location.search.token).toBe('example-token')
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Clear: Token Name' })
+    )
+    expect(router.state.location.search).not.toHaveProperty('token')
+    expect(router.state.location.search.group).toBe('sample-group')
+    await userEvent.click(screen.getByRole('button', { name: 'Hide' }))
+    expect(screen.queryByRole('button', { name: /example-token/ })).toBeNull()
+  }
+)
+
 it.each(['desktop', 'mobile'] as const)(
   'keeps session IDs in details and stacks their filter with the group filter (%s)',
   async (layout) => {
@@ -655,7 +856,7 @@ it.each(['desktop', 'mobile'] as const)(
     expect(screen.getByRole('combobox', { name: 'Group' })).toHaveValue(
       'sample-group'
     )
-    expect(screen.getByRole('textbox', { name: 'Session ID' })).toHaveValue(
+    expect(screen.getByRole('combobox', { name: 'Session ID' })).toHaveValue(
       'Case-Sensitive-Id'
     )
     await userEvent.click(screen.getByRole('button', { name: 'Clear: Group' }))
@@ -671,9 +872,11 @@ it.each(['desktop', 'mobile'] as const)(
     expect(
       screen.getByRole('button', { name: 'Clear: Session ID' })
     ).not.toHaveTextContent('Case-Sensitive-Id')
-    expect(screen.getByRole('textbox', { name: 'Session ID' })).toHaveClass(
-      '[-webkit-text-security:disc]'
-    )
+    expect(
+      screen
+        .getByRole('combobox', { name: 'Session ID' })
+        .closest('[data-slot="input-group"]')
+    ).toHaveClass('[-webkit-text-security:disc]')
   }
 )
 

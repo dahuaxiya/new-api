@@ -34,8 +34,10 @@ import { cn } from '@/lib/utils'
 import { isResponseModelMismatch } from '../lib/response-model'
 import type { LogOtherData } from '../types'
 import { DetailRow } from './dialogs/log-detail-layout'
+import { LogBadgeFilter } from './log-filter-value'
 
 interface ModelBadgeProps {
+  createdAt?: number
   modelName: string
   actualModel?: string
   responseModel?: LogOtherData['response_model']
@@ -55,7 +57,7 @@ function ModelBadgeContent(props: ModelBadgeProps & { copyable: boolean }) {
       showDot={!provider?.icon}
       autoColor={provider?.icon ? undefined : props.modelName}
       className={cn(
-        'border-border/60 bg-muted/30 h-6 max-w-none gap-1.5 rounded-md border px-2 [font-family:var(--font-body)]',
+        'h-6 max-w-none gap-1.5 px-2 [font-family:var(--font-body)]',
         provider?.icon && 'text-foreground',
         props.wrapText && 'h-auto min-h-6 max-w-full py-px whitespace-normal',
         props.className
@@ -90,6 +92,11 @@ function ModelBadgeContent(props: ModelBadgeProps & { copyable: boolean }) {
   )
 }
 
+/**
+ * 日志行按请求模型筛选，上游映射和响应差异保留独立的详情入口。
+ * @param props 仅日志行传入 createdAt，独立展示时保留原有复制和详情行为。
+ * @return 模型标识及适用的操作。
+ */
 export function ModelBadge(props: ModelBadgeProps) {
   const { t } = useTranslation()
   const mismatch = isResponseModelMismatch(props.responseModel)
@@ -112,7 +119,12 @@ export function ModelBadge(props: ModelBadgeProps) {
             props.responseModel.requested_model))
     )
 
-  if (!hasDetails) {
+  // 接口把 % 当作通配符，不能用这类名称发起精确筛选。
+  const filterTime =
+    props.modelName.trim() && !props.modelName.includes('%')
+      ? props.createdAt
+      : undefined
+  if (!hasDetails && filterTime == null) {
     if (props.onInspect) {
       return (
         <CopyButton
@@ -129,9 +141,10 @@ export function ModelBadge(props: ModelBadgeProps) {
     return <ModelBadgeContent {...props} copyable />
   }
 
+  const badge = <ModelBadgeContent {...props} copyable={false} />
   const content = (
     <>
-      <ModelBadgeContent {...props} copyable={false} />
+      {filterTime == null && badge}
       {mismatch && (
         <StatusBadge
           icon={AlertTriangle}
@@ -140,7 +153,7 @@ export function ModelBadge(props: ModelBadgeProps) {
           copyable={false}
         />
       )}
-      {!mismatch && props.actualModel && (
+      {!mismatch && (
         <Route
           className='text-muted-foreground size-3 shrink-0'
           aria-hidden='true'
@@ -149,8 +162,9 @@ export function ModelBadge(props: ModelBadgeProps) {
     </>
   )
 
-  if (props.onInspect) {
-    return (
+  const details =
+    hasDetails &&
+    (props.onInspect ? (
       <Button
         variant='ghost'
         aria-label={modelLabel}
@@ -160,47 +174,56 @@ export function ModelBadge(props: ModelBadgeProps) {
       >
         {content}
       </Button>
-    )
-  }
+    ) : (
+      <Popover>
+        <PopoverTrigger
+          render={
+            <Button
+              variant='ghost'
+              aria-label={modelLabel}
+              className='h-auto max-w-full min-w-0 flex-wrap justify-start gap-1 p-0 font-normal'
+            />
+          }
+        >
+          {content}
+        </PopoverTrigger>
+        <PopoverContent className='w-96 max-w-[calc(100vw-2rem)]'>
+          {props.responseModel ? (
+            <ResponseModelDetails observation={props.responseModel} />
+          ) : (
+            <div className='space-y-2'>
+              <div className='flex items-start justify-between gap-3'>
+                <span className='text-muted-foreground text-xs'>
+                  {t('Request Model:')}
+                </span>
+                <span className='truncate font-mono text-xs font-medium'>
+                  {props.modelName}
+                </span>
+              </div>
+              <div className='flex items-start justify-between gap-3'>
+                <span className='text-muted-foreground text-xs'>
+                  {t('Actual Model:')}
+                </span>
+                <span className='truncate font-mono text-xs font-medium'>
+                  {props.actualModel}
+                </span>
+              </div>
+            </div>
+          )}
+        </PopoverContent>
+      </Popover>
+    ))
 
+  if (filterTime == null) return details
   return (
-    <Popover>
-      <PopoverTrigger
-        render={
-          <Button
-            variant='ghost'
-            aria-label={modelLabel}
-            className='h-auto max-w-full min-w-0 flex-wrap justify-start gap-1 p-0 font-normal'
-          />
-        }
-      >
-        {content}
-      </PopoverTrigger>
-      <PopoverContent className='w-96 max-w-[calc(100vw-2rem)]'>
-        {props.responseModel ? (
-          <ResponseModelDetails observation={props.responseModel} />
-        ) : (
-          <div className='space-y-2'>
-            <div className='flex items-start justify-between gap-3'>
-              <span className='text-muted-foreground text-xs'>
-                {t('Request Model:')}
-              </span>
-              <span className='truncate font-mono text-xs font-medium'>
-                {props.modelName}
-              </span>
-            </div>
-            <div className='flex items-start justify-between gap-3'>
-              <span className='text-muted-foreground text-xs'>
-                {t('Actual Model:')}
-              </span>
-              <span className='truncate font-mono text-xs font-medium'>
-                {props.actualModel}
-              </span>
-            </div>
-          </div>
-        )}
-      </PopoverContent>
-    </Popover>
+    <LogBadgeFilter
+      field='model'
+      value={props.modelName}
+      createdAt={filterTime}
+      action={details || undefined}
+    >
+      {badge}
+    </LogBadgeFilter>
   )
 }
 

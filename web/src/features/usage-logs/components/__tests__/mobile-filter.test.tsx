@@ -171,19 +171,26 @@ it('applies mobile drawer filters only when Search is pressed', async () => {
   )
 })
 
-it('keeps all quick actions visible without opening a menu', async () => {
+/** 常用操作直接可达，展开同一个面板即可找到导出和列设置。 */
+it('keeps search accessible and puts secondary actions in the expanded panel', async () => {
   await renderMobileFilter()
   const user = userEvent.setup()
-  for (const name of ['Hide', 'Filter', 'Search', 'Export', 'View']) {
+  for (const name of ['Hide', 'Filter', 'Search']) {
     expect(screen.getByRole('button', { name })).toBeVisible()
   }
-  expect(screen.queryByRole('button', { name: 'More' })).not.toBeInTheDocument()
+  for (const name of ['Export', 'View']) {
+    expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
+  }
   await user.click(screen.getByRole('button', { name: 'Hide' }))
   expect(screen.getByRole('button', { name: 'Show' })).toBeVisible()
   screen.getByRole('button', { name: 'Show' }).focus()
-  for (const name of ['Filter', 'Search', 'Export', 'View']) {
+  for (const name of ['Filter', 'Search']) {
     await user.tab()
     expect(screen.getByRole('button', { name })).toHaveFocus()
+  }
+  await user.click(screen.getByRole('button', { name: 'Expand' }))
+  for (const name of ['Export', 'View']) {
+    expect(screen.getByRole('button', { name })).toBeVisible()
   }
 })
 
@@ -253,7 +260,8 @@ it('places the end action between Search and View on desktop', () => {
   expect(names.slice(-4)).toEqual(['Reset', 'Search', 'Export', 'View'])
 })
 
-it('collapses only date and statistics while keeping the right-hand quick actions visible', async () => {
+/** 收起日期和统计时不影响查询及隐私切换。 */
+it('keeps the primary actions visible when collapsing the panel', async () => {
   await renderMobileFilter()
   const user = userEvent.setup()
   expect(screen.queryByText('Usage')).not.toBeInTheDocument()
@@ -271,7 +279,7 @@ it('collapses only date and statistics while keeping the right-hand quick action
   expect(screen.queryByRole('button', { name: date })).not.toBeInTheDocument()
   expect(screen.queryByText('Usage')).not.toBeInTheDocument()
   const actions = screen.getByRole('group', { name: 'Actions' })
-  for (const name of ['Hide', 'Filter', 'Search', 'Export', 'View']) {
+  for (const name of ['Hide', 'Filter', 'Search']) {
     expect(within(actions).getByRole('button', { name })).toBeVisible()
   }
   expect(

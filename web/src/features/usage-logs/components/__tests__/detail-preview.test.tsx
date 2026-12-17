@@ -193,7 +193,9 @@ test('keeps log details open when the parent refreshes with unchanged data', asy
   const { rerender } = render(<DetailPreview other={other} isAdmin />, {
     wrapper,
   })
-  fireEvent.click(screen.getByRole('button', { name: 'Per-call · $0.25' }))
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Click to view full details' })
+  )
   expect(await screen.findByRole('dialog')).toBeVisible()
   rerender(<DetailPreview other={other} isAdmin />)
   expect(screen.getByRole('dialog')).toBeVisible()
@@ -248,13 +250,19 @@ test.each([
     other: { model_price: 0, group_ratio: 1 },
     expected: 'Group Ratio 1x',
   },
-  { name: 'missing price fallback', other: {}, expected: '—' },
 ])('$name stays visible without a plugin counter', ({ other, expected }) => {
   const preview = renderPreview({
     ...other,
     admin_info: { task_plugin: plugin },
   })
   expect(preview.textContent).toBe(expected)
+})
+
+/** 未记录价格时不显示虚构金额，用户仍可通过按钮查看完整日志。 */
+test('keeps the full details action when the price preview is missing', () => {
+  const preview = renderPreview({ admin_info: { task_plugin: plugin } })
+  expect(preview).toHaveAccessibleName('Click to view full details')
+  expect(preview).not.toHaveTextContent('$')
 })
 
 test.each([
@@ -334,8 +342,8 @@ test.each([false, true])(
     )
     await act(() => i18n.changeLanguage('zh'))
     expect(
-      screen.getByRole('button', { name: '动态计费 · 特殊计费表达式' })
-    ).toBeVisible()
+      screen.getByRole('button', { name: '点击查看详细信息' })
+    ).toHaveTextContent('动态计费 · 特殊计费表达式')
   }
 )
 
@@ -483,7 +491,9 @@ test('task log prices use localized unit labels from pricing metadata', async ()
   expect(preview).toHaveTextContent('images · images $0.25/image')
   await act(() => i18n.changeLanguage('zh-CN'))
   expect(
-    screen.getByRole('button', { name: /images · images/ })
+    screen.getByRole('button', {
+      name: /查看详细信息|Click to view full details/,
+    })
   ).toHaveTextContent('images · images $0.25/张')
 })
 
@@ -608,20 +618,21 @@ test('shows cache-only input hit rate in the desktop token cell', () => {
   expect(screen.getByText('Cache hit rate 100%')).toBeVisible()
 })
 
-test('shows the recorded retail group as a filter without a multiplier', () => {
+/** 分组列只显示本次结算倍率，零售凭据缺失时不回退到旧计费字段。 */
+test.each([
+  { other: { group_ratio: 1, user_group_ratio: -1 }, expected: '×1' },
+  { other: { group_ratio: 2, user_group_ratio: 0 }, expected: '×0' },
+  { other: { group_ratio: 0.325 }, expected: '×0.325' },
+  {
+    other: { retail_billing_status: 'settled', group_ratio: 0 },
+    expected: '—',
+  },
+])('shows the recorded group factor $expected', ({ other, expected }) => {
   render(
     <I18nextProvider i18n={i18n}>
       <QueryClientProvider client={client}>
         <UsageLogsProvider>
-          <DetailPreview
-            isAdmin
-            column='group'
-            other={{
-              retail_billing_status: 'settled',
-              group: 'retail',
-              group_ratio: 0,
-            }}
-          />
+          <DetailPreview isAdmin column='group' other={other} />
         </UsageLogsProvider>
       </QueryClientProvider>
     </I18nextProvider>
@@ -629,5 +640,6 @@ test('shows the recorded retail group as a filter without a multiplier', () => {
   expect(
     screen.getByRole('button', { name: 'Filter: Group: default' })
   ).toBeVisible()
-  expect(screen.queryByText('0')).not.toBeInTheDocument()
+  expect(screen.getByText(expected)).toBeVisible()
+  if (expected === '—') expect(screen.queryByText(/×/)).not.toBeInTheDocument()
 })

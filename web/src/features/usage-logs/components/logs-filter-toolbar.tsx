@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { Table } from '@tanstack/react-table'
-import { ChevronDown, Loader2 } from 'lucide-react'
+import { ChevronDown, ListFilter, Loader2 } from 'lucide-react'
 import { useState, type ComponentProps, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -44,6 +44,7 @@ interface LogsFilterToolbarProps<TData> {
   table: Table<TData>
   primaryFilters: ReactNode
   advancedFilters?: ReactNode
+  defaultAdvancedOpen?: boolean
   compactMobile?: boolean
   mobilePinnedFilters?: ReactNode
   mobileFilters?: ReactNode
@@ -56,6 +57,7 @@ interface LogsFilterToolbarProps<TData> {
   hasAdvancedActiveFilters?: boolean
   advancedFilterCount?: number
   searchLoading?: boolean
+  searchDisabled?: boolean
   onReset: () => void
   onSearch: () => void
   className?: string
@@ -98,7 +100,9 @@ export function LogsFilterInput(props: ComponentProps<typeof Input>) {
  */
 export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
   const { t } = useTranslation()
-  const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [advancedOpen, setAdvancedOpen] = useState(
+    props.defaultAdvancedOpen ?? false
+  )
   const [localDrawerOpen, setLocalDrawerOpen] = useState(false)
   const mobileFiltersOpen = props.mobileDrawer?.open ?? localDrawerOpen
   const setMobileFiltersOpen =
@@ -149,6 +153,13 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
   ) : null
 
   if (isMobile && props.mobilePinnedFilters != null) {
+    // 通用日志在现有折叠区收纳低频操作，其他日志仍使用原来的常驻按钮。
+    const secondaryActions = (
+      <>
+        {props.actionEnd}
+        <DataTableViewOptions table={props.table} />
+      </>
+    )
     return (
       <Drawer open={mobileFiltersOpen} onOpenChange={setMobileFiltersOpen}>
         <DataTableMobileFilterPanel
@@ -161,15 +172,17 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
               <DrawerTrigger asChild>
                 <Button
                   type='button'
-                  variant='ghost'
+                  variant={props.compactMobile ? 'outline' : 'ghost'}
                   aria-label={t('Filter')}
                   className={cn(
                     'text-muted-foreground hover:text-foreground gap-1 px-2',
-                    props.compactMobile && 'min-h-9 gap-1.5',
+                    props.compactMobile &&
+                      'text-foreground min-h-9 gap-1.5 px-3',
                     activeMobileFilterCount > 0 &&
                       'text-primary hover:text-primary'
                   )}
                 >
+                  {props.compactMobile && <ListFilter aria-hidden='true' />}
                   {t('Filter')}
                   {activeMobileFilterCount > 0 && (
                     <Badge
@@ -186,22 +199,26 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
               <Button
                 type='button'
                 onClick={props.onSearch}
-                disabled={props.searchLoading}
+                disabled={props.searchLoading || props.searchDisabled}
                 aria-busy={props.searchLoading}
               >
                 {props.searchLoading && <Loader2 className='animate-spin' />}
                 {t('Search')}
               </Button>
-              {props.actionEnd}
-              <DataTableViewOptions table={props.table} />
+              {!props.compactMobile && secondaryActions}
             </>
           }
         >
           {props.compactMobile ? (
             <div className='flex min-w-0 flex-col gap-2.5'>
-              {props.stats}
               <div className='w-full min-w-0 [&_button]:min-h-9'>
                 {props.mobilePinnedFilters}
+              </div>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                {props.stats}
+                <div className='ms-auto flex items-center gap-2 [&_button]:min-h-9'>
+                  {secondaryActions}
+                </div>
               </div>
             </div>
           ) : (
@@ -240,7 +257,7 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
               <Button
                 type='button'
                 onClick={handleMobileSearch}
-                disabled={props.searchLoading}
+                disabled={props.searchLoading || props.searchDisabled}
               >
                 {props.searchLoading && <Loader2 className='animate-spin' />}
                 {t('Search')}
@@ -291,7 +308,7 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
           <Button
             type='button'
             onClick={props.onSearch}
-            disabled={props.searchLoading}
+            disabled={props.searchLoading || props.searchDisabled}
           >
             {props.searchLoading && <Loader2 className='animate-spin' />}
             {t('Search')}

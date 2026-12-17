@@ -17,12 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { ColumnDef } from '@tanstack/react-table'
-import { GitBranch, Sparkles, KeyRound } from 'lucide-react'
+import { ChevronRight, GitBranch, Sparkles, KeyRound } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import {
   Popover,
   PopoverContent,
@@ -85,7 +87,11 @@ import type { LogOtherData } from '../../types'
 import { DetailsDialog } from '../dialogs/details-dialog'
 import { LogBreakdown } from '../log-breakdown'
 import { LogCostDisplay } from '../log-cost-display'
-import { LogFilterValue, LogMetadataFilter } from '../log-filter-value'
+import {
+  LogBadgeFilter,
+  LogFilterValue,
+  LogMetadataFilter,
+} from '../log-filter-value'
 import { ModelBadge } from '../model-badge'
 import { StudioLogArtifact } from '../studio-log-artifact'
 import { TimingMetricsCell, StreamTpsCell } from '../timing-metrics-cell'
@@ -104,18 +110,25 @@ function formatRatioCompact(ratio: number | undefined): string {
     : ratio.toFixed(4).replace(/\.?0+$/, '')
 }
 
+/**
+ * 读取普通日志结算时使用的倍率，零售日志由分组组件单独读取销售凭据。
+ * @param other 该条日志的历史计费信息。
+ * @return 专属倍率优先，保留真实的零倍率和原价，缺失时不推算。
+ */
 function getGroupRatio(other: LogOtherData | null): number | null {
+  if (isRetailLog(other)) return null
+  // -1 表示未设置专属倍率，不能把 0 也当作未设置。
   const userGroupRatio = other?.user_group_ratio
   if (
     userGroupRatio != null &&
-    userGroupRatio !== -1 &&
+    userGroupRatio >= 0 &&
     Number.isFinite(userGroupRatio)
   ) {
     return userGroupRatio
   }
 
   const groupRatio = other?.group_ratio
-  if (groupRatio != null && groupRatio !== 1 && Number.isFinite(groupRatio)) {
+  if (groupRatio != null && groupRatio >= 0 && Number.isFinite(groupRatio)) {
     return groupRatio
   }
 
@@ -424,45 +437,62 @@ export function useCommonLogsColumns(
           return value.includes(String(row.original.type))
         },
         enableHiding: false,
-        size: 180,
+        size: 160,
       },
     ]
 
     columns.push({
       accessorKey: 'group',
       header: t('Group'),
-      size: 160,
+      size: 112,
       /**
        * 桌面和手机共用此单元格，只有列表接口能精确查询的分组才可点击。
        * @param row 当前记录，分组优先取日志主字段。
-       * @return 分组筛选入口、旧分组文本或空值占位。
+       * @return 分组和结算倍率同排展示、脱敏，不受令牌列显隐影响。
        */
       cell: function GroupCell({ row }) {
         const { sensitiveVisible } = useUsageLogsContext()
         const log = row.original
         if (!isDisplayableLogType(log.type)) return null
-        if (log.group) {
-          return (
-            <LogMetadataFilter
-              field='group'
-              other={parseLogOther(log.other)}
-              value={log.group}
-              createdAt={log.created_at}
-              visible={sensitiveVisible}
-              inlineLabel
-            />
-          )
-        }
-        // 历史备注中的分组不参与接口筛选，也不能用来推断零售日志的分组。
         const other = parseLogOther(log.other)
+        // 历史备注中的分组不参与接口筛选，也不能用来推断零售日志的分组。
         const legacyGroup = !isRetailLog(other) && other?.group
-        if (!legacyGroup) {
+        const groupRatio = getGroupRatio(other)
+        if (!log.group && !legacyGroup && groupRatio == null) {
           return <span className='text-muted-foreground'>—</span>
         }
+        if (!sensitiveVisible) return <span>••••</span>
+        // 桌面表格已有横向滚动区，让分组列随内容扩宽，不把倍率挤到第二行。
         return (
-          <span className='text-muted-foreground block truncate text-xs'>
-            {sensitiveVisible ? legacyGroup : '••••'}
-          </span>
+          <div className='flex min-w-0 items-center gap-1 sm:w-max'>
+            {log.group ? (
+              <LogMetadataFilter
+                field='group'
+                other={other}
+                value={log.group}
+                createdAt={log.created_at}
+                visible
+                inlineLabel
+              />
+            ) : (
+              <span className='text-muted-foreground truncate text-xs'>
+                {legacyGroup || '—'}
+              </span>
+            )}
+            {groupRatio != null && (
+              <Badge
+                variant='secondary'
+                className='h-5 rounded-md px-1.5 py-0 text-[11px] leading-none font-normal tabular-nums'
+                title={
+                  other?.user_group_ratio === groupRatio
+                    ? t('User Exclusive Ratio')
+                    : t('Group Ratio')
+                }
+              >
+                ×{groupRatio}
+              </Badge>
+            )}
+          </div>
         )
       },
     })
@@ -632,6 +662,7 @@ export function useCommonLogsColumns(
         {
           id: 'user',
           header: t('User'),
+          size: 82,
           accessorFn: (row) => row.display_name,
           /**
            * 管理员可按日志中记录的登录名筛选；头像独立保留按用户 ID 打开资料的入口。
@@ -695,6 +726,7 @@ export function useCommonLogsColumns(
     columns.push({
       accessorKey: 'token_name',
       header: t('Token'),
+      /** 仅明文状态允许操作，系统令牌即使显示译名也按日志原名查询。 */
       cell: function TokenNameCell({ row }) {
         const { sensitiveVisible } = useUsageLogsContext()
         const log = row.original
@@ -702,26 +734,29 @@ export function useCommonLogsColumns(
 
         const tokenName = logTokenName(log, t)
 
-        const other = parseLogOther(log.other)
-        const displayName = sensitiveVisible ? tokenName : '••••'
-        const groupRatio = isRetailLog(other) ? null : getGroupRatio(other)
-
         return (
           <div className='flex max-w-[200px] flex-col gap-0.5'>
-            {tokenName && (
+            {tokenName && !sensitiveVisible && <span>••••</span>}
+            {tokenName && sensitiveVisible && (
               <TooltipProvider delay={300}>
                 <Tooltip>
                   <TooltipTrigger render={<div className='max-w-full' />}>
-                    <StatusBadge
-                      label={displayName}
-                      icon={KeyRound}
-                      copyText={sensitiveVisible ? log.token_name : undefined}
-                      size='sm'
-                      showDot={false}
-                      className='border-border/60 bg-muted/30 text-foreground h-6 max-w-full gap-1.5 overflow-hidden rounded-md border px-2 py-0.5 [font-family:var(--font-body)]'
-                    />
+                    <LogBadgeFilter
+                      field='token'
+                      value={log.token_name}
+                      createdAt={log.created_at}
+                    >
+                      <StatusBadge
+                        label={tokenName}
+                        icon={KeyRound}
+                        copyable={false}
+                        size='sm'
+                        showDot={false}
+                        className='text-foreground h-6 max-w-full gap-1.5 overflow-hidden px-2 py-0.5 [font-family:var(--font-body)]'
+                      />
+                    </LogBadgeFilter>
                   </TooltipTrigger>
-                  {sensitiveVisible && tokenName.length > 16 && (
+                  {tokenName.length > 16 && (
                     <TooltipContent side='top' className='max-w-xs break-all'>
                       {tokenName}
                     </TooltipContent>
@@ -729,20 +764,17 @@ export function useCommonLogsColumns(
                 </Tooltip>
               </TooltipProvider>
             )}
-            {groupRatio != null && (
-              <span className='text-muted-foreground text-xs tabular-nums'>
-                {formatRatioCompact(groupRatio)}x
-              </span>
-            )}
           </div>
         )
       },
-      size: 160,
+      size: 122,
     })
     columns.push(
       {
         accessorKey: 'model_name',
         header: t('Model'),
+        size: 180,
+        /** 传递日志时间，确保从历史请求切换到模型筛选时仍能找到这笔请求。 */
         cell: function ModelCell({ row }) {
           const log = row.original
           if (!isDisplayableLogType(log.type)) return null
@@ -752,6 +784,7 @@ export function useCommonLogsColumns(
           return (
             <div className='flex w-fit flex-col gap-0.5'>
               <ModelBadge
+                createdAt={log.created_at}
                 modelName={modelInfo.name}
                 actualModel={modelInfo.actualModel}
                 responseModel={modelInfo.responseModel}
@@ -787,12 +820,13 @@ export function useCommonLogsColumns(
             />
           )
         },
-        size: 120,
+        size: 80,
         enableSorting: false,
       },
       {
         accessorKey: 'is_stream',
         header: t('Stream'),
+        size: 64,
         cell: ({ row }) => {
           const log = row.original
           if (!isTimingLogType(log.type)) return null
@@ -819,6 +853,7 @@ export function useCommonLogsColumns(
       {
         accessorKey: 'prompt_tokens',
         header: t('Tokens', { context: 'usage' }),
+        size: 140,
         cell: ({ row }) => {
           const log = row.original
           if (!isDisplayableLogType(log.type)) return null
@@ -884,6 +919,7 @@ export function useCommonLogsColumns(
       {
         accessorKey: 'quota',
         header: t('Cost'),
+        size: 82,
         cell: ({ row }) => {
           const log = row.original
           if (!isDisplayableLogType(log.type)) return null
@@ -904,6 +940,9 @@ export function useCommonLogsColumns(
       {
         accessorKey: 'use_time',
         header: t('Timing'),
+        // 列宽会累加为表格最小宽度；为首字和总耗时保留空间，不靠隐藏数字压缩表格。
+        size: 116,
+        minSize: 110,
         cell: ({ row }) => {
           const log = row.original
           if (!isTimingLogType(log.type)) return null
@@ -913,6 +952,8 @@ export function useCommonLogsColumns(
 
           return (
             <TimingMetricsCell
+              // 自动表格布局会压缩列定义的宽度。内容加两侧各 8px 内边距，至少保留 110px。
+              className='min-w-[94px]'
               useTimeSec={useTime}
               completionTokens={log.completion_tokens}
               frtMs={other?.frt}
@@ -925,6 +966,11 @@ export function useCommonLogsColumns(
       {
         accessorKey: 'content',
         header: t('Details'),
+        /**
+         * 桌面只显示统一的详情箭头；手机卡片有摘要时仍可在底部展示。
+         * @param row 当前日志记录；摘要不影响详情按钮是否可用。
+         * @return 详情入口、弹窗和符合访问条件的附件入口。
+         */
         cell: function DetailsCell({ row }) {
           const { t, i18n } = useTranslation()
           const [dialogOpen, setDialogOpen] = useState(false)
@@ -958,9 +1004,8 @@ export function useCommonLogsColumns(
           } else if (primary?.danger) {
             primaryTextClass = 'text-red-600 dark:text-red-400'
           }
-          let detailPreview = (
-            <span className='text-muted-foreground/40'>—</span>
-          )
+          const emptyPreview = !primary && !log.content
+          let detailPreview = null
           if (primary) {
             detailPreview = (
               <span
@@ -987,14 +1032,29 @@ export function useCommonLogsColumns(
 
           return (
             <>
-              <button
+              <Button
                 type='button'
-                className='group flex max-w-[200px] items-center gap-1 text-left text-xs'
+                variant='ghost'
+                size='icon'
+                data-empty-preview={emptyPreview || undefined}
+                aria-label={t('Click to view full details')}
+                aria-haspopup='dialog'
+                className={cn(
+                  'group text-primary hover:bg-primary/10 hover:text-primary rounded-md',
+                  !emptyPreview &&
+                    'max-sm:h-auto max-sm:min-h-8 max-sm:w-full max-sm:justify-between max-sm:px-0 max-sm:text-left'
+                )}
                 onClick={() => setDialogOpen(true)}
                 title={t('Click to view full details')}
               >
-                {detailPreview}
-              </button>
+                {/* 桌面窄列不再显示会被截断的摘要；手机有空间时保留最多两行。 */}
+                {detailPreview && (
+                  <span className='line-clamp-2 min-w-0 [overflow-wrap:anywhere] whitespace-normal sm:hidden'>
+                    {detailPreview}
+                  </span>
+                )}
+                <ChevronRight aria-hidden='true' className='size-4' />
+              </Button>
               <DetailsDialog
                 log={log}
                 isAdmin={isAdmin}
@@ -1006,7 +1066,7 @@ export function useCommonLogsColumns(
             </>
           )
         },
-        size: 180,
+        size: 56,
         maxSize: 200,
       }
     )

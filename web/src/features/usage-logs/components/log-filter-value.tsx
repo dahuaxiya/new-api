@@ -21,6 +21,7 @@ import { Fingerprint, Layers2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { CopyButton } from '@/components/copy-button'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
@@ -34,7 +35,7 @@ import { RetailLogGroup, recordedGroupFactor } from './retail-log-group'
  * @return 可用键盘操作的快捷筛选按钮。
  */
 export function LogFilterValue(props: {
-  field: 'username' | 'group' | 'sessionId'
+  field: 'username' | 'group' | 'sessionId' | 'token' | 'model'
   value: string
   createdAt: number
   label: string
@@ -94,6 +95,43 @@ export function LogFilterValue(props: {
 }
 
 /**
+ * 名称用于筛选，旁边的按钮保留复制或查看详情，避免嵌套按钮触发两种操作。
+ * @param props value 使用日志原值，children 只负责显示，不能再拦截点击或复制。
+ * @return 列表和手机卡片共用的操作区，仅用于允许显示的值。
+ */
+export function LogBadgeFilter(props: {
+  field: 'token' | 'model'
+  value: string
+  createdAt: number
+  children: ReactNode
+  action?: ReactNode
+}) {
+  const { t } = useTranslation()
+  const label = props.field === 'token' ? t('Token') : t('Model')
+  return (
+    <div className='flex max-w-full min-w-0 items-center gap-1'>
+      <LogFilterValue
+        field={props.field}
+        value={props.value}
+        createdAt={props.createdAt}
+        label={`${t('Filter')}: ${label}: ${props.value}`}
+        className='hover:bg-primary/10 self-center rounded-md p-0 max-sm:min-h-8'
+      >
+        {props.children}
+      </LogFilterValue>
+      {props.action ?? (
+        <CopyButton
+          value={props.value}
+          aria-label={`${t('Copy to clipboard')}: ${label}: ${props.value}`}
+          className='text-muted-foreground size-6 max-sm:size-8'
+          iconClassName='size-3.5'
+        />
+      )}
+    </div>
+  )
+}
+
+/**
  * 在列表和详情展示可精确定位的分组或会话值；脱敏时不生成带原值的按钮。
  * @param props value 必须来自日志主字段，历史备注里的分组仅能作为静态文本单独展示。
  * @return 筛选入口、脱敏占位或空值。
@@ -112,6 +150,8 @@ export function LogMetadataFilter(props: {
   if (!props.visible) return <span>••••</span>
   const fieldLabel = props.field === 'group' ? t('Group') : t('Session ID')
   const Icon = props.field === 'group' ? Layers2 : Fingerprint
+  const retailGroup =
+    props.field === 'group' && isRetailLog(props.other ?? null)
   return (
     <LogFilterValue
       {...props}
@@ -120,11 +160,11 @@ export function LogMetadataFilter(props: {
       className={cn(
         'text-muted-foreground hover:text-primary hover:bg-primary/10 gap-1.5 px-1.5 py-0.5 text-xs',
         props.inlineLabel
-          ? 'bg-muted/60 w-fit max-sm:min-h-8'
+          ? 'text-foreground w-fit px-0.5 hover:underline max-sm:min-h-8'
           : 'h-auto items-baseline whitespace-normal'
       )}
     >
-      {props.field === 'group' && isRetailLog(props.other ?? null) ? (
+      {retailGroup ? (
         <RetailLogGroup
           name={props.value}
           factor={recordedGroupFactor(props.other ?? null)}

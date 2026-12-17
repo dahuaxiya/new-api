@@ -110,11 +110,11 @@ export function LogCostDisplay(props: LogCostDisplayProps) {
     <TooltipProvider>
       <div className='inline-flex w-fit items-center gap-1.5'>
         <StatusBadge
-          type='badge'
+          type='text'
           variant='neutral'
           size='lg'
           copyable={false}
-          className='border-border/80 bg-muted/60 text-foreground rounded-md border font-semibold tabular-nums'
+          className='text-foreground gap-1 font-mono text-sm font-semibold tabular-nums'
         >
           {source ? (
             <Tooltip>

@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQueryClient, useIsFetching, useQuery } from '@tanstack/react-query'
 import { useNavigate, getRouteApi } from '@tanstack/react-router'
 import type { Table } from '@tanstack/react-table'
-import { Eye, EyeOff, Fingerprint, ListFilter, X } from 'lucide-react'
+import { Eye, EyeOff, ListFilter, X } from 'lucide-react'
 import { useState, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -42,21 +42,25 @@ import { groupSaleFactor } from '@/features/channels/retail-pricing-api'
 import { getGroups } from '@/features/users/api'
 import { useMediaQuery } from '@/hooks'
 import { getUserModels, getUserGroups } from '@/lib/api'
+import { formatTimestampToDate } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { LOG_TYPE_ALL_VALUE, LOG_TYPE_FILTERS } from '../constants'
+import type { UsageLog } from '../data/schema'
 import { buildSearchParams } from '../lib/filter'
 import { commonLogTimeRange, getDefaultTimeRange } from '../lib/utils'
 import type { CommonLogFilters } from '../types'
+import { UsageCostLabel } from '../usage-cost-table'
+import {
+  CommonLogDirectoryFilters,
+  type LogDirectoryChoice,
+} from './common-log-directory-filters'
 import { CommonLogsStats } from './common-logs-stats'
 import { CompactDateTimeRangePicker } from './compact-date-time-range-picker'
 import { ExportLogsDialog } from './dialogs/export-logs-dialog'
 import { LogsFilterCombobox } from './logs-filter-combobox'
-import {
-  LogsFilterField,
-  LogsFilterInput,
-  LogsFilterToolbar,
-} from './logs-filter-toolbar'
+import { LogsFilterField, LogsFilterToolbar } from './logs-filter-toolbar'
 import { RetailLogGroup, useRetailLogCatalog } from './retail-log-group'
 import { useLogsViewScope, useUsageLogsContext } from './usage-logs-provider'
 
@@ -120,9 +124,9 @@ interface CommonLogsFilterBarProps<TData> {
   table: Table<TData>
 }
 
-/** Edit log filters locally, including historical model names, until search is applied.
- * @param props Table rows provide model choices alongside the caller's available models.
- * @return Shared desktop toolbar and mobile filter drawer.
+/** 在草稿中组合多个条件，选择候选不立即重查日志。
+ * @param props 当前页日志同时提供历史名称和请求标识，不为下拉扫描全量日志。
+ * @return 桌面工具栏和移动抽屉共用的筛选控件。
  */
 export function CommonLogsFilterBar<TData>(
   props: CommonLogsFilterBarProps<TData>
@@ -133,6 +137,10 @@ export function CommonLogsFilterBar<TData>(
   const queryClient = useQueryClient()
   const searchParams = route.useSearch()
   const { isAdminView: isAdmin } = useLogsViewScope()
+  const viewer = useAuthStore((state) => state.auth.user?.id)
+  const identity = useAuthStore(
+    (state) => `${state.auth.user?.id}:${state.auth.session?.sid}:${isAdmin}`
+  )
   const { retail, catalog } = useRetailLogCatalog()
   const { sensitiveVisible, setSensitiveVisible } = useUsageLogsContext()
   const fetchingLogs = useIsFetching({ queryKey: ['logs'] })
@@ -153,9 +161,13 @@ export function CommonLogsFilterBar<TData>(
   })
   // Include models on the current page so retired models can still be chosen from historical logs.
   const modelRows = props.table.getCoreRowModel().rows
+  const logs = useMemo(
+    () => modelRows.map((row) => row.original as Partial<UsageLog>),
+    [modelRows]
+  )
   const modelOptions = useMemo(() => {
-    const modelNames = modelRows
-      .map((row) => (row.original as { model_name?: string }).model_name)
+    const modelNames = logs
+      .map((log) => log.model_name)
       .filter(
         (name): name is string => typeof name === 'string' && name.length > 0
       )
@@ -165,12 +177,12 @@ export function CommonLogsFilterBar<TData>(
         ...(Array.isArray(models?.data) ? [...models.data].sort() : []),
       ]),
     ]
-  }, [models, modelRows])
+  }, [models, logs])
   const groupOptions = useMemo(() => {
     if (retail) {
       // The catalog lists available choices; receipts also cover withdrawn groups.
-      const historical = modelRows
-        .map((row) => (row.original as { group?: string }).group)
+      const historical = logs
+        .map((log) => log.group)
         .filter((name): name is string => !!name)
       return [
         ...new Set([
@@ -183,7 +195,7 @@ export function CommonLogsFilterBar<TData>(
       ? (adminGroups?.data ?? [])
       : Object.keys(userGroups?.data ?? {})
     return groups.filter((group) => group !== 'auto').sort()
-  }, [retail, catalog.data, modelRows, isAdmin, adminGroups, userGroups])
+  }, [retail, catalog.data, logs, isAdmin, adminGroups, userGroups])
 
   const searchState = useMemo<CommonLogDraft>(() => {
     const sourceValues = {
@@ -203,21 +215,23 @@ export function CommonLogsFilterBar<TData>(
     const filters: CommonLogFilters = {
       startTime: start,
       endTime: end,
-      channel: searchParams.channel || undefined,
+      channel: isAdmin ? searchParams.channel || undefined : undefined,
       model: searchParams.model || undefined,
       token: searchParams.token || undefined,
       group: searchParams.group || undefined,
-      username: searchParams.username || undefined,
+      username: isAdmin ? searchParams.username || undefined : undefined,
       sessionId: searchParams.sessionId || undefined,
       requestId: searchParams.requestId || undefined,
       upstreamRequestId: searchParams.upstreamRequestId || undefined,
     }
     return {
-      sourceKey: buildSearchSourceKey(sourceValues),
+      sourceKey: identity + buildSearchSourceKey(sourceValues),
       filters,
       logType: getLogTypeValue(searchParams.type),
     }
   }, [
+    identity,
+    isAdmin,
     searchParams.startTime,
     searchParams.endTime,
     searchParams.channel,
@@ -231,11 +245,24 @@ export function CommonLogsFilterBar<TData>(
     searchParams.type,
   ])
   const [drawerOpen, setDrawerOpen] = useState(false)
+  // 收起高级条件或关闭移动抽屉会卸载输入框；保留本次会话的显示名，不把昵称写入 URL。
+  const [selection, setSelection] = useState<{
+    identity: string
+    username?: LogDirectoryChoice
+    channel?: LogDirectoryChoice
+  }>({ identity })
+  const selected = selection.identity === identity ? selection : { identity }
   const [draft, setDraft] = useState<CommonLogDraft>(() => searchState)
   const activeDraft =
     draft.sourceKey === searchState.sourceKey ? draft : searchState
   const filters = activeDraft.filters
   const logType = activeDraft.logType
+  // 非数字渠道名会被日志 API 转为 0（不限渠道），必须先选中候选或输入合法编号。
+  const invalidChannel = Boolean(
+    filters.channel &&
+    (!/^[1-9]\d*$/.test(filters.channel) ||
+      !Number.isSafeInteger(Number(filters.channel)))
+  )
 
   const handleChange = useCallback(
     (field: keyof CommonLogFilters, value: Date | string | undefined) => {
@@ -254,6 +281,7 @@ export function CommonLogsFilterBar<TData>(
 
   const handleApply = useCallback(
     (nextFilters: CommonLogFilters = filters) => {
+      if (invalidChannel) return
       setDrawerOpen(false)
       const filterParams = buildSearchParams(nextFilters, 'common')
       navigate({
@@ -268,10 +296,11 @@ export function CommonLogsFilterBar<TData>(
       queryClient.invalidateQueries({ queryKey: ['logs'] })
       queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
     },
-    [filters, logType, navigate, queryClient]
+    [filters, invalidChannel, logType, navigate, queryClient]
   )
 
   const handleReset = useCallback(() => {
+    setSelection({ identity })
     const { start, end } = getDefaultTimeRange()
     const resetFilters: CommonLogFilters = { startTime: start, endTime: end }
     const resetSearch = {
@@ -280,7 +309,7 @@ export function CommonLogsFilterBar<TData>(
       endTime: end.getTime(),
     }
     setDraft({
-      sourceKey: buildSearchSourceKey(resetSearch),
+      sourceKey: identity + buildSearchSourceKey(resetSearch),
       filters: resetFilters,
       logType: LOG_TYPE_ALL_VALUE,
     })
@@ -295,20 +324,7 @@ export function CommonLogsFilterBar<TData>(
     })
     queryClient.invalidateQueries({ queryKey: ['logs'] })
     queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
-  }, [navigate, queryClient])
-
-  const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent) => {
-      if (
-        e.key === 'Enter' &&
-        !e.nativeEvent.isComposing &&
-        e.keyCode !== 229
-      ) {
-        handleApply()
-      }
-    },
-    [handleApply]
-  )
+  }, [identity, navigate, queryClient])
 
   const hasExpandedFilters =
     !!filters.token ||
@@ -332,9 +348,6 @@ export function CommonLogsFilterBar<TData>(
     filters.requestId,
     filters.upstreamRequestId,
   ].filter(Boolean).length
-  const sensitiveInputClass = sensitiveVisible
-    ? undefined
-    : '[-webkit-text-security:disc]'
   const logTypeItems = useMemo(
     () =>
       LOG_TYPE_FILTERS.map((type) => ({
@@ -390,6 +403,7 @@ export function CommonLogsFilterBar<TData>(
     <LogsFilterField>
       <LogsFilterCombobox
         options={modelOptions}
+        renderOption={(name) => <UsageCostLabel field='model' name={name} />}
         label={t('Model Name')}
         emptyText={t(
           'No model found. Enter a model name to search historical logs.'
@@ -401,6 +415,7 @@ export function CommonLogsFilterBar<TData>(
       />
     </LogsFilterField>
   )
+  const loadingGroups = isAdmin ? loadingAdminGroups : loadingUserGroups
   const groupFilter = (
     <LogsFilterField>
       <LogsFilterCombobox
@@ -428,13 +443,7 @@ export function CommonLogsFilterBar<TData>(
         label={t('Group')}
         emptyText={t('No group found.')}
         value={filters.group ?? ''}
-        loading={
-          retail
-            ? catalog.isFetching
-            : isAdmin
-              ? loadingAdminGroups
-              : loadingUserGroups
-        }
+        loading={retail ? catalog.isFetching : loadingGroups}
         masked={!sensitiveVisible}
         onChange={(value) => handleChange('group', value)}
         onSearch={(group) => handleApply({ ...filters, group })}
@@ -514,86 +523,103 @@ export function CommonLogsFilterBar<TData>(
       </Select>
     </LogsFilterField>
   )
-  const sessionFilter = (
-    <LogsFilterField>
-      <div className='relative'>
-        <Fingerprint
-          aria-hidden='true'
-          className='text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2'
+  /** 同一会话只展示一次，附带时间和模型，便于不用背 ID 也能辨认请求。 */
+  function idFilter(field: 'sessionId' | 'requestId' | 'upstreamRequestId') {
+    const [column, label] = (
+      {
+        sessionId: ['session_id', t('Session ID')],
+        requestId: ['request_id', t('Request ID')],
+        upstreamRequestId: ['upstream_request_id', t('Upstream Request ID')],
+      } as const
+    )[field]
+    const entries = new Map<string, Partial<UsageLog>>()
+    for (const log of logs) {
+      const value = log[column]
+      if (typeof value === 'string' && value && !entries.has(value)) {
+        entries.set(value, log)
+      }
+    }
+    return (
+      <LogsFilterField>
+        <LogsFilterCombobox
+          label={label}
+          value={filters[field] ?? ''}
+          masked={!sensitiveVisible}
+          options={[...entries.keys()]}
+          emptyText={t('No suggestions. You can still type a value.')}
+          renderOption={(value) => {
+            const log = entries.get(value)
+            return (
+              <span className='grid min-w-0 gap-0.5'>
+                <span className='text-muted-foreground truncate text-xs'>
+                  {log?.created_at && formatTimestampToDate(log.created_at)}{' '}
+                  {log?.model_name}
+                </span>
+                <span className='font-mono text-xs [overflow-wrap:anywhere]'>
+                  {value}
+                </span>
+              </span>
+            )
+          }}
+          onChange={(value) => handleChange(field, value)}
+          onSearch={(value) => handleApply({ ...filters, [field]: value })}
         />
-        <LogsFilterInput
-          aria-label={t('Session ID')}
-          placeholder={t('Session ID')}
-          className={`pl-8 ${sensitiveInputClass ?? ''}`}
-          value={filters.sessionId || ''}
-          onChange={(e) => handleChange('sessionId', e.target.value)}
-          onKeyDown={handleKeyDown}
-        />
-      </div>
-    </LogsFilterField>
-  )
+      </LogsFilterField>
+    )
+  }
+  const sessionFilter = idFilter('sessionId')
   const advancedFilters = (
     <>
-      <LogsFilterField>
-        <LogsFilterInput
-          placeholder={t('Token Name')}
-          className={sensitiveInputClass}
-          value={filters.token || ''}
-          onChange={(e) => handleChange('token', e.target.value)}
-          onKeyDown={handleKeyDown}
-        />
-      </LogsFilterField>
-      {isAdmin && (
-        <LogsFilterField>
-          <LogsFilterInput
-            placeholder={t('Username')}
-            className={sensitiveInputClass}
-            value={filters.username || ''}
-            onChange={(e) => handleChange('username', e.target.value)}
-            onKeyDown={handleKeyDown}
-          />
-        </LogsFilterField>
-      )}
-      {isAdmin && (
-        <LogsFilterField>
-          <LogsFilterInput
-            placeholder={t('Channel ID')}
-            value={filters.channel || ''}
-            onChange={(e) => handleChange('channel', e.target.value)}
-            onKeyDown={handleKeyDown}
-          />
-        </LogsFilterField>
-      )}
-      <LogsFilterField>
-        <LogsFilterInput
-          placeholder={t('Request ID')}
-          value={filters.requestId || ''}
-          onChange={(e) => handleChange('requestId', e.target.value)}
-          onKeyDown={handleKeyDown}
-        />
-      </LogsFilterField>
-      <LogsFilterField>
-        <LogsFilterInput
-          placeholder={t('Upstream Request ID')}
-          value={filters.upstreamRequestId || ''}
-          onChange={(e) => handleChange('upstreamRequestId', e.target.value)}
-          onKeyDown={handleKeyDown}
-        />
-      </LogsFilterField>
+      <CommonLogDirectoryFilters
+        key={identity}
+        identity={identity}
+        viewer={viewer}
+        selected={selected}
+        admin={isAdmin}
+        masked={!sensitiveVisible}
+        logs={logs}
+        filters={filters}
+        invalidChannel={invalidChannel}
+        onChange={(field, value, choice) => {
+          if (field !== 'token') setSelection({ ...selected, [field]: choice })
+          handleChange(field, value)
+        }}
+        onSearch={() => handleApply()}
+      />
+      {idFilter('requestId')}
+      {idFilter('upstreamRequestId')}
     </>
   )
 
   const appliedFilters = (
-    ['model', 'username', 'group', 'sessionId'] as const
+    [
+      'model',
+      'username',
+      'group',
+      'sessionId',
+      'token',
+      'channel',
+      'requestId',
+      'upstreamRequestId',
+    ] as const
   ).map((field) => {
     const value = searchParams[field]
-    if (!value || (field === 'username' && !isAdmin)) return null
-    const displayValue = sensitiveVisible || field === 'model' ? value : '••••'
+    if (!value || (!isAdmin && (field === 'username' || field === 'channel'))) {
+      return null
+    }
+    const choice =
+      field === 'username' || field === 'channel' ? selected[field] : undefined
+    const name = choice?.value === value ? choice.label : value
+    const displayValue = sensitiveVisible || field === 'model' ? name : '••••'
     const label = {
       model: t('Model Name'),
       username: t('Username'),
       group: t('Group'),
       sessionId: t('Session ID'),
+      token: t('Token Name'),
+      channel: t('Channel ID'),
+      requestId: t('Request ID'),
+      upstreamRequestId: t('Upstream Request ID'),
     }[field]
     return (
       <Button
@@ -601,7 +627,7 @@ export function CommonLogsFilterBar<TData>(
         type='button'
         variant='outline'
         size='sm'
-        className='bg-background hover:border-primary/35 hover:bg-primary/5 group h-auto min-h-7 max-w-full gap-1.5 rounded-full py-1 ps-2.5 pe-1.5 text-xs max-sm:min-h-8'
+        className='border-primary/40 bg-primary/8 text-primary hover:border-primary/60 hover:bg-primary/15 hover:text-primary group h-auto min-h-7 max-w-full gap-1.5 rounded-full py-1 ps-2.5 pe-1.5 text-xs max-sm:min-h-8'
         title={`${t('Clear')}: ${label}: ${displayValue}`}
         aria-label={`${t('Clear')}: ${label}`}
         onClick={() => {
@@ -625,10 +651,7 @@ export function CommonLogsFilterBar<TData>(
         >
           {displayValue}
         </span>
-        <X
-          aria-hidden='true'
-          className='text-muted-foreground group-hover:text-primary size-3'
-        />
+        <X aria-hidden='true' className='size-3' />
       </Button>
     )
   })
@@ -637,9 +660,11 @@ export function CommonLogsFilterBar<TData>(
     <>
       <LogsFilterToolbar
         table={props.table}
+        defaultAdvancedOpen
+        searchDisabled={invalidChannel}
         compactMobile
         mobileDrawer={{ open: drawerOpen, onOpenChange: setDrawerOpen }}
-        stats={statsBar}
+        stats={isMobile ? statsBar : undefined}
         actionStart={sensitiveToggle}
         actionEnd={<ExportLogsDialog />}
         primaryFilters={
@@ -677,16 +702,20 @@ export function CommonLogsFilterBar<TData>(
         searchLoading={fetchingLogs > 0}
         onReset={handleReset}
       />
-      {appliedFilters.some(Boolean) && (
-        <div
-          role='group'
-          aria-label={t('Filters')}
-          className='border-primary/30 bg-primary/[0.035] mt-2 flex flex-wrap items-center gap-1.5 rounded-e-lg border-s-2 px-2.5 py-1.5'
-        >
-          <ListFilter className='text-primary me-1 size-4' aria-hidden='true' />
-          {appliedFilters}
-        </div>
-      )}
+      {/* 汇总和标签反映已提交的查询，不与上方尚未提交的输入混在一起。 */}
+      <div className='flex flex-wrap items-center justify-between gap-x-4 gap-y-2 empty:hidden'>
+        {appliedFilters.some(Boolean) && (
+          <div
+            role='group'
+            aria-label={t('Filters')}
+            className='flex min-w-0 flex-wrap items-center gap-1.5'
+          >
+            <ListFilter className='text-primary size-4' aria-hidden='true' />
+            {appliedFilters}
+          </div>
+        )}
+        {!isMobile && statsBar}
+      </div>
     </>
   )
 }

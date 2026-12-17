@@ -167,7 +167,8 @@ describe('log cost display', () => {
     expect(screen.queryByRole('img')).not.toBeInTheDocument()
   })
 
-  test('keeps a large amount unabridged in a single-line cost bubble', () => {
+  /** 费用去掉边框后仍要完整显示大额数字和扣费来源。 */
+  test('keeps a large amount unabridged in a single line', () => {
     const rendered = renderCost({
       quota: 2147483647,
       other: { billing_source: 'subscription' },
@@ -178,8 +179,7 @@ describe('log cost display', () => {
     expect(amount).toBeVisible()
     expect(amount).toHaveClass('whitespace-nowrap')
     expect(amount.closest('[data-slot="status-badge"]')).toHaveClass(
-      'border',
-      'rounded-md',
+      'font-mono',
       'tabular-nums'
     )
     expect(rendered.container.firstElementChild).toHaveClass('inline-flex')

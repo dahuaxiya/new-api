@@ -23,7 +23,6 @@ import { useTranslation } from 'react-i18next'
 import { Skeleton } from '@/components/ui/skeleton'
 import { formatUsageLogQuota } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
-import { cn } from '@/lib/utils'
 
 import { getLogStats, getUserLogStats } from '../api'
 import { DEFAULT_LOG_STATS } from '../constants'
@@ -32,14 +31,10 @@ import { useLogsViewScope, useUsageLogsContext } from './usage-logs-provider'
 
 const route = getRouteApi('/_authenticated/usage-logs/$section')
 
-function StatBadge(props: {
-  label: string
-  value: string | number
-  accent: string
-}) {
+/** 并排显示同一查询口径的指标，用分隔线区分数值，不与筛选按钮争夺视觉焦点。 */
+function StatBadge(props: { label: string; value: string | number }) {
   return (
-    <span className='border-border/60 bg-muted/25 inline-flex h-7 items-center gap-2 rounded-md border px-2.5 text-xs shadow-xs'>
-      <span className={cn('h-3.5 w-0.5 rounded-full', props.accent)} />
+    <span className='inline-flex items-baseline gap-1.5 px-3 text-xs first:ps-0 last:pe-0'>
       <span className='text-muted-foreground'>{props.label}</span>
       <span className='text-foreground/85 font-mono font-semibold tabular-nums'>
         {props.value}
@@ -85,33 +80,24 @@ export function CommonLogsStats() {
   if (exactRequest) return null
   if (isLoading) {
     return (
-      <div className='flex items-center gap-2'>
-        <Skeleton className='h-7 w-[150px] rounded-md' />
-        <Skeleton className='h-7 w-[100px] rounded-md' />
-        <Skeleton className='h-7 w-[120px] rounded-md' />
+      <div className='flex h-7 max-w-full items-center gap-2'>
+        <Skeleton className='h-4 w-24' />
+        <Skeleton className='h-4 w-16' />
+        <Skeleton className='h-4 w-16' />
       </div>
     )
   }
 
   return (
-    <div className='flex flex-wrap items-center gap-2'>
+    <div className='flex min-h-7 flex-wrap items-center divide-x'>
       <StatBadge
         label={t('Usage')}
         value={
           sensitiveVisible ? formatUsageLogQuota(stats?.quota || 0) : '••••'
         }
-        accent='bg-sky-500/70'
       />
-      <StatBadge
-        label={t('RPM')}
-        value={stats?.rpm || 0}
-        accent='bg-rose-500/65'
-      />
-      <StatBadge
-        label={t('TPM')}
-        value={stats?.tpm || 0}
-        accent='bg-slate-400/70'
-      />
+      <StatBadge label={t('RPM')} value={stats?.rpm || 0} />
+      <StatBadge label={t('TPM')} value={stats?.tpm || 0} />
     </div>
   )
 }
