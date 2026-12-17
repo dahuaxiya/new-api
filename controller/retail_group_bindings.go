@@ -69,6 +69,16 @@ func GetRetailGroupBindings(c *gin.Context) {
 	}
 	slices.Sort(groups)
 	choices := retailTariffChoices(book)
+	// 已上架组沿用目录顺序，其余账号组保留字母顺序。绑定数据本身仍按原顺序保存。
+	var published []string
+	for _, p := range book.OrderedProducts() {
+		if p.Public && !slices.Contains(published, p.BindingGroup) {
+			published = append(published, p.BindingGroup)
+		}
+	}
+	groups = append(published, slices.DeleteFunc(groups, func(name string) bool {
+		return slices.Contains(published, name)
+	})...)
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{
 		"binding_names":        model.RetailBindingNames(book),
 		"model_tariff_choices": choices, "inventory_keys": keys,

@@ -85,7 +85,7 @@ func retailCredentialInventory(tx *gorm.DB, state RetailPriceState) (RetailCrede
 	if err != nil {
 		return inventory, book, err
 	}
-	inventory = RetailCredentialInventory{Targets: targets, Version: state.Version, Stamp: credentialMAC(payload), Channels: channels, Groups: book.RegisteredGroups(), Products: book.Products, Bindings: book.GroupBindings}
+	inventory = RetailCredentialInventory{Targets: targets, Version: state.Version, Stamp: credentialMAC(payload), Channels: channels, Groups: book.RegisteredGroups(), Products: book.OrderedProducts(), Bindings: book.GroupBindings}
 	return inventory, book, nil
 }
 

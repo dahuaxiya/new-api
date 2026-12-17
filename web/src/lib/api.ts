@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { sortGroupNamesByModelType } from '@/lib/group-order'
 import { api } from '@/lib/http-client'
 import { authRequestOptions, authResult } from '@/lib/secure-verification'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -63,7 +64,17 @@ export async function getUserGroups(): Promise<{
   data?: Record<string, { desc: string; ratio: number | string }>
 }> {
   const res = await api.get('/api/user/self/groups')
-  return res.data
+  const data = res.data
+  if (!data?.success || !data.data || typeof data.data !== 'object') {
+    return data
+  }
+  const orderedData = Object.fromEntries(
+    sortGroupNamesByModelType(Object.keys(data.data)).map((group) => [
+      group,
+      data.data[group],
+    ])
+  )
+  return { ...data, data: orderedData }
 }
 
 // ============================================================================

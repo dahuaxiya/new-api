@@ -42,6 +42,7 @@ func SetApiRouter(router *gin.Engine) {
 		retailAdmin.GET("/pricing", controller.GetRetailPricingAdmin)
 		retailAdmin.GET("/model-token-limits", controller.GetRetailModelTokenLimits)
 		retailAdmin.PUT("/model-token-limits", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("retail-pricing"), controller.PutRetailModelTokenLimits)
+		retailAdmin.PUT("/pricing/group-order", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("retail-pricing"), controller.PutRetailGroupOrder)
 		retailAdmin.GET("/pricing/public-rates", middleware.UserCriticalRateLimit("retail-public-rates"), controller.GetRetailPublicRates)
 		retailAdmin.PUT("/pricing/site-rates", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("retail-pricing"), controller.PutRetailSiteRates)
 		retailAdmin.GET("/pricing/group-bindings", controller.GetRetailGroupBindings)

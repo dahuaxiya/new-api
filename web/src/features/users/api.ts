@@ -20,6 +20,7 @@ import type { AxiosRequestConfig } from 'axios'
 
 import type { PermissionCatalog } from '@/lib/admin-permissions'
 import { api } from '@/lib/api'
+import { sortGroupNamesByModelType } from '@/lib/group-order'
 import type { CustomOAuthBinding } from '@/lib/oauth'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -229,7 +230,11 @@ export async function getGroups(): Promise<
   ApiResponse<string[]> & { retail_supply_group?: string }
 > {
   const res = await api.get('/api/group/')
-  return res.data
+  const data = res.data
+  if (!data?.success || !Array.isArray(data.data)) {
+    return data
+  }
+  return { ...data, data: sortGroupNamesByModelType(data.data) }
 }
 
 /**

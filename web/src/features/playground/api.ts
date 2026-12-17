@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
+import { sortGroupNamesByModelType } from '@/lib/group-order'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { API_ENDPOINTS } from './constants'
@@ -79,10 +80,13 @@ export async function getUserGroups(): Promise<GroupOption[]> {
   >
 
   // label is for button display (name only); desc is for dropdown content
-  return Object.entries(groupData).map(([group, info]) => ({
-    label: group,
-    value: group,
-    ratio: info.ratio,
-    desc: info.desc,
-  }))
+  return sortGroupNamesByModelType(Object.keys(groupData)).map((group) => {
+    const info = groupData[group]
+    return {
+      label: group,
+      value: group,
+      ratio: info.ratio,
+      desc: info.desc,
+    }
+  })
 }

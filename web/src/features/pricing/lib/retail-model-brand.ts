@@ -16,6 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { RetailPriceBook } from '@/features/channels/retail-pricing-api'
+import { getLobeIconNames } from '@/lib/lobe-icon'
+
+const iconNames = new Set(getLobeIconNames())
 const brands = [
   [/^(gpt-|chatgpt-|o[134](?:-|$)|codex-)/i, 'OpenAI', 'OpenAI'],
   [/^claude-/i, 'Anthropic', 'Claude.Color'],
@@ -33,4 +37,29 @@ const brands = [
  */
 export function retailModelBrand(model: string) {
   return brands.find(([pattern]) => pattern.test(model))
+}
+
+/** 手选只接受当前安装的图标。混合、空组或存在未知模型时不猜测厂商。 */
+export function retailGroupIcon(
+  models: string[],
+  override?: string
+): string | undefined {
+  if (override && iconNames.has(override)) return override
+  const vendors = new Set(models.map((name) => retailModelBrand(name)?.[1]))
+  return vendors.size === 1 ? vendors.values().next().value : undefined
+}
+
+/** 后台的线路映射以价表 ID 为键。值是上游别名，不能用于识别厂商。 */
+export function configuredGroupIcon(
+  product: RetailPriceBook['products'][number],
+  book?: RetailPriceBook,
+  automatic = false
+) {
+  const names = new Map(
+    book?.models?.map((model) => [model.id, model.official_model])
+  )
+  const models = (product.routes ?? []).flatMap((route) =>
+    Object.keys(route.models ?? {}).map((id) => names.get(id) ?? '')
+  )
+  return retailGroupIcon(models, automatic ? undefined : product.icon)
 }

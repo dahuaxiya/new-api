@@ -45,14 +45,15 @@ func TestParseRetailAvailability(t *testing.T) {
 // TestProjectRetailAvailability 验证公开内容只含本站分组和状态，且暂停线路和非来源站线路不参与判定。
 func TestProjectRetailAvailability(t *testing.T) {
 	book := retailprice.Book{
-		CredentialGroups: map[int]string{1: "upstream-a", 2: "upstream-b", 3: "upstream-b", 4: "upstream-b", 5: "upstream-a"},
+		CredentialGroups:  map[int]string{1: "upstream-a", 2: "upstream-b", 3: "upstream-b", 4: "upstream-b", 5: "upstream-a"},
+		GroupDisplayOrder: []string{"gemini", "gpt"},
 		Products: []retailprice.Product{
-			{Public: true, BindingGroup: "gpt-normal", Routes: []retailprice.Route{
+			{ID: "gpt", Public: true, BindingGroup: "gpt-normal", Routes: []retailprice.Route{
 				{ChannelID: 1, Models: map[string]string{"alias-1": "remote-a"}},
 				{ChannelID: 5, Models: map[string]string{"alias-1": "remote-a"}},
 			}},
 			{Public: true, BindingGroup: "gpt-normal", Routes: []retailprice.Route{{ChannelID: 2, Models: map[string]string{"alias-2": "remote-b"}}}},
-			{Public: true, BindingGroup: "gemini-ultra", Routes: []retailprice.Route{{ChannelID: 3, Models: map[string]string{"alias-2": "remote-b"}}, {ChannelID: 4, Models: map[string]string{"alias-2": "remote-b"}}}},
+			{ID: "gemini", Public: true, BindingGroup: "gemini-ultra", Routes: []retailprice.Route{{ChannelID: 3, Models: map[string]string{"alias-2": "remote-b"}}, {ChannelID: 4, Models: map[string]string{"alias-2": "remote-b"}}}},
 			{BindingGroup: "private-group", Routes: []retailprice.Route{{ChannelID: 1, Models: map[string]string{"alias-1": "remote-a"}}}},
 		},
 	}

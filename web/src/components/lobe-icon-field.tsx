@@ -23,6 +23,61 @@ import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { getLobeIcon, getLobeIconNames } from '@/lib/lobe-icon'
 
+/** 模型和分组共用本地图库，只有模型编辑器支持自由输入高级图标键。 */
+function useLobeIconOptions(colorLabel?: string) {
+  return useMemo(
+    () =>
+      getLobeIconNames().map((name) => ({
+        value: name,
+        // 展示名称可以本地化，提交和按原键搜索仍使用图库里的稳定标识。
+        label:
+          colorLabel && name.endsWith('.Color')
+            ? `${name.slice(0, -6)} · ${colorLabel}`
+            : name,
+        icon: getLobeIcon(name, 18),
+      })),
+    [colorLabel]
+  )
+}
+
+/** 自动模式始终提交空串，避免把当前推断出的厂商固化到分组配置中。 */
+export function GroupLogoField(props: {
+  value: string
+  detected?: string
+  disabled: boolean
+  onChange: (value: string) => void
+}) {
+  const { t } = useTranslation()
+  const options = useLobeIconOptions(t('Full color'))
+  const detected = props.detected?.replace(/\.Color$/, '')
+  return (
+    <div className='gm-field'>
+      <label htmlFor='group-logo'>{t('Group logo')}</label>
+      <Combobox
+        id='group-logo'
+        options={[
+          {
+            value: '',
+            label: detected
+              ? `${t('Detect automatically')} · ${detected}`
+              : t('Detect automatically'),
+            icon: getLobeIcon(props.detected, 18),
+          },
+          ...options,
+        ]}
+        value={props.value}
+        showSelectedIcon
+        disabled={props.disabled}
+        searchPlaceholder={t('Search...')}
+        emptyText={t('No matching icons')}
+        onValueChange={(value) => props.onChange(value ?? '')}
+        popupClassName='gm-logo-popup min-w-0'
+      />
+    </div>
+  )
+}
+
+/** 模型图标支持继承上游供应商配置或使用高级图标键。 */
 export function LobeIconField(props: {
   id?: string
   value: string
@@ -34,15 +89,7 @@ export function LobeIconField(props: {
   const { t } = useTranslation()
   const [custom, setCustom] = useState(false)
   const usesCustom = !props.allowInheritance || Boolean(props.value) || custom
-  const options = useMemo(
-    () =>
-      getLobeIconNames().map((name) => ({
-        value: name,
-        label: name,
-        icon: getLobeIcon(name, 18),
-      })),
-    []
-  )
+  const options = useLobeIconOptions()
   const effectiveIcon = props.value || props.inheritedIcon
   return (
     <div className='space-y-3'>

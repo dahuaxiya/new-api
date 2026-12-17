@@ -33,6 +33,7 @@ import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { GroupWorkspace } from '..'
+import { RetailGroupLaunch } from '../retail-group-launch'
 
 const settings = { ...defaultBillingSettings, GroupRatio: '{"default":1}' }
 
@@ -353,3 +354,98 @@ it('opens only the affected model and product from an unexplained missing quote'
   await user.click(screen.getByRole('button', { name: 'Clear filters' }))
   expect(row.getByText(/Gemini-Ultra/)).toBeVisible()
 })
+/** 编辑时区分明确恢复自动的空串与旧客户端未提交的字段，确保预览与发布一致。 */
+it.each([
+  ['Claude.Color', 'Detect automatically', ''],
+  ['', 'Gemini · Full color', 'Gemini.Color'],
+])(
+  'saves a group logo change from %s to %s',
+  async (icon, choice, expected) => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    })
+    client.setQueryData(['status'], { site_mode: 'retail' })
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 11, username: 'staff', role: 100 })
+    const channel = {
+      id: 1,
+      site_id: 1,
+      library_id: 3,
+      status: 1,
+      name: 'Site',
+      base_url: 'https://example.invalid',
+    }
+    const product = {
+      id: 'p',
+      name: 'mix',
+      icon,
+      public: true,
+      binding_group: 'mix',
+      rate_source_channel_id: 1,
+      rate_source_key_id: 3,
+      routes: [{ channel_id: 1, library_id: 3, models: {} }],
+    }
+    vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+      data: {
+        success: true,
+        data: url.endsWith('/pricing')
+          ? { version: 1, book: { products: [product] } }
+          : {
+              version: 1,
+              inventory_keys: [
+                {
+                  id: 3,
+                  owner_site_id: 1,
+                  name: 'Inventory',
+                  upstream_group: 'mix',
+                },
+              ],
+              channels: [channel],
+              rate_channels: [channel],
+              sale_policy: { margin_bps: 1500 },
+              local_groups: [],
+              pricing_enabled: true,
+              sync: {
+                enabled: true,
+                snapshot: { groups: [{ group: 'mix', multiplier: '1' }] },
+              },
+            },
+      },
+    }))
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValueOnce({
+        data: { success: true, data: { review: 'test', rows: [] } },
+      })
+      .mockResolvedValueOnce({
+        data: { success: true, data: { applied: true } },
+      })
+    render(
+      <QueryClientProvider client={client}>
+        <RetailGroupLaunch />
+      </QueryClientProvider>
+    )
+    const user = userEvent.setup()
+    await user.click(
+      await screen.findByRole('button', {
+        name: /Configure routes.*mix/,
+      })
+    )
+    const field = await screen.findByRole('combobox', { name: 'Group logo' })
+    await user.click(field)
+    await user.type(field, choice)
+    await user.click(await screen.findByRole('option', { name: choice }))
+    await user.click(
+      screen.getByRole('button', { name: 'Preview CNY selling prices' })
+    )
+    await waitFor(() => expect(field).toBeDisabled())
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+    expect(post.mock.calls[0][1]).toMatchObject({ icon: expected, review: '' })
+    expect(post.mock.calls[1][1]).toMatchObject({
+      icon: expected,
+      review: 'test',
+    })
+  }
+)

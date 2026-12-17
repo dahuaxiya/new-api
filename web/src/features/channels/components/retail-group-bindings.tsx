@@ -182,6 +182,17 @@ function BindingEditor(props: {
     }))
   )
   // Row identity survives edits/removal; UI-only IDs never enter the price contract.
+  // 仅重排可见行，编辑和提交继续使用原绑定索引，避免调整展示顺序改变线路配置。
+  const groupRanks = new Map(
+    props.state.local_groups.map((name, index) => [name, index])
+  )
+  const visibleBindings = bindings
+    .map((row, index) => ({ row, index }))
+    .sort(
+      (a, b) =>
+        (groupRanks.get(a.row.local_group) ?? groupRanks.size) -
+        (groupRanks.get(b.row.local_group) ?? groupRanks.size)
+    )
   const mapping = bindings.map(
     ({ local_group, channel_id, upstream_group, follow_models }) => ({
       local_group,
@@ -586,7 +597,7 @@ function BindingEditor(props: {
         ))}
       </div>
       <div className='space-y-3'>
-        {bindings.map((row, index) => {
+        {visibleBindings.map(({ row, index }) => {
           const channel = channels.find((item) => item.id === row.channel_id)
           const draft = supplies[row.channel_id]
           // 旧编辑器也按供货凭据归属展示价目，防止同名的外站分组显示星行倍率。

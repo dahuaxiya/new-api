@@ -60,6 +60,7 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover'
 import { useIsMobile } from '@/hooks/use-mobile'
+import { sortGroupsByModelType } from '@/lib/group-order'
 import { cn } from '@/lib/utils'
 
 import { formatGroupDetail } from './model-group-selector/group-detail'
@@ -375,10 +376,14 @@ export const GroupSelector: React.FC<GroupSelectorProps> = React.memo(
     const { t } = useTranslation()
     const [open, setOpen] = useState(false)
     const isMobile = useIsMobile()
+    const orderedGroups = useMemo(
+      () => sortGroupsByModelType(groups, (group) => group.value),
+      [groups]
+    )
 
     const currentGroup = useMemo(
-      () => groups.find((g) => g.value === selectedGroup),
-      [groups, selectedGroup]
+      () => orderedGroups.find((g) => g.value === selectedGroup),
+      [orderedGroups, selectedGroup]
     )
 
     const handleGroupChange = useCallback(
@@ -398,7 +403,7 @@ export const GroupSelector: React.FC<GroupSelectorProps> = React.memo(
             : 'rounded-lg'
         )}
         filter={(value, search) => {
-          const group = groups.find((g) => g.value === value)
+          const group = orderedGroups.find((g) => g.value === value)
           if (!group || !search) return 1
 
           const searchTerm = search.toLowerCase()
@@ -422,7 +427,7 @@ export const GroupSelector: React.FC<GroupSelectorProps> = React.memo(
             <div className='text-muted-foreground px-2 py-1 text-[10px] font-medium'>
               {t('Model Group')}
             </div>
-            {groups.map((group) => (
+            {orderedGroups.map((group) => (
               <CommandItem
                 key={group.value}
                 value={group.value}
@@ -475,7 +480,7 @@ export const GroupSelector: React.FC<GroupSelectorProps> = React.memo(
           </DrawerHeader>
           <div className='max-h-[calc(80vh-100px)] overflow-y-auto px-4 pb-6'>
             <div className='space-y-2'>
-              {groups.map((group) => (
+              {orderedGroups.map((group) => (
                 <Button
                   key={group.value}
                   variant='outline'
@@ -578,14 +583,18 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
   const groupScrollContainerRef = useRef<HTMLDivElement | null>(null)
   const selectedGroupOptionRef = useRef<HTMLButtonElement | null>(null)
   const selectedModelOptionRef = useRef<HTMLDivElement | null>(null)
+  const orderedGroups = useMemo(
+    () => sortGroupsByModelType(groups, (group) => group.value),
+    [groups]
+  )
 
   const currentModel = useMemo(
     () => models.find((model) => model.value === selectedModel),
     [models, selectedModel]
   )
   const currentGroup = useMemo(
-    () => groups.find((group) => group.value === selectedGroup),
-    [groups, selectedGroup]
+    () => orderedGroups.find((group) => group.value === selectedGroup),
+    [orderedGroups, selectedGroup]
   )
   const filteredModels = useMemo(() => {
     const query = searchQuery.trim().toLowerCase()
@@ -687,7 +696,7 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
         )}
         ref={groupScrollContainerRef}
       >
-        {groups.map((group) => {
+        {orderedGroups.map((group) => {
           const isSelected = selectedGroup === group.value
 
           return (

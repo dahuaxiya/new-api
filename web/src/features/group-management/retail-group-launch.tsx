@@ -10,6 +10,7 @@ import {
   sideDrawerFormClassName,
   sideDrawerFooterClassName,
 } from '@/components/drawer-layout'
+import { GroupLogoField } from '@/components/lobe-icon-field'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
@@ -49,6 +50,7 @@ import {
   saveRetailSiteFeed,
   type RetailSiteFeed,
   getRetailPricing,
+  displayProducts,
   launchRetailGroup,
   saveRetailGroupFactor,
   type RetailPriceBook,
@@ -58,6 +60,7 @@ import {
   type RetailLaunchRoute,
 } from '@/features/channels/retail-pricing-api'
 import { usePublicRetailCatalog } from '@/features/pricing/hooks/use-public-retail-catalog'
+import { configuredGroupIcon } from '@/features/pricing/lib/retail-model-brand'
 import {
   AddLibraryKey,
   EditLibraryKeyButton,
@@ -68,6 +71,7 @@ import { ROLE } from '@/lib/roles'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { GroupOrderDialog } from './group-order-dialog'
 import { PublishedGroupDirectory } from './published-group-directory'
 import { quoteCoverage, type ReviewHandler } from './quote-coverage'
 
@@ -257,7 +261,8 @@ function PublishedGroups(props: {
         !!saved?.book.enabled && !catalog.isFetching && !diagnostics
       }
       identity={props.identity}
-      book={saved?.book}
+      orderState={saved}
+      book={saved && { ...saved.book, products: displayProducts(saved) }}
       version={saved?.version}
       multipliers={saved?.sale_multipliers}
       supply={supply.isError ? undefined : supply.data}
@@ -269,10 +274,13 @@ function PublishedGroups(props: {
       }}
       retrySupply={() => void supply.refetch()}
       publishButton={
-        <Button onClick={(event) => props.onOpen(event.currentTarget)}>
-          <Plus aria-hidden data-icon='inline-start' />
-          {t('Publish a call group')}
-        </Button>
+        <div className='flex items-center gap-2'>
+          {saved && <GroupOrderDialog key={props.identity} state={saved} />}
+          <Button onClick={(event) => props.onOpen(event.currentTarget)}>
+            <Plus aria-hidden data-icon='inline-start' />
+            {t('Publish a call group')}
+          </Button>
+        </div>
       }
       onEdit={(product, trigger) => {
         if (saved) {
@@ -301,6 +309,7 @@ function LaunchForm({
   const { t } = useTranslation()
   const client = useQueryClient()
   const editing = editSnapshot?.product
+  const [icon, setIcon] = useState(editing?.icon ?? '')
   const state = useQuery({
     queryKey: ['retail-group-bindings', identity],
     queryFn: ({ signal }) => getRetailGroupBindings(signal),
@@ -402,6 +411,11 @@ function LaunchForm({
   const channel = credentialChoice ?? defaultChannel
   const credential = credentials.find((c) => c.id === channel)
   const book = pricing.data?.book
+  const logo = {
+    value: icon,
+    onChange: setIcon,
+    detected: editing ? configuredGroupIcon(editing, book, true) : undefined,
+  }
   const duplicate = book?.products?.find(
     (p) =>
       p.id !== editing?.id &&
@@ -454,7 +468,7 @@ function LaunchForm({
       void client.invalidateQueries({ queryKey: [prefix] })
     }
     toast.success(
-      `${t(editing ? 'Saved' : 'Call group published')} · ${groupName}`
+      `${t(editing ? 'Saved successfully' : 'Call group published')} · ${groupName}`
     )
     const skipped = rows.filter((r) => r.reason).map((r) => r.model)
     if (skipped.length) {
@@ -505,6 +519,7 @@ function LaunchForm({
       const input: RetailLaunchInput = {
         expected_version: version,
         local_group: group.trim(),
+        ...(icon !== (editing?.icon ?? '') && { icon }),
         site_id: selected.id,
         channel_id: channel,
         upstream_group: upstream,
@@ -562,6 +577,7 @@ function LaunchForm({
           editing && pricing.data?.sale_multipliers?.[editing.id]
         }
         editing={editSnapshot}
+        logo={logo}
         onReload={onReload}
         onPublished={onPublished}
       />
@@ -718,6 +734,7 @@ function LaunchForm({
                   onChange={(e) => setMargin(e.target.value)}
                 />
               </label>
+              <GroupLogoField {...logo} disabled={busy} />
               <label className='flex items-center gap-2 sm:col-span-2'>
                 <Checkbox
                   checked={useSourceRoute}
@@ -1041,6 +1058,7 @@ function InventoryLaunchForm({
   identity,
   state,
   publishedFactor,
+  logo,
   editing,
   onReload,
   onPublished,
@@ -1048,6 +1066,7 @@ function InventoryLaunchForm({
   identity: string
   state: RetailBindingState
   publishedFactor?: string
+  logo: Omit<React.ComponentProps<typeof GroupLogoField>, 'disabled'>
   editing?: PublishedGroupEdit
   onReload: (latest: PublishedGroupEdit) => void
   onPublished: () => void
@@ -1148,7 +1167,9 @@ function InventoryLaunchForm({
       Number(margin) <= 95)
   const pricingValid =
     mode === 'fixed' ? fixedValid : !!source && !!rate && marginValid
+  // 修改图标时必须走完整预览，单独改价接口不会保存图标。
   const priceOnly =
+    logo.value === (product?.icon ?? '') &&
     !!editing &&
     (fixed !== (product?.fixed_sale_multiplier || '') ||
       source !== savedSource ||
@@ -1216,6 +1237,7 @@ function InventoryLaunchForm({
           input = {
             expected_version: latest.version,
             library_id: primary,
+            ...(logo.value !== (product?.icon ?? '') && { icon: logo.value }),
             fixed_sale_multiplier: fixed,
             additional_key_ids: extras,
             local_group: name.trim(),
@@ -1244,7 +1266,7 @@ function InventoryLaunchForm({
           'upstream-keys',
         ].map((key) => client.invalidateQueries({ queryKey: [key] }))
       )
-      toast.success(t('Saved'))
+      toast.success(t('Saved successfully'))
       onPublished()
     } catch (error) {
       setReview(undefined)
@@ -1263,6 +1285,7 @@ function InventoryLaunchForm({
               <Input value={name} onChange={(e) => setName(e.target.value)} />
             </label>
           )}
+          <GroupLogoField {...logo} disabled={busy || !!review} />
           <Tabs defaultValue='routes'>
             <TabsList aria-label={t('Configure routes')}>
               <TabsTrigger value='routes'>{t('Call group routes')}</TabsTrigger>

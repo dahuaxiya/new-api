@@ -20,6 +20,7 @@ import (
 
 // RetailGroupLaunch addresses one public group. Only new credentials accept a Key and discovered model list.
 type RetailGroupLaunch struct {
+	Icon                *string             `json:"icon"`
 	FixedSaleMultiplier *string             `json:"fixed_sale_multiplier,omitempty"` // 旧客户端不传时保留已有固定价。
 	LibraryID           int                 `json:"library_id"`
 	KeyRoutes           []int               `json:"additional_key_ids"`
@@ -386,6 +387,10 @@ func launchRetailGroupIn(db *gorm.DB, ctx context.Context, in RetailGroupLaunch,
 				product.FixedSaleMultiplier = fixed
 				product.FollowSaleMultiplier = ""
 				product.MarginBPS = in.Margin
+				// 老客户端省略字段时沿用已发布的图标，只有显式空串才恢复自动识别。
+				if in.Icon != nil {
+					product.Icon = *in.Icon
+				}
 				product.RateSourceChannelID = id
 				product.RateSourceKeyID = in.LibraryID
 				if fixed == "" {
@@ -470,9 +475,9 @@ func launchRetailGroupIn(db *gorm.DB, ctx context.Context, in RetailGroupLaunch,
 				out.Rows = append(out.Rows, row)
 			}
 			// Ignore expiry renewals and provisional DB IDs. Any change to the reviewed money, model or exclusion requires a new preview.
-			raw, err := common.Marshal([]any{in.Version, in.Site, in.Channel, in.Group, in.Upstream, in.Margin, in.ProductID, in.PricingOnly, fixed, in.Routes, sha256.Sum256([]byte(in.Key)), out.SaleMultiplier, out.Rows})
+			raw, err := common.Marshal([]any{in.Version, in.Site, in.Channel, in.Group, in.Upstream, in.Margin, in.Icon, in.ProductID, in.PricingOnly, fixed, in.Routes, sha256.Sum256([]byte(in.Key)), out.SaleMultiplier, out.Rows})
 			if in.LibraryID > 0 {
-				raw, err = common.Marshal([]any{in.Version, in.LibraryID, in.KeyRoutes, in.Group, in.Margin, in.ProductID, in.PricingOnly, fixed, out.SaleMultiplier, out.Rows})
+				raw, err = common.Marshal([]any{in.Version, in.LibraryID, in.KeyRoutes, in.Group, in.Margin, in.Icon, in.ProductID, in.PricingOnly, fixed, out.SaleMultiplier, out.Rows})
 			}
 			if err != nil {
 				return err

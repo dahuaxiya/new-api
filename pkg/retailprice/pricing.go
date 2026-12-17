@@ -23,6 +23,7 @@ var (
 	ErrBudget     = errors.New("retail_budget_exceeded")
 	ErrUsage      = errors.New("retail_usage_requires_review")
 	amountPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})(\.[0-9]{1,8})?$`)
+	iconPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}(\.Color)?$`)
 	idPattern     = regexp.MustCompile(`^[A-Za-z0-9_.:/-]{1,100}$`)
 )
 
@@ -167,6 +168,7 @@ type Route struct {
 
 // Product defines independently authorized sales access and equivalent procurement routes.
 type Product struct {
+	Icon string `json:"icon,omitempty"` // Empty keeps automatic brand detection as models change.
 	// 跟随定价时保存本版客户倍率；采购成本仍使用原始精度。旧组缺少此字段时，新报价按相同精度计算。
 	FollowSaleMultiplier string   `json:"follow_sale_multiplier,omitempty"`
 	FixedSaleMultiplier  string   `json:"fixed_sale_multiplier,omitempty"` // 留空沿用已有定价规则，采购倍率仍逐线路校验。
@@ -227,7 +229,75 @@ type Book struct {
 	BufferBPS         int                       `json:"buffer_bps"`
 	Models            []Model                   `json:"models"`
 	Products          []Product                 `json:"products"`
-	Rates             []Rate                    `json:"rates"`
+	// 仅存管理员排过序的产品 ID。保留 Products 的发布顺序供路由和恢复默认使用。
+	GroupDisplayOrder []string `json:"group_display_order,omitempty"`
+	Rates             []Rate   `json:"rates"`
+}
+
+// OrderedProducts 返回展示副本。已下架的 ID 自动跳过，新组跟随最后一个同类组。
+func (b Book) OrderedProducts() []Product {
+	official := make(map[string]string, len(b.Models))
+	for _, m := range b.Models {
+		official[m.ID] = m.OfficialModel
+	}
+	byID := make(map[string]Product, len(b.Products))
+	rank := make(map[string]int, len(b.Products))
+	for _, product := range b.Products {
+		byID[product.ID] = product
+		rank[product.ID] = productModelTypePriority(product, official)
+	}
+	ordered := make([]Product, 0, len(b.Products))
+	seen := make(map[string]bool, len(b.Products))
+	for _, id := range b.GroupDisplayOrder {
+		if product, ok := byID[id]; ok && !seen[id] {
+			ordered = append(ordered, product)
+			seen[id] = true
+		}
+	}
+	for _, product := range b.Products {
+		if seen[product.ID] {
+			continue
+		}
+		// 手动顺序可能已打散同类，不能对整个数组重新排序。全新类型插入第一个
+		// 默认优先级更低的组之前，同类则始终按原发布顺序追加。价表最多 100 组。
+		at := len(ordered)
+		for i, current := range ordered {
+			if rank[current.ID] == rank[product.ID] {
+				at = i + 1
+			} else if rank[current.ID] > rank[product.ID] && i < at {
+				at = i
+			}
+		}
+		ordered = slices.Insert(ordered, at, product)
+	}
+	return ordered
+}
+
+var displayFamilies = [...]string{"gpt", "claude", "gemini", "grok", "deepseek", "kimi", "glm", "qwen"}
+
+// familyRank 兼容大小写及带中文描述的分组名，未识别的名称排在最后。
+func familyRank(name string) int {
+	name = strings.ToLower(name)
+	for priority, family := range displayFamilies {
+		if strings.Contains(name, family) {
+			return priority
+		}
+	}
+	return len(displayFamilies)
+}
+
+// productModelTypePriority 优先识别组名。通用组名按模型推断，多个系列取最小序号，避免 map 遍历顺序影响结果。
+func productModelTypePriority(product Product, official map[string]string) int {
+	rank := familyRank(product.Name)
+	if rank < len(displayFamilies) {
+		return rank
+	}
+	for _, route := range product.Routes {
+		for id := range route.Models {
+			rank = min(rank, familyRank(official[id]), familyRank(id))
+		}
+	}
+	return rank
 }
 
 // KeyPolicy selects a call group; legacy explicit limits remain readable for existing clients.
@@ -415,8 +485,17 @@ func (b Book) Validate(now int64) error {
 	if err != nil || !receipts.IsPositive() || receipts.GreaterThan(decimal.NewFromInt(1)) {
 		return ConfigRule("receipt_ratio")
 	}
-	if b.MarginBPS < 0 || b.MarginBPS > 9500 || b.FeeBPS < 0 || b.FeeBPS > 5000 || b.BufferBPS < 0 || b.BufferBPS > 10000 || len(b.Models) == 0 || len(b.Models) > 500 || len(b.Products) == 0 || len(b.Products) > 100 || len(b.Rates) > 200 {
+	if b.MarginBPS < 0 || b.MarginBPS > 9500 || b.FeeBPS < 0 || b.FeeBPS > 5000 || b.BufferBPS < 0 || b.BufferBPS > 10000 || len(b.Models) == 0 || len(b.Models) > 500 || len(b.Products) == 0 || len(b.Products) > 100 || len(b.GroupDisplayOrder) > 100 || len(b.Rates) > 200 {
 		return ConfigRule("book_limits")
+	}
+	orderIDs := map[string]bool{}
+	for _, id := range b.GroupDisplayOrder {
+		// Unknown IDs remain valid so removing a product does not make the
+		// entire price book unpublishable; OrderedProducts simply skips them.
+		if !idPattern.MatchString(id) || orderIDs[id] {
+			return ErrConfig
+		}
+		orderIDs[id] = true
 	}
 	models, rates, products := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, m := range b.Models {
@@ -477,6 +556,10 @@ func (b Book) Validate(now int64) error {
 		rates[r.ID] = true
 	}
 	for _, p := range b.Products {
+		// Only registry identifiers are accepted here, never external images or advanced icon props.
+		if p.Icon != "" && !iconPattern.MatchString(p.Icon) {
+			return ErrConfig
+		}
 		if p.FixedSaleMultiplier != "" {
 			if _, err := FixedFactor(p.FixedSaleMultiplier); err != nil || !p.Public {
 				return ConfigRule("product_fixed_multiplier")

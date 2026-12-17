@@ -437,7 +437,8 @@ func TestRetailInventoryGroupLaunch(t *testing.T) {
 			id, err := EditRetailKeyLibrary(ctx, RetailLibraryEdit{Action: "create", Stamp: view.Stamp, Name: "Kiro", Key: root.Key, OwnerSiteID: root.Id, UpstreamGroup: &group}, 1)
 			require.NoError(t, err)
 			margin := 2000
-			input := RetailGroupLaunch{Version: version, Group: "claude-normal", LibraryID: id, Margin: &margin}
+			icon := "Claude.Color"
+			input := RetailGroupLaunch{Version: version, Group: "claude-normal", LibraryID: id, Margin: &margin, Icon: &icon}
 			discover := func(_ context.Context, channelType int, base, secret string) ([]string, error) {
 				require.Equal(t, constant.ChannelTypeAnthropic, channelType)
 				require.Equal(t, endpoint, base)
@@ -457,6 +458,11 @@ func TestRetailInventoryGroupLaunch(t *testing.T) {
 			require.Zero(t, unchanged.RetailKeyID)
 			require.Equal(t, root.Models, unchanged.Models)
 			input.Review = review.Review
+			// 已预览的分组不能在确认时悄悄切换图标。
+			changed := input
+			changed.Icon = nil
+			_, err = LaunchRetailGroupKeys(ctx, changed, 1, discover)
+			require.ErrorIs(t, err, ErrRetailPriceConflict)
 			applied, err := LaunchRetailGroupKeys(ctx, input, 1, discover)
 			require.NoError(t, err)
 			require.True(t, applied.Applied)
@@ -467,6 +473,7 @@ func TestRetailInventoryGroupLaunch(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, map[string]string{product.ID: review.SaleMultiplier}, factors, "legacy products must not borrow an anchored price")
 			require.Equal(t, "0.563", product.FollowSaleMultiplier)
+			require.Equal(t, icon, product.Icon)
 			require.Equal(t, id, product.RateSourceKeyID)
 			require.Equal(t, id, product.Routes[0].LibraryID)
 			require.Equal(t, map[string]string{price.ID: price.ID}, product.Routes[0].Models)
@@ -540,6 +547,7 @@ func TestRetailInventoryGroupLaunch(t *testing.T) {
 			require.NoError(t, err)
 			book, version, err = GetRetailPriceBook()
 			require.NoError(t, err)
+			require.Equal(t, icon, book.Products[1].Icon)
 			require.True(t, book.Binding("claude-normal", root.Id).FollowModels)
 			require.False(t, book.Binding("default", root.Id).FollowModels)
 			require.Equal(t, []string{"unpriced-claude"}, book.ModelSync[optIn.SyncID()].Pending)
@@ -550,11 +558,24 @@ func TestRetailInventoryGroupLaunch(t *testing.T) {
 			require.ErrorIs(t, err, ErrRetailPriceConflict)
 			_, err = ApplyRetailModelList(ctx, version, root.Id, src, nil)
 			require.NoError(t, err)
-			book, _, err = GetRetailPriceBook()
+			book, version, err = GetRetailPriceBook()
 			require.NoError(t, err)
 			require.True(t, book.ModelSync[optIn.SyncID()].Failed)
 			require.Empty(t, book.ModelSync[optIn.SyncID()].Paused)
 			require.Equal(t, product.Routes, book.Products[1].Routes)
+			// 旧客户端改组不带图标时保留覆盖，显式传空串才回到自动模式。
+			edit := RetailGroupLaunch{Version: version, Group: input.Group, ProductID: product.ID, LibraryID: id, Margin: &margin, Apply: true}
+			for _, expected := range []string{icon, ""} {
+				if expected == "" {
+					edit.Icon = &expected
+				}
+				updated, err := LaunchRetailGroupKeys(ctx, edit, 1, discover)
+				require.NoError(t, err)
+				require.True(t, updated.Applied)
+				book, edit.Version, err = GetRetailPriceBook()
+				require.NoError(t, err)
+				require.Equal(t, expected, book.Products[1].Icon)
+			}
 			// 用同一把 Key 切换采购组，预先存在的报价不得被改写，缺价时两边都必须回滚。
 			editGroup := func(group string, confirm string) error {
 				view, err := ReadRetailKeyLibrary(ctx)

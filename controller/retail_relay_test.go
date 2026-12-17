@@ -1372,8 +1372,29 @@ func TestRetailCatalogPriceColumns(t *testing.T) {
 	private := book.Products[0]
 	private.ID, private.Name, private.UserGroups = "vip-only", "VIP", []string{"vip"}
 	book.Products = append(book.Products, private)
+	other := book.Products[0]
+	other.ID, other.Name = "second", "Claude"
+	book.Products = append(book.Products, other)
 	_, err = model.PublishRetailPriceBook(0, book, nil, user.Id)
 	require.NoError(t, err)
+
+	// 排序只允许完整排列，过期版本不能覆盖已保存的顺序。
+	saveOrder := func(version int64, ids []string) bool {
+		body, marshalErr := common.Marshal(gin.H{"expected_version": version, "group_display_order": ids})
+		require.NoError(t, marshalErr)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Set("id", user.Id)
+		c.Request = httptest.NewRequest(http.MethodPut, "/api/retail/admin/pricing/group-order", strings.NewReader(string(body)))
+		PutRetailGroupOrder(c)
+		return gjson.Get(rec.Body.String(), "success").Bool()
+	}
+	require.False(t, saveOrder(1, nil))
+	require.False(t, saveOrder(1, []string{"second", "standard"}))
+	require.False(t, saveOrder(1, []string{"second", "second", "standard"}))
+	require.False(t, saveOrder(1, []string{"second", "unknown", "standard"}))
+	require.True(t, saveOrder(1, []string{"second", "vip-only", "standard"}))
+	require.False(t, saveOrder(1, []string{}))
 
 	w := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(w)
@@ -1381,6 +1402,20 @@ func TestRetailCatalogPriceColumns(t *testing.T) {
 	GetPublicRetailCatalog(ctx)
 	require.True(t, gjson.Get(w.Body.String(), "success").Bool(), w.Body.String())
 	require.Equal(t, 0, ctx.GetInt("id"), "catalog access must not depend on a signed-in user")
+	require.NotContains(t, w.Body.String(), "vip-only")
+	require.Equal(t, "second", gjson.Get(w.Body.String(), "data.products.0.id").String())
+	require.Equal(t, "standard", gjson.Get(w.Body.String(), "data.products.1.id").String())
+	// 旧编辑器提交完整价表时没有排序字段，不能清空独立设置。
+	version, err := model.PublishRetailPriceBook(2, book, nil, user.Id)
+	require.NoError(t, err)
+	saved, _, err := model.GetRetailPriceBook()
+	require.NoError(t, err)
+	require.Equal(t, "second", saved.OrderedProducts()[0].ID)
+	require.Equal(t, book.Products, saved.Products)
+	require.True(t, saveOrder(version, []string{}))
+	saved, _, err = model.GetRetailPriceBook()
+	require.NoError(t, err)
+	require.Equal(t, "standard", saved.OrderedProducts()[0].ID)
 	// The catalog returns the same published tier in native currencies and exposes
 	// the effective sale factor without leaking the underlying procurement multiplier.
 	offer := gjson.Get(w.Body.String(), "data.products.0.models.0")
@@ -1410,7 +1445,7 @@ func TestRetailCatalogPriceColumns(t *testing.T) {
 	details := capabilities()
 	require.True(t, details.Get(`image_models.#(=="gemini-4-neon")`).Exists())
 	routes := details.Get("routes.gpt-4o")
-	require.Len(t, routes.Array(), 4)
+	require.Len(t, routes.Array(), 6)
 	require.Equal(t, "vip", routes.Get(`#(group_id=="vip-only").account_group`).Str)
 	require.Equal(t, "gemini-4-neon", routes.Get("#(channel_id==102).upstream").String())
 	require.Equal(t, "catalog", routes.Get("#(channel_id==102).source").String())
@@ -1452,7 +1487,7 @@ func TestRetailCatalogPriceColumns(t *testing.T) {
 	require.Equal(t, "[]", gjson.Get(empty.Body.String(), "data.products.0.models").Raw)
 	inactive := capabilities()
 	require.Positive(t, inactive.Get("metadata_ids.gemini-4-neon").Int())
-	require.Len(t, inactive.Get("routes.gpt-4o").Array(), 4)
+	require.Len(t, inactive.Get("routes.gpt-4o").Array(), 6)
 	for _, route := range inactive.Get("routes.gpt-4o").Array() {
 		require.Equal(t, "inactive", route.Get("source").Str)
 		require.False(t, route.Get("allowed").Bool())

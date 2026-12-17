@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  useIsMutating,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 import { GitFork, KeyRound, RefreshCw, Search, X } from 'lucide-react'
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -60,19 +65,24 @@ import {
   reviewRetailGroupListing,
   type RetailBindingState,
   type RetailPriceBook,
+  type RetailPricingState,
   type RetailCatalog,
 } from '@/features/channels/retail-pricing-api'
 import { RetailModelCard } from '@/features/pricing/components/retail-model-card'
+import { configuredGroupIcon } from '@/features/pricing/lib/retail-model-brand'
 import { routeReport, type Inventory } from '@/features/upstream-keys/coverage'
 import { EditLibraryKeyButton } from '@/features/upstream-keys/library'
 import { inventoryOptions } from '@/features/upstream-keys/route-inventory'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
+import { getLobeIcon } from '@/lib/lobe-icon'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
+import { GroupOrderHandle } from './group-order-handle'
 import { RenameGroupButton } from './linked-group-names'
 import type { QuoteCoverage, ReviewHandler } from './quote-coverage'
+import { useSaveGroupOrder } from './use-save-group-order'
 
 type Product = RetailPriceBook['products'][number]
 type DirectoryProps = {
@@ -83,6 +93,7 @@ type DirectoryProps = {
   refreshing?: boolean
   identity: string
   multipliers?: Record<string, string> | null
+  orderState?: RetailPricingState
   book?: RetailPriceBook
   version?: number
   supply?: RetailBindingState
@@ -144,7 +155,13 @@ function directoryGroups(book?: RetailPriceBook, supply?: RetailBindingState) {
     const anchor = channels.get(product.rate_source_channel_id ?? 0)
     const sourceID = product.rate_source_key_id || anchor?.library_id
     const sourceKey = sourceID ? keys.get(sourceID) : undefined
-    return { product, routes, sourceID, sourceKey }
+    return {
+      product,
+      routes,
+      sourceID,
+      sourceKey,
+      icon: configuredGroupIcon(product, book),
+    }
   })
 }
 
@@ -436,6 +453,7 @@ function ProductRows(props: {
   offers?: RetailCatalog['products'][number]['models']
   onReview?: DirectoryProps['onReview']
   version?: number
+  handle?: ReactNode
   identity: string
   factor?: string
   supplyState: 'loading' | 'error' | 'ready'
@@ -471,29 +489,41 @@ function ProductRows(props: {
               scope='rowgroup'
               rowSpan={lines.length}
             >
-              <div className='gm-name-line'>
-                <span className='gm-group-name'>{product.name}</span>
-                {product.public &&
-                  product.binding_group &&
-                  props.version !== undefined && (
-                    <RenameGroupButton
-                      id={product.id}
-                      name={product.name}
-                      version={props.version}
+              <div className='gm-group-label'>
+                {props.handle}
+                <span
+                  className='gm-group-logo'
+                  aria-hidden
+                  title={props.group.icon}
+                >
+                  {getLobeIcon(props.group.icon, 18)}
+                </span>
+                <div>
+                  <div className='gm-name-line'>
+                    <span className='gm-group-name'>{product.name}</span>
+                    {product.public &&
+                      product.binding_group &&
+                      props.version !== undefined && (
+                        <RenameGroupButton
+                          id={product.id}
+                          name={product.name}
+                          version={props.version}
+                        />
+                      )}
+                  </div>
+                  {props.coverage && (
+                    <QuoteDetails
+                      product={product}
+                      offers={props.offers}
+                      coverage={props.coverage}
+                      onReview={props.onReview}
                     />
                   )}
+                  {listingLabel && (
+                    <small className='gm-listing'>{listingLabel}</small>
+                  )}
+                </div>
               </div>
-              {props.coverage && (
-                <QuoteDetails
-                  product={product}
-                  offers={props.offers}
-                  coverage={props.coverage}
-                  onReview={props.onReview}
-                />
-              )}
-              {listingLabel && (
-                <small className='gm-listing'>{listingLabel}</small>
-              )}
             </TableHead>
           )}
           {index === 0 && (
@@ -599,7 +629,10 @@ function ProductRows(props: {
             )}
           </TableCell>
           <TableCell className='gm-upstream'>
-            {route?.upstream || '—'}
+            <span className='gm-narrow-label' aria-hidden>
+              {t('Upstream group')}{' '}
+            </span>
+            <span>{route?.upstream || '—'}</span>
           </TableCell>
           <TableCell className='gm-state'>
             {route && canChangeStatus(route.status) && (
@@ -887,6 +920,18 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
   const matches = new Set(scope.ids)
   const total = rows.reduce((sum, [, row]) => sum + row.total, 0)
   const quoted = rows.reduce((sum, [, row]) => sum + row.quoted, 0)
+  const save = useSaveGroupOrder()
+  const busy = useIsMutating({ mutationKey: ['group-display-order'] }) > 0
+  // 过滤后的相邻行可能隔着其他分组，只有完整、同版本的展示顺序才能拖动。
+  const state = props.orderState
+  const sortable =
+    !query &&
+    scope.id === 'all' &&
+    state?.display_product_ids?.length === groups.length &&
+    groups.length > 1 &&
+    groups.every(
+      ({ product }, i) => product.id === state.display_product_ids?.[i]
+    )
   const visible = groups.filter(
     ({ product, routes, sourceID, sourceKey }) =>
       matches.has(product.id) &&
@@ -1210,7 +1255,7 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
                   <TableHead>{t('Actions')}</TableHead>
                 </TableRow>
               </TableHeader>
-              {visible.map((group) => (
+              {visible.map((group, index) => (
                 <ProductRows
                   key={group.product.id}
                   group={group}
@@ -1221,6 +1266,18 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
                   onReview={props.onReview}
                   version={props.version}
                   controls={controls}
+                  handle={
+                    sortable && (
+                      <GroupOrderHandle
+                        key={state.version}
+                        name={group.product.name}
+                        index={index}
+                        state={state}
+                        disabled={busy}
+                        save={save.mutate}
+                      />
+                    )
+                  }
                   identity={props.identity}
                   factor={props.multipliers?.[group.product.id]}
                   supplyState={supplyState}

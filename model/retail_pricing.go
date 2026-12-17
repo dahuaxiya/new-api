@@ -139,6 +139,30 @@ func lockRetailPriceState(tx *gorm.DB) (*RetailPriceState, error) {
 	return &state, nil
 }
 
+// SaveRetailGroupOrder 只接受当前版本的完整产品排列或用于恢复默认的空数组。
+func SaveRetailGroupOrder(ctx context.Context, expected int64, actorID int, ids []string) (int64, error) {
+	if ids == nil || actorID <= 0 || expected <= 0 {
+		return 0, retailprice.ErrConfig
+	}
+	return mutateRetailPriceBook(ctx, expected, actorID, false, func(book *retailprice.Book) error {
+		if len(ids) != 0 && len(ids) != len(book.Products) {
+			return retailprice.ErrConfig
+		}
+		remaining := make(map[string]bool, len(book.Products))
+		for _, p := range book.Products {
+			remaining[p.ID] = true
+		}
+		for _, id := range ids {
+			if !remaining[id] {
+				return retailprice.ErrConfig
+			}
+			delete(remaining, id)
+		}
+		book.GroupDisplayOrder = slices.Clone(ids)
+		return nil
+	})
+}
+
 // PublishRetailPriceBook performs compare-and-swap publication and keeps an immutable audit version.
 // Passing ratesOnly updates group multipliers without allowing a caller to rewrite official prices.
 func PublishRetailPriceBook(expected int64, book retailprice.Book, ratesOnly []retailprice.Rate, actorID int) (int64, error) {
@@ -173,12 +197,18 @@ func PublishRetailPriceBook(expected int64, book retailprice.Book, ratesOnly []r
 					book.Products[index].Withdrawn = true
 				}
 			}
+			// 排序独立保存，旧版价表编辑器和重新生成的草稿都不能重置管理员的排列。
+			book.GroupDisplayOrder = current.GroupDisplayOrder
 			// 通用价表只编辑价格。已绑定库存的分组必须通过分组编辑器换 Key，旧版导入也不能清空这个约束。
 			for _, prior := range current.Products {
+				index := slices.IndexFunc(book.Products, func(p retailprice.Product) bool { return p.ID == prior.ID })
+				// 旧价表没有图标字段。已有分组只允许从分组编辑器变更或清除手选图标。
+				if index >= 0 {
+					book.Products[index].Icon = prior.Icon
+				}
 				if prior.RateSourceKeyID == 0 && !slices.ContainsFunc(prior.Routes, func(r retailprice.Route) bool { return r.LibraryID > 0 }) {
 					continue
 				}
-				index := slices.IndexFunc(book.Products, func(p retailprice.Product) bool { return p.ID == prior.ID })
 				if index < 0 {
 					return retailprice.ErrConfig
 				}

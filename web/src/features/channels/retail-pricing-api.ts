@@ -70,6 +70,8 @@ export type RetailPriceBook = {
   margin_bps: number
   fee_bps: number
   buffer_bps: number
+  /** Product IDs in operator order. Missing or new IDs are resolved server-side. */
+  group_display_order?: string[]
   models: Array<{
     id: string
     kind?: 'text' | 'image' | 'video' | ''
@@ -87,6 +89,7 @@ export type RetailPriceBook = {
   products: Array<{
     id: string
     name: string
+    icon?: string
     public?: boolean
     withdrawn?: boolean
     binding_group?: string
@@ -118,6 +121,8 @@ export type RetailPricingState = {
     reason?: string
   } | null
   model_tariff_choices?: ModelTariffChoice[]
+  display_product_ids?: string[]
+  default_product_ids?: string[]
   sale_multipliers?: Record<string, string> | null
   version: number
   server_time: number
@@ -378,9 +383,11 @@ export type RetailCatalog = {
   server_time?: number
   enabled: boolean
   version: number
+  display_order_applied?: boolean
   products: Array<{
     id: string
     name: string
+    icon?: string
     models: Array<{
       id: string
       kind?: 'text' | 'image' | 'video' | ''
@@ -471,6 +478,26 @@ export async function getRetailPricing(
       rates: book.rates ?? [],
     },
   }
+}
+
+/** 只重排展示副本，保持原价表中产品、线路及编辑器 JSON 的顺序不变。 */
+export function displayProducts(state: RetailPricingState) {
+  const products = state.book?.products ?? []
+  const ids = state.display_product_ids
+  if (!ids) return products
+  const rank = new Map(ids.map((id, index) => [id, index]))
+  return [...products].sort(
+    (a, b) => (rank.get(a.id) ?? ids.length) - (rank.get(b.id) ?? ids.length)
+  )
+}
+
+/** 仅提交当前版本的产品 ID 排列。空数组让后续新增分组继续使用默认规则。 */
+export async function saveGroupDisplayOrder(version: number, ids: string[]) {
+  const response = await api.put('/api/retail/admin/pricing/group-order', {
+    expected_version: version,
+    group_display_order: ids,
+  })
+  requireServerSuccess(response.data)
 }
 
 /** Preview the same server-side arithmetic that will enforce the published book. */
@@ -596,6 +623,7 @@ export type RetailLaunchRoute = {
 
 export type RetailLaunchInput = {
   fixed_sale_multiplier?: string
+  icon?: string
   library_id?: number
   additional_key_ids?: number[]
   apply?: boolean

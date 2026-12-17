@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -36,7 +36,8 @@ import {
 import type { RetailCatalog } from '@/features/channels/retail-pricing-api'
 import { getLobeIcon } from '@/lib/lobe-icon'
 
-import { retailModelBrand } from '../lib/retail-model-brand'
+import { sortRetailProductsByModelType } from '../lib/retail-group-order'
+import { retailGroupIcon } from '../lib/retail-model-brand'
 import { RetailModelCard } from './retail-model-card'
 import { SearchBar } from './search-bar'
 
@@ -57,14 +58,10 @@ function RetailGroupNav(props: {
       <ul className='space-y-1'>
         {props.products.map((product) => {
           const factor = groupSaleFactor(product)
-          // Mixed or empty groups have no single company identity.
-          const brands = new Set(
-            product.models.map(
-              (model) => retailModelBrand(model.official_model)?.[1]
-            )
+          const brand = retailGroupIcon(
+            product.models.map((model) => model.official_model),
+            product.icon
           )
-          const brand =
-            brands.size === 1 ? brands.values().next().value : undefined
           return (
             <li key={product.id}>
               <Button
@@ -73,7 +70,7 @@ function RetailGroupNav(props: {
                 onClick={() => props.onPick(product.id)}
                 className='aria-current:bg-muted h-auto min-h-11 w-full justify-start gap-2.5 rounded-xl px-2.5 py-2 text-start whitespace-normal aria-current:font-semibold'
               >
-                <span className='shrink-0' aria-hidden='true'>
+                <span className='shrink-0' aria-hidden='true' title={brand}>
                   {getLobeIcon(brand, 18)}
                 </span>
                 <span className='min-w-0 flex-1'>
@@ -131,16 +128,27 @@ function groupSaleFactor(product: Product) {
  * @param props Catalog groups already restricted by the server.
  * @return Desktop sidebar, mobile group sheet, and the selected group's cards.
  */
-export function RetailGroupPrices(props: { products: Product[] }) {
+export function RetailGroupPrices(props: {
+  products: Product[]
+  /** Older servers do not apply display preferences. */
+  ordered?: boolean
+}) {
   const { t } = useTranslation()
   const [group, setGroup] = useState('')
   const [search, setSearch] = useState('')
   const [sheet, setSheet] = useState(false)
+  const products = useMemo(
+    () =>
+      props.ordered
+        ? props.products
+        : sortRetailProductsByModelType(props.products),
+    [props.ordered, props.products]
+  )
   // A catalog refresh can remove a group. Resolve selection against the current response.
   const selected =
-    props.products.find((product) => product.id === group) ??
-    props.products.find((product) => product.models.length > 0) ??
-    props.products[0]
+    products.find((product) => product.id === group) ??
+    products.find((product) => product.models.length > 0) ??
+    products[0]
   if (!selected) {
     return <p role='status'>{t('No products available for this account')}</p>
   }
@@ -183,7 +191,7 @@ export function RetailGroupPrices(props: { products: Product[] }) {
         </h2>
         <div className='max-h-[65dvh] overflow-y-auto p-1'>
           <RetailGroupNav
-            products={props.products}
+            products={products}
             group={selected.id}
             onPick={pickGroup}
           />
@@ -264,7 +272,7 @@ export function RetailGroupPrices(props: { products: Product[] }) {
                 </SheetHeader>
                 <div className='overflow-y-auto p-3'>
                   <RetailGroupNav
-                    products={props.products}
+                    products={products}
                     group={selected.id}
                     onPick={pickGroup}
                   />

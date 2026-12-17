@@ -145,6 +145,11 @@ func GetRetailPricingAdmin(c *gin.Context) {
 		return
 	}
 	data := gin.H{"book": book, "version": version, "server_time": time.Now().Unix(), "account_group": user.Group}
+	// 管理页预览两种顺序，保留原价表给 JSON 编辑器，避免保存价格时改变发布顺序。
+	data["display_product_ids"] = retailDisplayIDs(book)
+	defaults := book
+	defaults.GroupDisplayOrder = nil
+	data["default_product_ids"] = retailDisplayIDs(defaults)
 	if common.IsRetailSite() {
 		data["model_tariff_choices"] = retailTariffChoices(book)
 		data["official_price_task"] = syncStatus
@@ -156,6 +161,34 @@ func GetRetailPricingAdmin(c *gin.Context) {
 		data["sale_multipliers"] = factors
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": data})
+}
+
+// retailDisplayIDs 仅供管理员目录使用，普通用户只能读取过滤后的产品。
+func retailDisplayIDs(book retailprice.Book) []string {
+	ids := make([]string, 0, len(book.Products))
+	for _, p := range book.OrderedProducts() {
+		ids = append(ids, p.ID)
+	}
+	return ids
+}
+
+// PutRetailGroupOrder 按管理员打开排序面板时的版本保存，忽略请求中无关的定价和路由字段。
+func PutRetailGroupOrder(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
+	var input struct {
+		ExpectedVersion int64    `json:"expected_version"`
+		Order           []string `json:"group_display_order"`
+	}
+	if !common.IsRetailSite() || c.ShouldBindJSON(&input) != nil {
+		retailPricingManagementError(c, retailprice.ErrConfig)
+		return
+	}
+	version, err := model.SaveRetailGroupOrder(c.Request.Context(), input.ExpectedVersion, c.GetInt("id"), input.Order)
+	if err != nil {
+		retailPricingManagementError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"version": version}})
 }
 
 // SetRetailOfficialPriceReviewThreshold saves an administrator-reviewed price movement limit.
@@ -329,7 +362,7 @@ func PreviewRetailPricing(c *gin.Context) {
 		return
 	}
 	rows := []gin.H{}
-	for _, product := range input.Book.Products {
+	for _, product := range input.Book.OrderedProducts() {
 		for _, official := range input.Book.Models {
 			ceiling := retailprice.Prices{Input: "99999999", Output: "99999999", CacheRead: "99999999", CacheWrite: "99999999", CacheWrite1h: "99999999"}
 			policy := retailprice.KeyPolicy{ProductID: product.ID, AcceptFloating: true, Caps: map[string]retailprice.Prices{official.ID: ceiling}, MaxRequestCNY: "99999999", DailyBudgetCNY: "99999999"}
@@ -463,7 +496,7 @@ func writeRetailCatalog(c *gin.Context, group string, details *retailCapabilitie
 			c.JSON(200, gin.H{"success": true, "data": details})
 			return
 		}
-		c.JSON(200, gin.H{"success": true, "data": gin.H{"enabled": false, "version": version, "products": products}})
+		c.JSON(200, gin.H{"success": true, "data": gin.H{"enabled": false, "version": version, "products": products, "display_order_applied": true}})
 		return
 	}
 	targets, err := model.RetailDisplayTargets()
@@ -487,7 +520,7 @@ func writeRetailCatalog(c *gin.Context, group string, details *retailCapabilitie
 		c.JSON(200, gin.H{"success": true, "data": details})
 		return
 	}
-	for _, p := range book.Products {
+	for _, p := range book.OrderedProducts() {
 		if !p.AllowsGroup(group) {
 			continue
 		}
@@ -548,9 +581,9 @@ func writeRetailCatalog(c *gin.Context, group string, details *retailCapabilitie
 			}
 			models = append(models, offer)
 		}
-		products = append(products, gin.H{"id": p.ID, "name": p.Name, "models": models})
+		products = append(products, gin.H{"id": p.ID, "name": p.Name, "icon": p.Icon, "models": models})
 	}
-	c.JSON(200, gin.H{"success": true, "data": gin.H{"enabled": book.Enabled, "version": version, "server_time": now, "products": products}})
+	c.JSON(200, gin.H{"success": true, "data": gin.H{"enabled": book.Enabled, "version": version, "server_time": now, "products": products, "display_order_applied": true}})
 }
 
 // catalogDisplayPolicy 仅用于目录展示，不能用展示上限代替客户同意的扣费上限。

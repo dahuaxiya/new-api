@@ -117,6 +117,41 @@ describe('retail group pricing', () => {
     ).not.toBeInTheDocument()
   })
 
+  it('orders groups by model family and keeps the source order within a family', () => {
+    render(
+      <RetailGroupPrices
+        products={[
+          { ...products[1], id: 'gemini-group', name: 'Gemini group' },
+          { ...products[1], id: 'gpt-fast', name: 'gpt-fast' },
+          { ...products[0], id: 'claude-group', name: 'claude-normal' },
+          { ...products[0], id: 'gpt-normal', name: 'gpt-normal' },
+        ]}
+      />
+    )
+    const groupNav = screen.getByRole('navigation', { name: 'Call groups' })
+    const buttons = within(groupNav).getAllByRole('button')
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      expect.stringContaining('gpt-fast'),
+      expect.stringContaining('gpt-normal'),
+      expect.stringContaining('claude-normal'),
+      expect.stringContaining('Gemini group'),
+    ])
+  })
+
+  /** 服务端已排好顺序时，即使 GPT 在后也按管理员指定的第一组展示。 */
+  it('keeps operator order and selects its first available group', () => {
+    render(
+      <RetailGroupPrices
+        ordered
+        products={[
+          { ...products[0], name: 'Gemini first' },
+          { ...products[1], name: 'GPT second' },
+        ]}
+      />
+    )
+    expect(screen.getByRole('heading', { name: /Gemini first/ })).toBeVisible()
+  })
+
   it('shows the selected group factor once and removes it from every card', async () => {
     const user = userEvent.setup()
     render(<RetailGroupPrices products={products} />)
@@ -183,4 +218,15 @@ describe('retail group pricing', () => {
       within(table).queryByRole('columnheader', { name: /Official price/ })
     ).not.toBeInTheDocument()
   })
+})
+
+/** 覆盖只改变分组标识；移除后按该组模型重新识别。 */
+it('restores automatic group branding after clearing the catalog override', () => {
+  const { rerender } = render(
+    <RetailGroupPrices products={[{ ...products[0], icon: 'Qwen.Color' }]} />
+  )
+  const nav = screen.getByRole('navigation', { name: 'Call groups' })
+  expect(nav.querySelector('span[title="Qwen.Color"]')).toBeInTheDocument()
+  rerender(<RetailGroupPrices products={[products[0]]} />)
+  expect(nav.querySelector('span[title="OpenAI"]')).toBeInTheDocument()
 })

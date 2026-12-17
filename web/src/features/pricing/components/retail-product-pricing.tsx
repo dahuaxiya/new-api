@@ -67,7 +67,10 @@ export function RetailProductPricing() {
                 {t('New priced requests are currently paused')}
               </p>
             )}
-            <RetailGroupPrices products={query.data.products} />
+            <RetailGroupPrices
+              products={query.data.products}
+              ordered={query.data.display_order_applied}
+            />
             {user && (
               <Button variant='outline' render={<Link to='/keys' />}>
                 {t('API key price limits')}

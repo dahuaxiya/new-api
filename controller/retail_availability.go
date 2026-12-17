@@ -7,8 +7,6 @@ import (
 	"math"
 	"mime"
 	"net/http"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -262,7 +260,8 @@ func projectRetailAvailability(book retailprice.Book, channels []model.RetailBin
 	}
 	// 价表允许多个产品共用一个调用分组。聚合键用分组名，公开页始终只有一条时间轴。
 	groups := map[string]*groupActivity{}
-	for _, product := range book.Products {
+	var names []string
+	for _, product := range book.OrderedProducts() {
 		if product.Withdrawn || !product.Public || !retailprice.ValidBindingGroup(product.BindingGroup) {
 			continue
 		}
@@ -270,6 +269,7 @@ func projectRetailAvailability(book retailprice.Book, channels []model.RetailBin
 		if activity == nil {
 			activity = &groupActivity{seen: make(map[[2]string]bool)}
 			groups[product.BindingGroup] = activity
+			names = append(names, product.BindingGroup)
 		}
 		for _, route := range product.Routes {
 			group := trusted[route.ChannelID]
@@ -294,11 +294,11 @@ func projectRetailAvailability(book retailprice.Book, channels []model.RetailBin
 		}
 	}
 	out := make([]retailAvailabilityGroup, 0, len(groups))
-	for group, activity := range groups {
+	for _, group := range names {
+		activity := groups[group]
 		row := retailAvailabilityGroup{Group: group, Observed: activity.observed}
 		row.Metrics = map[string]retailMetricWindow{"90m": activity.series.Short.publicMetrics(&row.Short), "24h": activity.series.Day.publicMetrics(&row.Day)}
 		out = append(out, row)
 	}
-	slices.SortFunc(out, func(a, b retailAvailabilityGroup) int { return strings.Compare(a.Group, b.Group) })
 	return out
 }

@@ -16,11 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type {
-  RetailBindingChannel,
-  RetailGroupBinding,
-  RetailPriceBook,
-  RetailPricingState,
+import {
+  displayProducts,
+  type RetailBindingChannel,
+  type RetailGroupBinding,
+  type RetailPriceBook,
+  type RetailPricingState,
 } from '@/features/channels/retail-pricing-api'
 
 export type Inventory = {
@@ -42,7 +43,7 @@ export function indexConsumerPrices(state: RetailPricingState) {
     string,
     { product: RetailPriceBook['products'][number]; multiplier?: string }[]
   >()
-  for (const product of state.book?.products ?? []) {
+  for (const product of displayProducts(state)) {
     // 旧版库存接口按绑定标识返回引用；滚动升级时两种名称都必须找到同一商品的售价。
     for (const name of new Set([product.name, product.binding_group])) {
       if (!name) continue

@@ -39,6 +39,7 @@ import {
 } from '@/features/channels/retail-pricing-api'
 import { api } from '@/lib/api'
 
+import { GroupOrderDialog } from '../group-order-dialog'
 import { PublishedGroupDirectory } from '../published-group-directory'
 
 const policy = {
@@ -126,6 +127,56 @@ function renderDirectory(view: ReactNode) {
     <QueryClientProvider client={new QueryClient()}>{view}</QueryClientProvider>
   )
 }
+
+/** 移动后保存完整排列，重置则提交空数组让服务端重新归类。 */
+it.each([false, true])(
+  'saves the display preference (reset: %s)',
+  async (reset) => {
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    try {
+      renderDirectory(
+        <GroupOrderDialog
+          state={{
+            version: 17,
+            server_time: 0,
+            book: { ...book, group_display_order: ['empty', 'one'] },
+            display_product_ids: ['empty', 'one'],
+            default_product_ids: ['one', 'empty'],
+          }}
+        />
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Display order' }))
+      const dialog = within(await screen.findByRole('dialog'))
+      expect(
+        dialog.getByRole('button', { name: 'Save changes' })
+      ).toBeDisabled()
+      fireEvent.click(
+        reset
+          ? dialog.getByRole('button', { name: 'Restore defaults' })
+          : within(dialog.getAllByRole('listitem')[1]).getByRole('button', {
+              name: /Move .* up/,
+            })
+      )
+      expect(dialog.getAllByRole('listitem')[0]).toHaveTextContent(
+        'claude-normal'
+      )
+      fireEvent.click(dialog.getByRole('button', { name: 'Save changes' }))
+      await waitFor(() =>
+        expect(put).toHaveBeenCalledWith(
+          '/api/retail/admin/pricing/group-order',
+          {
+            expected_version: 17,
+            group_display_order: reset ? [] : ['one', 'empty'],
+          }
+        )
+      )
+    } finally {
+      put.mockRestore()
+    }
+  }
+)
 
 /** 命中备用组时保留整组，每条线路的 Key 与配置状态保持配对。 */
 it('keeps both routes and their individual switches when a search matches only the backup', () => {
@@ -668,3 +719,39 @@ it('blocks a disable when the inventory has moved to a newer book', async () => 
   ).toBeVisible()
   expect(dialog.getByRole('button', { name: 'Disable' })).toBeDisabled()
 })
+/** 分组名和上游别名都可能误导识别。混合线路要退回占位图，手选则覆盖整个组。 */
+it.each([
+  ['gpt-6', undefined, 'OpenAI'],
+  ['claude-opus', undefined, null],
+  ['unrecognized', undefined, null],
+  ['unrecognized', 'Gemini.Color', 'Gemini.Color'],
+  ['gpt-6', 'not-in-registry', 'OpenAI'],
+] as const)(
+  'resolves %s with override %s across both routes',
+  (second, icon, expected) => {
+    const product = book.products[0]
+    const input: RetailPriceBook = {
+      ...book,
+      models: ['gpt-5', second].map((name, i) => ({
+        id: String(i),
+        official_model: name,
+      })) as RetailPriceBook['models'],
+      products: [
+        {
+          ...product,
+          icon,
+          routes: product.routes.map((route, i) => ({
+            ...route,
+            models: { [i]: 'claude-remote' },
+          })),
+        },
+      ],
+    }
+    const { container } = renderDirectory(
+      <PublishedGroupDirectory {...props} book={input} />
+    )
+    const logos = container.querySelectorAll('.gm-group-logo')
+    expect(logos).toHaveLength(1)
+    expect(logos[0].getAttribute('title')).toBe(expected)
+  }
+)

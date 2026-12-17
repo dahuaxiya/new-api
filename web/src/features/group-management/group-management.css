@@ -176,7 +176,74 @@
 .gm-table .gm-row {
   height: 48px;
 }
+.gm-table:not([data-sorting]) .gm-row:hover {
+  background: color-mix(in srgb, var(--muted) 55%, var(--card));
+}
+.gm-group-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.gm-group-logo {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-inline-end: 3px;
+  color: var(--foreground);
+}
+.gm-group-label > div {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.gm-table .gm-grip {
+  flex-shrink: 0;
+  margin-inline-start: -14px;
+  color: var(--muted-foreground);
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+}
+.gm-table .gm-grip:hover,
+.gm-table .gm-grip:focus-visible {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 9%, transparent);
+}
+.gm-table .gm-grip:active {
+  cursor: grabbing;
+}
+.gm-table .gm-grip[aria-disabled='true'] {
+  cursor: progress;
+}
+/* 只给让位的行加过渡，手柄所在行始终与指针同步。 */
+.gm-table[data-sorting] {
+  user-select: none;
+  overflow-anchor: none;
+}
+.gm-table[data-sorting='true'] {
+  cursor: grabbing;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .gm-table[data-sorting='true'] .gm-product:not([data-dragging]) {
+    transition: transform 170ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+}
+.gm-product[data-dragging] {
+  position: relative;
+  z-index: 1;
+  background: var(--card);
+  box-shadow: 0 5px 14px color-mix(in srgb, var(--foreground) 12%, transparent);
+}
+.gm-product[data-dragging] .gm-row {
+  background: color-mix(in srgb, var(--primary) 7%, var(--card));
+}
+.gm-product[data-dragging] .gm-grip {
+  color: var(--primary);
+}
 .gm-table .gm-group-name {
+  display: block;
+  text-wrap: balance;
   color: var(--foreground);
   font-size: 15px;
   font-weight: 620;
@@ -392,11 +459,34 @@
   font-size: 13px;
   font-weight: 550;
 }
+.gm-logo-popup [role='option'] {
+  min-height: 36px;
+  gap: 10px;
+  padding-inline-start: 10px;
+}
+.gm-logo-popup [role='option'][aria-selected='true'] {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 8%, var(--popover));
+}
+/* 选项通过 Portal 挂到抽屉外，不能依赖工作区的容器查询。 */
+@media (max-width: 700px), (pointer: coarse) {
+  .gm-logo-popup [role='option'] {
+    min-height: 44px;
+  }
+  .gm-drawer .gm-drawer-footer button {
+    min-height: 44px;
+  }
+}
 .gm-field input,
+.gm-field [data-slot='input-group'],
 .gm-key-panel select {
   height: 38px;
   background: var(--card);
   font-weight: 450;
+}
+.gm-field [data-slot='input-group'] input {
+  height: 100%;
+  background: transparent;
 }
 .gm-key-panel {
   padding: 15px;
@@ -517,8 +607,8 @@
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas: 'group state' 'rate rate' 'key action' 'upstream action';
     align-items: center;
-    gap: 3px 8px;
-    padding: 10px 14px;
+    gap: 0 8px;
+    padding: 8px 14px 14px;
   }
   .gm-table .gm-row:not(:first-child) {
     grid-template-areas: 'key state' 'upstream state';
@@ -527,6 +617,15 @@
   .gm-table .gm-row th {
     padding: 0;
     height: auto;
+  }
+  .gm-table .gm-grip {
+    margin-inline-start: -11px;
+    width: 40px;
+    height: 44px;
+  }
+  /* 把手独占左侧触控区。搜索隐藏把手时，所有线路的资料一起移回左侧。 */
+  .gm-product:has(.gm-grip) :is(.gm-rate, .gm-key, .gm-upstream) {
+    padding-inline-start: 34px;
   }
   .gm-group {
     grid-area: group;
@@ -554,6 +653,10 @@
   .gm-table .gm-upstream {
     font-size: 12px;
   }
+  .gm-upstream .gm-narrow-label {
+    display: inline;
+    margin-inline-end: 3px;
+  }
   .gm-binding {
     gap: 6px;
   }
@@ -563,11 +666,11 @@
   }
   .gm-action {
     grid-area: action;
-    align-self: end;
+    align-self: center;
   }
   .gm-action button {
-    min-height: 36px;
-    min-width: 42px;
+    min-height: 44px;
+    min-width: 44px;
   }
   .gm-table .gm-product:first-of-type {
     border-top: 1px solid var(--border);
@@ -602,6 +705,27 @@
   }
   .gm-heading-line h3 {
     font-size: 15px;
+  }
+}
+/* 手机或侧栏压窄工作区时，让位给完整标题，两个操作仍保留各自的文字与触控区。 */
+@container group-workspace (max-width: 340px) {
+  .gm-directory-head {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .gm-publish {
+    grid-area: 3 / 1;
+  }
+  .gm-publish button {
+    flex: 1 1 auto;
+    min-height: 40px;
+    white-space: normal;
+    height: auto;
+  }
+  .gm-publish button > span {
+    display: inline;
+  }
+  .gm-tools {
+    grid-area: 4 / 1;
   }
 }
 @media (max-width: 480px) {
