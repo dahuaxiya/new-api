@@ -8463,7 +8463,7 @@
     "Prices are read from the admin pricing and stay in sync.": "價格讀取後台定價，保持同步。",
     "One API address.": "一個位址，",
     "Multiple models.": "串接多種模型。",
-    "OpenAI-compatible API access. Choose a model, create a key, and track usage and cost for each request.": "相容 OpenAI API。選擇模型、建立金鑰，查看每次請求的用量與費用。",
+    "Use luobocode’s OpenAI-compatible API to access GPT, Claude, Gemini and DeepSeek. Compare model prices and track usage and cost per request.": "透過 luobocode（蘿蔔）串接 GPT、Claude、Gemini 和 DeepSeek。介面相容於 OpenAI API，可比較模型價格，查看每次呼叫的用量和費用。",
     "OpenAI-compatible": "OpenAI 相容",
     "Usage records": "用量紀錄",
     "API access.": "API 轉接。",

@@ -56,7 +56,7 @@ export function RetailHero(props: { isAuthenticated: boolean }) {
           </h1>
           <p className='text-muted-foreground mt-7 max-w-[27rem] text-[15px] leading-7'>
             {t(
-              'OpenAI-compatible API access. Choose a model, create a key, and track usage and cost for each request.'
+              'Use luobocode’s OpenAI-compatible API to access GPT, Claude, Gemini and DeepSeek. Compare model prices and track usage and cost per request.'
             )}
           </p>
           <div className='mt-9 flex flex-wrap items-center gap-4'>
@@ -107,7 +107,11 @@ export function RetailHero(props: { isAuthenticated: boolean }) {
         </figure>
       </section>
 
-      <div className='luobo-principles grid border-y md:grid-cols-3'>
+      {/* 避免搜索摘要把独立功能卡片的半句拼到介绍文字末尾。 */}
+      <div
+        data-nosnippet=''
+        className='luobo-principles grid border-y md:grid-cols-3'
+      >
         {[
           {
             icon: Braces,

@@ -8415,7 +8415,7 @@
     "Prices are read from the admin pricing and stay in sync.": "Цены читаются из тарифов админки и остаются синхронизированными.",
     "One API address.": "Один адрес API.",
     "Multiple models.": "Несколько моделей.",
-    "OpenAI-compatible API access. Choose a model, create a key, and track usage and cost for each request.": "API, совместимый с OpenAI. Выберите модель, создайте ключ и отслеживайте расход и стоимость каждого запроса.",
+    "Use luobocode’s OpenAI-compatible API to access GPT, Claude, Gemini and DeepSeek. Compare model prices and track usage and cost per request.": "Подключайте GPT, Claude, Gemini и DeepSeek через совместимый с OpenAI API сервиса luobocode. Сравнивайте тарифы и отслеживайте расход и стоимость каждого запроса.",
     "OpenAI-compatible": "Совместимость с OpenAI",
     "Usage records": "История использования",
     "API access.": "Доступ к API.",

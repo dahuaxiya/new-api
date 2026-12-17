@@ -8415,7 +8415,7 @@
     "Prices are read from the admin pricing and stay in sync.": "料金は管理画面の料金設定から読み取り、同期を保ちます。",
     "One API address.": "ひとつの API で、",
     "Multiple models.": "複数のモデルに接続。",
-    "OpenAI-compatible API access. Choose a model, create a key, and track usage and cost for each request.": "OpenAI 互換 API。モデルを選び、キーを作成して、リクエストごとの使用量と料金を確認できます。",
+    "Use luobocode’s OpenAI-compatible API to access GPT, Claude, Gemini and DeepSeek. Compare model prices and track usage and cost per request.": "luobocode の OpenAI 互換 API から GPT、Claude、Gemini、DeepSeek を利用できます。モデルの料金を比較し、リクエストごとの使用量と費用を確認できます。",
     "OpenAI-compatible": "OpenAI 互換",
     "Usage records": "使用履歴",
     "API access.": "API 接続。",

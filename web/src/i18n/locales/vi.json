@@ -8415,7 +8415,7 @@
     "Prices are read from the admin pricing and stay in sync.": "Giá được đọc từ bảng giá quản trị và luôn đồng bộ.",
     "One API address.": "Một địa chỉ API.",
     "Multiple models.": "Nhiều mô hình.",
-    "OpenAI-compatible API access. Choose a model, create a key, and track usage and cost for each request.": "API tương thích OpenAI. Chọn mô hình, tạo khóa và xem mức sử dụng cùng chi phí của từng yêu cầu.",
+    "Use luobocode’s OpenAI-compatible API to access GPT, Claude, Gemini and DeepSeek. Compare model prices and track usage and cost per request.": "Dùng API tương thích với OpenAI của luobocode để truy cập GPT, Claude, Gemini và DeepSeek. So sánh giá các mô hình và xem mức sử dụng cùng chi phí của từng yêu cầu.",
     "OpenAI-compatible": "Tương thích OpenAI",
     "Usage records": "Lịch sử sử dụng",
     "API access.": "Truy cập API.",

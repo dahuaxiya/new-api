@@ -8514,7 +8514,7 @@
     "Prices are read from the admin pricing and stay in sync.": "价格读取后台定价，保持同步。",
     "One API address.": "一个地址，",
     "Multiple models.": "接入多种模型。",
-    "OpenAI-compatible API access. Choose a model, create a key, and track usage and cost for each request.": "兼容 OpenAI API。选择模型、创建密钥，查看每次请求的用量和费用。",
+    "Use luobocode’s OpenAI-compatible API to access GPT, Claude, Gemini and DeepSeek. Compare model prices and track usage and cost per request.": "用 luobocode（萝卜）接入 GPT、Claude、Gemini 和 DeepSeek。接口兼容 OpenAI API，可比较模型价格，查看每次调用的用量和费用。",
     "OpenAI-compatible": "OpenAI 兼容",
     "Usage records": "用量记录",
     "API access.": "API 中转。",

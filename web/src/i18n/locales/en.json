@@ -8475,7 +8475,7 @@
     "Prices are read from the admin pricing and stay in sync.": "Prices are read from the admin pricing and stay in sync.",
     "One API address.": "One API address.",
     "Multiple models.": "Multiple models.",
-    "OpenAI-compatible API access. Choose a model, create a key, and track usage and cost for each request.": "OpenAI-compatible API access. Choose a model, create a key, and track usage and cost for each request.",
+    "Use luobocode’s OpenAI-compatible API to access GPT, Claude, Gemini and DeepSeek. Compare model prices and track usage and cost per request.": "Use luobocode’s OpenAI-compatible API to access GPT, Claude, Gemini and DeepSeek. Compare model prices and track usage and cost per request.",
     "OpenAI-compatible": "OpenAI-compatible",
     "Usage records": "Usage records",
     "API access.": "API access.",

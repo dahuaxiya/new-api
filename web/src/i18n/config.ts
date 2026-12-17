@@ -20,6 +20,8 @@ import i18n, { type BackendModule } from 'i18next'
 import LanguageDetector from 'i18next-browser-languagedetector'
 import { initReactI18next } from 'react-i18next'
 
+import { retailOrigin } from '@/lib/retail-search'
+
 import { convertDetectedLanguage } from './languages'
 
 // Each literal import produces an independent, content-hashed cache entry.
@@ -67,7 +69,13 @@ i18n
       escapeValue: false, // not needed for react as it escapes by default
     },
     detection: {
-      order: ['localStorage', 'navigator'],
+      // 中文公开入口的首访正文与搜索摘要使用同一种语言。已选语言优先，其他入口继续跟随浏览器。
+      order:
+        typeof document !== 'undefined' &&
+        document.documentElement.lang === 'zh-CN' &&
+        window.location.origin === retailOrigin
+          ? ['localStorage', 'htmlTag', 'navigator']
+          : ['localStorage', 'navigator'],
       caches: ['localStorage'],
       // Browsers report `zh-CN`/`zh-TW`/`zh`; map them onto our `zhCN`/`zhTW`
       // codes (non-Chinese codes pass through for normal supportedLngs matching).

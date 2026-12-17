@@ -27,12 +27,14 @@ import '@/lib/dayjs'
 import { initializeFrontendCache } from '@/lib/frontend-cache'
 import { createAppQueryClient } from '@/lib/query-client'
 import { installRetailPageviews, retailWebsiteId } from '@/lib/retail-pageviews'
+import { applyRetailSearch, retailOrigin } from '@/lib/retail-search'
 import { readCachedStatus, statusQueryOptions } from '@/lib/status-query'
 
 import { DirectionProvider } from './context/direction-provider'
 import { FontProvider } from './context/font-provider'
 import { ThemeProvider } from './context/theme-provider'
-import './i18n/config'
+import i18n from './i18n/config'
+import { toIntlLocale } from './i18n/languages'
 // Generated Routes
 import { routeTree } from './routeTree.gen'
 
@@ -88,16 +90,35 @@ const rootElement = document.querySelector<HTMLElement>('#root')
 if (!rootElement) {
   throw new Error('Root element not found')
 }
-// Set document.title and favicon from cached status, then refresh from network
+/** 系统名可能在跳转后才返回，始终按当前地址更新标题，防止迟到的响应覆盖公开页。 */
 ;(function initSystemBranding() {
   try {
     if (typeof window === 'undefined' || typeof document === 'undefined') return
+    const retail = window.location.origin === retailOrigin
+    let systemName = 'luobocode · 中转站'
+    /** 缓存和网络响应复用同一入口，其他站点继续显示自己的系统名称。 */
     const apply = (name: string) => {
+      if (retail) {
+        systemName = name
+        applyRetailSearch(document, window.location.pathname, name)
+        return
+      }
       document.title = name
       const metaTitle = document.querySelector(
         'meta[name="title"]'
       ) as HTMLMetaElement | null
       if (metaTitle) metaTitle.setAttribute('content', name)
+    }
+    if (retail) {
+      // 直接进入页面、历史记录跳转和应用内导航都要更新，预加载不改当前页面。
+      apply(systemName)
+      router.subscribe('onResolved', () => apply(systemName))
+      /** 标注实际界面语言，同时保留用户在站内切换语言的选择。 */
+      const syncLanguage = (language: string) => {
+        document.documentElement.lang = toIntlLocale(language) ?? 'zh-CN'
+      }
+      i18n.on('languageChanged', syncLanguage)
+      if (i18n.resolvedLanguage) syncLanguage(i18n.resolvedLanguage)
     }
     // Cache-first
     const cached = readCachedStatus()
