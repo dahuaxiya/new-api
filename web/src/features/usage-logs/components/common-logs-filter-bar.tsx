@@ -387,6 +387,7 @@ export function CommonLogsFilterBar<TData>(
   const dateRangeFilter = (
     <LogsFilterField wide>
       <CompactDateTimeRangePicker
+        compactDesktop={retail}
         start={filters.startTime}
         end={filters.endTime}
         onChange={({ start, end }) => {
@@ -660,7 +661,8 @@ export function CommonLogsFilterBar<TData>(
     <>
       <LogsFilterToolbar
         table={props.table}
-        defaultAdvancedOpen
+        inlineActions={retail}
+        defaultAdvancedOpen={!retail}
         searchDisabled={invalidChannel}
         compactMobile
         mobileDrawer={{ open: drawerOpen, onOpenChange: setDrawerOpen }}
@@ -714,7 +716,7 @@ export function CommonLogsFilterBar<TData>(
             {appliedFilters}
           </div>
         )}
-        {!isMobile && statsBar}
+        {!isMobile && !retail && statsBar}
       </div>
     </>
   )

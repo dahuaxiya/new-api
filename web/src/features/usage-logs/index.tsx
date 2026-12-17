@@ -25,10 +25,12 @@ import type { NavGroup } from '@/components/layout/types'
 import { LoadingState } from '@/components/loading-state'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { CacheStatsDialog } from '@/features/system-settings/general/channel-affinity/cache-stats-dialog'
+import { useMediaQuery } from '@/hooks'
 import { useSidebarConfig } from '@/hooks/use-sidebar-config'
 import { useStatus } from '@/hooks/use-status'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { CommonLogsStats } from './components/common-logs-stats'
 import { UserInfoDialog } from './components/dialogs/user-info-dialog'
 import { RetailLogCatalogProvider } from './components/retail-log-group'
 import {
@@ -61,7 +63,10 @@ const SECTION_META: Record<UsageLogsSectionId, { titleKey: string }> = {
   },
 }
 
-/** 零售站将实际成本与普通日志并列；切换账号或查看范围时销毁旧表单和候选列表。 */
+/**
+ * 零售站用页签标识当前视图，桌面汇总与范围选择同排。切换账号或范围时重新挂载汇总，避免显示上一身份的占位值。
+ * @return 当前路由可用的日志或成本视图。
+ */
 function UsageLogsContent() {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -81,6 +86,7 @@ function UsageLogsContent() {
   const { canManageScope, viewScope, setViewScope, isAdminView } =
     useLogsViewScope()
   const retail = useStatus().status?.site_mode === 'retail'
+  const isMobile = useMediaQuery('(max-width: 640px)')
   const identity = useAuthStore((state) =>
     state.auth.user
       ? `${state.auth.user.id}:${state.auth.session?.sid}:${isAdminView}`
@@ -132,16 +138,51 @@ function UsageLogsContent() {
   )
 
   const isTask = activeCategory === 'drawing' || activeCategory === 'task'
+  const useTabHeading = retail && !isTask
   const pageMeta = isTask ? SECTION_META.task : SECTION_META.common
   const sections = isTask ? visibleSections : (['common', 'costs'] as const)
+  const sectionTabs = (
+    <Tabs value={activeCategory} onValueChange={handleSectionChange}>
+      <TabsList
+        aria-label={t(isTask ? 'Task Logs' : 'Usage Logs')}
+        variant={useTabHeading ? 'line' : 'default'}
+        className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'
+      >
+        {sections.map((section) => (
+          <TabsTrigger
+            key={section}
+            value={section}
+            className={
+              useTabHeading
+                ? 'data-active:text-primary after:bg-primary text-base font-semibold max-[360px]:px-1 max-[360px]:text-sm'
+                : undefined
+            }
+          >
+            {t(SECTION_META[section].titleKey)}
+          </TabsTrigger>
+        ))}
+      </TabsList>
+    </Tabs>
+  )
 
   return (
     <>
-      <SectionPageLayout fixedContent>
+      <SectionPageLayout
+        fixedContent
+        titleNavigation={useTabHeading && sectionTabs}
+      >
         <SectionPageLayout.Title>
-          {t(pageMeta.titleKey)}
+          {t(
+            useTabHeading
+              ? SECTION_META[activeCategory].titleKey
+              : pageMeta.titleKey
+          )}
         </SectionPageLayout.Title>
         <SectionPageLayout.Actions>
+          {/* 手机保留折叠面板中的汇总，成本页由自身展示对应统计。 */}
+          {!isMobile && retail && activeCategory === 'common' && (
+            <CommonLogsStats key={identity} />
+          )}
           {canManageScope && (
             <Tabs value={viewScope} onValueChange={handleViewScopeChange}>
               <TabsList>
@@ -153,17 +194,7 @@ function UsageLogsContent() {
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
           <div className='flex h-full min-h-0 flex-col gap-4'>
-            {(isTask ? visibleSections.length > 1 : retail) && (
-              <Tabs value={activeCategory} onValueChange={handleSectionChange}>
-                <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
-                  {sections.map((section) => (
-                    <TabsTrigger key={section} value={section}>
-                      {t(SECTION_META[section].titleKey)}
-                    </TabsTrigger>
-                  ))}
-                </TabsList>
-              </Tabs>
-            )}
+            {isTask && visibleSections.length > 1 && sectionTabs}
             <div className='min-h-0 min-w-0 flex-1'>
               {activeCategory === 'costs' && retail && identity && (
                 <div className='h-full overflow-auto'>

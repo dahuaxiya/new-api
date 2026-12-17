@@ -54,6 +54,8 @@ export type SectionPageLayoutProps = {
   children: ReactNode
   fixedContent?: boolean
   stackActionsOnMobile?: boolean
+  /** 由导航标识当前页面时，保留读屏标题，不再重复显示同名标题。 */
+  titleNavigation?: ReactNode
   /** 页面级视觉范围，避免覆盖其他控制台页面。 */
   className?: string
   /** 标题下的说明，与标题分开以保持语义和窄屏换行。 */
@@ -61,7 +63,7 @@ export type SectionPageLayoutProps = {
 }
 
 /**
- * 为标题和操作预留独立空间；手机优先显示正文，页面说明仍可展开阅读。
+ * 为标题或页签导航和操作预留独立空间。导航与语义标题平级，避免把交互控件放进标题。
  * @param props 标题、操作、正文插槽及可选的页面级说明。
  * @return 带滚动正文和独立分页区域的页面。
  */
@@ -89,24 +91,39 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
     }
   })
 
+  const titleClass = props.stackActionsOnMobile
+    ? 'min-w-0 flex-1 max-sm:basis-full'
+    : 'min-w-0 flex-1 max-sm:basis-32'
+
   return (
     <PageFooterProvider container={footerContainer}>
       <Main className={props.className}>
-        <div className='shrink-0 px-3 pt-3 pb-2.5 sm:px-4 sm:pt-5 sm:pb-3'>
+        <div
+          className={
+            props.titleNavigation
+              ? 'shrink-0 px-3 pt-3 pb-1.5 sm:px-4'
+              : 'shrink-0 px-3 pt-3 pb-2.5 sm:px-4 sm:pt-5 sm:pb-3'
+          }
+        >
           {breadcrumb != null && (
             <div className='mb-2 sm:mb-3'>{breadcrumb}</div>
           )}
           <div className='flex flex-wrap items-center justify-between gap-x-3 gap-y-2 sm:gap-x-4'>
             <div
               className={
-                props.stackActionsOnMobile
-                  ? 'min-w-0 flex-1 max-sm:basis-full'
-                  : 'min-w-0 flex-1 max-sm:basis-32'
+                props.titleNavigation ? 'min-w-0 flex-auto' : titleClass
               }
             >
-              <h2 className='text-base font-bold tracking-tight break-words sm:truncate sm:text-lg'>
+              <h2
+                className={
+                  props.titleNavigation
+                    ? 'sr-only'
+                    : 'text-base font-bold tracking-tight break-words sm:truncate sm:text-lg'
+                }
+              >
                 {title}
               </h2>
+              {props.titleNavigation}
               {props.description && (
                 <>
                   <details className='text-muted-foreground mt-1 text-xs sm:hidden'>

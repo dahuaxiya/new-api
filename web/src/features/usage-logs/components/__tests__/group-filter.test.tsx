@@ -269,6 +269,30 @@ it('loads personal groups and filters choices without submitting until Search', 
   expect(api.get).not.toHaveBeenCalledWith('/api/group/')
 })
 
+/** 零售站收起高级区时仍要提示已生效的请求条件，并允许直接移除。 */
+it('keeps retail request filters visible while advanced fields are collapsed', async () => {
+  const router = await renderFilter(
+    '/usage-logs/common?requestId=req-XYZ',
+    undefined,
+    undefined,
+    'desktop',
+    true
+  )
+  const requestField = () =>
+    screen.queryByRole('combobox', { name: 'Request ID' })
+  expect(requestField()).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: /Expand\s*1/ }))
+  expect(requestField()).toHaveValue('req-XYZ')
+  await userEvent.click(screen.getByRole('button', { name: /Collapse/ }))
+  expect(requestField()).toBeNull()
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Clear: Request ID' })
+  )
+  await waitFor(() =>
+    expect(router.state.location.search).not.toHaveProperty('requestId')
+  )
+})
+
 it('offers retail product names and submits the selected name', async () => {
   const router = await renderFilter(
     undefined,

@@ -31,6 +31,7 @@ import dayjs from '@/lib/dayjs'
 import { cn } from '@/lib/utils'
 
 interface CompactDateTimeRangePickerProps {
+  compactDesktop?: boolean
   start?: Date
   end?: Date
   onChange: (range: { start?: Date; end?: Date }) => void
@@ -47,7 +48,13 @@ function fromInputValue(value: string): Date | undefined {
   return Number.isNaN(date.getTime()) ? undefined : date
 }
 
+/**
+ * 展示日志时间范围。同日只显示一次日期，完整起止时间仍可通过悬停和读屏获取。
+ * @param props 当前时间边界和确认回调，未限定日期时不补默认值。
+ * @return 带预设和精确到秒的编辑面板的日期按钮。
+ */
 export function CompactDateTimeRangePicker({
+  compactDesktop = false,
   start,
   end,
   onChange,
@@ -65,7 +72,7 @@ export function CompactDateTimeRangePicker({
     return `${startText} ~ ${endText}`
   }, [end, start, t])
 
-  const mobileLabel = useMemo(() => {
+  const compactLabel = useMemo(() => {
     if (!start || !end) return label
     if (dayjs(start).isSame(end, 'day')) {
       return `${dayjs(start).format('MM/DD HH:mm:ss')}–${dayjs(end).format('HH:mm:ss')}`
@@ -128,6 +135,7 @@ export function CompactDateTimeRangePicker({
             type='button'
             variant='outline'
             aria-label={label}
+            title={label}
             className={cn(
               'w-full justify-start gap-2 px-2.5 text-sm leading-5 font-normal tabular-nums',
               !start && !end && 'text-muted-foreground',
@@ -137,9 +145,11 @@ export function CompactDateTimeRangePicker({
         }
       >
         <CalendarDays className='text-muted-foreground size-4 shrink-0' />
-        <span className='hidden truncate sm:block'>{label}</span>
+        <span className='hidden truncate sm:block'>
+          {compactDesktop ? compactLabel : label}
+        </span>
         <span className='min-w-0 [overflow-wrap:anywhere] whitespace-normal sm:hidden'>
-          {mobileLabel}
+          {compactLabel}
         </span>
       </PopoverTrigger>
       <PopoverContent

@@ -45,6 +45,8 @@ interface LogsFilterToolbarProps<TData> {
   primaryFilters: ReactNode
   advancedFilters?: ReactNode
   defaultAdvancedOpen?: boolean
+  /** 适用于五个常用筛选项和独立页头统计，宽度不足时将操作整体放到下一行。 */
+  inlineActions?: boolean
   compactMobile?: boolean
   mobilePinnedFilters?: ReactNode
   mobileFilters?: ReactNode
@@ -94,15 +96,15 @@ export function LogsFilterInput(props: ComponentProps<typeof Input>) {
 }
 
 /**
- * 桌面展开高级条件，窄屏把条件放入抽屉。允许调用方在键盘提交后关闭同一个抽屉。
+ * 桌面按工具栏实际可用宽度排列操作，避免侧栏展开时挤压输入框。手机继续使用受控抽屉。
  * @param props 各日志页面的筛选字段、动作和可选的受控抽屉状态。
  * @return 桌面工具栏或带快捷操作的移动面板。
  */
 export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
   const { t } = useTranslation()
-  const [advancedOpen, setAdvancedOpen] = useState(
-    props.defaultAdvancedOpen ?? false
-  )
+  // 站点模式可能晚于工具栏加载。手动展开或收起后才固定选择，避免刷新配置打断输入。
+  const [advancedOverride, setAdvancedOverride] = useState<boolean>()
+  const advancedOpen = advancedOverride ?? props.defaultAdvancedOpen ?? false
   const [localDrawerOpen, setLocalDrawerOpen] = useState(false)
   const mobileFiltersOpen = props.mobileDrawer?.open ?? localDrawerOpen
   const setMobileFiltersOpen =
@@ -128,7 +130,7 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
     <Button
       type='button'
       variant='ghost'
-      onClick={() => setAdvancedOpen((open) => !open)}
+      onClick={() => setAdvancedOverride(!advancedOpen)}
       aria-expanded={advancedOpen}
       className={cn(
         'text-muted-foreground hover:text-foreground gap-1 px-2',
@@ -269,22 +271,53 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
     )
   }
 
+  const actions = (
+    <div className='ms-auto flex max-w-full flex-wrap items-center justify-end gap-1.5 sm:gap-2'>
+      {props.inlineActions && advancedToggle}
+      {props.actionStart}
+      <Button
+        type='button'
+        variant='outline'
+        onClick={props.onReset}
+        disabled={!props.hasActiveFilters}
+      >
+        {t('Reset')}
+      </Button>
+      <Button
+        type='button'
+        onClick={props.onSearch}
+        disabled={props.searchLoading || props.searchDisabled}
+      >
+        {props.searchLoading && <Loader2 className='animate-spin' />}
+        {t('Search')}
+      </Button>
+      {props.actionEnd}
+      <DataTableViewOptions table={props.table} />
+    </div>
+  )
+
   return (
     <div
       className={cn(
-        'bg-card/50 rounded-lg border p-2.5 sm:p-3',
+        props.inlineActions
+          ? '@container/log-filters'
+          : 'bg-card/50 rounded-lg border p-2.5 sm:p-3',
         props.className
       )}
     >
       <div className='flex flex-wrap items-start gap-2'>
-        <div className='grid min-w-0 flex-1 grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(10rem,1fr))]'>
+        {/* 主筛选区与操作组各自保持完整，长翻译或较窄容器会自然换行。 */}
+        <div
+          className={cn(
+            'grid min-w-0 flex-1 gap-2',
+            props.inlineActions
+              ? 'basis-[44rem] grid-cols-3 @min-[44rem]/log-filters:grid-cols-[minmax(15rem,2fr)_1.2fr_1fr_1fr_1.1fr] @min-[44rem]/log-filters:[&>*:first-child]:col-span-1'
+              : 'grid-cols-1 sm:grid-cols-[repeat(auto-fit,minmax(10rem,1fr))]'
+          )}
+        >
           {props.primaryFilters}
         </div>
-        {advancedToggle && (
-          <div className='flex shrink-0 items-center justify-end'>
-            {advancedToggle}
-          </div>
-        )}
+        {props.inlineActions ? actions : advancedToggle}
       </div>
 
       {advancedOpen && props.advancedFilters && (
@@ -293,30 +326,12 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
         </div>
       )}
 
-      <div className='mt-2 flex flex-wrap items-center gap-2'>
-        {props.stats}
-        <div className='ms-auto flex flex-wrap items-center justify-end gap-1.5 sm:gap-2'>
-          {props.actionStart}
-          <Button
-            type='button'
-            variant='outline'
-            onClick={props.onReset}
-            disabled={!props.hasActiveFilters}
-          >
-            {t('Reset')}
-          </Button>
-          <Button
-            type='button'
-            onClick={props.onSearch}
-            disabled={props.searchLoading || props.searchDisabled}
-          >
-            {props.searchLoading && <Loader2 className='animate-spin' />}
-            {t('Search')}
-          </Button>
-          {props.actionEnd}
-          <DataTableViewOptions table={props.table} />
+      {!props.inlineActions && (
+        <div className='mt-2 flex flex-wrap items-center gap-2'>
+          {props.stats}
+          {actions}
         </div>
-      </div>
+      )}
     </div>
   )
 }
