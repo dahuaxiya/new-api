@@ -1,13 +1,16 @@
 package controller
 
 import (
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/retailprice"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
@@ -443,6 +446,11 @@ func writeRetailCatalog(c *gin.Context, group string) {
 		retailPricingManagementError(c, err)
 		return
 	}
+	imageModes, legacyImages, err := retailCatalogChatImageModes(targets)
+	if err != nil {
+		retailPricingManagementError(c, err)
+		return
+	}
 	// 同一份目录跨整点生成时也要使用同一个计价时刻。
 	now := time.Now().Unix()
 	for _, p := range book.Products {
@@ -481,6 +489,24 @@ func writeRetailCatalog(c *gin.Context, group string) {
 				"valid_until": quote.ValidUntil, "max_input": quote.Model.InputTokenLimit(), "max_output": official.MaxOutput,
 				"reference_image": official.Kind == "image" && service.RetailReferenceModel(official.ID),
 			}
+			if official.Kind == "" || official.Kind == "text" {
+				imageRoutes := 0
+				for _, channelID := range quote.Channels {
+					mapped := targets[official.ID][channelID]
+					if service.RetailChatAcceptsImages(mapped, imageModes[mapped], legacyImages[channelID]) {
+						imageRoutes++
+					}
+				}
+				// A mixed group cannot promise that the selected route will accept the image.
+				switch {
+				case imageRoutes == 0:
+					offer["chat_image_input"] = "unsupported"
+				case imageRoutes == len(quote.Channels):
+					offer["chat_image_input"] = "supported"
+				default:
+					offer["chat_image_input"] = "partial"
+				}
+			}
 			if rule, ok := book.XingTariffs[p.ID][official.ID]; ok {
 				offer["periods"] = rule.CatalogPeriods(quote, now)
 			}
@@ -489,4 +515,37 @@ func writeRetailCatalog(c *gin.Context, group string) {
 		products = append(products, gin.H{"id": p.ID, "name": p.Name, "models": models})
 	}
 	c.JSON(200, gin.H{"success": true, "data": gin.H{"enabled": book.Enabled, "version": version, "server_time": now, "products": products}})
+}
+
+// retailCatalogChatImageModes loads model overrides and legacy channel supplements in batches for public display.
+// It reads only the settings column and never returns internal model or channel identifiers to the client.
+func retailCatalogChatImageModes(targets model.RetailRouteTargets) (map[string]model.ChatImageMode, map[int][]string, error) {
+	names := make(map[string]struct{})
+	ids := make(map[int]struct{})
+	for _, routes := range targets {
+		for id, mapped := range routes {
+			names[mapped] = struct{}{}
+			ids[id] = struct{}{}
+		}
+	}
+	modes, err := model.ModelChatImageModes(slices.Collect(maps.Keys(names)))
+	if err != nil {
+		return nil, nil, err
+	}
+	legacy := make(map[int][]string)
+	if len(ids) == 0 {
+		return modes, legacy, nil
+	}
+	var channels []model.Channel
+	if err := model.DB.Select("id", "setting").Where("id IN ?", slices.Collect(maps.Keys(ids))).Find(&channels).Error; err != nil {
+		return nil, nil, err
+	}
+	for _, ch := range channels {
+		var setting dto.ChannelSettings
+		// The catalog is read-only. Unlike Channel.GetSetting, it must never repair malformed stored JSON.
+		if ch.Setting != nil && common.UnmarshalJsonStr(*ch.Setting, &setting) == nil && len(setting.RetailChatImageModels) > 0 {
+			legacy[ch.Id] = setting.RetailChatImageModels
+		}
+	}
+	return modes, legacy, nil
 }

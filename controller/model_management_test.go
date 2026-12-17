@@ -490,6 +490,50 @@ export function parseTaskResult() { return {}; }
 			}
 			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
 
+			t.Run("model_image_policy_survives_upgrade_and_edit", func(t *testing.T) {
+				const name = "image-policy-matrix-fixture"
+				record := model.Model{ModelName: name, Description: "existing description", Status: 1, SyncOfficial: 1}
+				require.NoError(t, db.Create(&record).Error)
+				t.Cleanup(func() { require.NoError(t, db.Unscoped().Delete(&model.Model{}, record.Id).Error) })
+				// Restore the old models schema while retaining a live row, then exercise idempotent startup migration.
+				require.NoError(t, db.Migrator().DropColumn(&model.Model{}, "chat_image_mode"))
+				for range 2 {
+					require.NoError(t, db.AutoMigrate(&model.Model{}))
+				}
+				var result struct {
+					Success bool
+					Data    model.Model
+				}
+				modelManagementRequest(t, func(c *gin.Context) {
+					c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(record.Id)}}
+					GetModelMeta(c)
+				}, "GET", fmt.Sprintf("/api/models/%d", record.Id), nil, &result)
+				require.True(t, result.Success)
+				require.Equal(t, "existing description", result.Data.Description)
+				require.Empty(t, result.Data.ChatImageMode)
+
+				record.ChatImageMode = model.ChatImageEnabled
+				modelManagementRequest(t, UpdateModelMeta, "PUT", "/api/models/", record, &result)
+				require.True(t, result.Success)
+				require.Equal(t, model.ChatImageEnabled, result.Data.ChatImageMode)
+				record.ChatImageMode = ""
+				modelManagementRequest(t, UpdateModelMeta, "PUT", "/api/models/", record, &result)
+				require.True(t, result.Success)
+				modes, err := model.ModelChatImageModes([]string{name})
+				require.NoError(t, err)
+				require.Equal(t, model.ChatImageEnabled, modes[name], "legacy metadata saves preserve the override")
+
+				record.ChatImageMode, record.NameRule = model.ChatImageDisabled, model.NameRulePrefix
+				modelManagementRequest(t, UpdateModelMeta, "PUT", "/api/models/", record, &result)
+				require.False(t, result.Success, "a rule cannot set image input for multiple models")
+				record.ChatImageMode = model.ChatImageAuto
+				modelManagementRequest(t, UpdateModelMeta, "PUT", "/api/models/", record, &result)
+				require.True(t, result.Success)
+				modes, err = model.ModelChatImageModes([]string{name})
+				require.NoError(t, err)
+				require.Empty(t, modes)
+			})
+
 			t.Run("square_states_follow_catalog_policy", func(t *testing.T) {
 				records := []model.Model{
 					{ModelName: "square-visible", Status: 1},

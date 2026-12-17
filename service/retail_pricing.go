@@ -30,6 +30,7 @@ import (
 
 // PrepareRetailPricing 在旧计费流程预扣前为零售请求创建人民币报价和预留。
 // 只有从未发布过的价表才允许回退到旧计费，已发布价表暂停后继续拦截。
+// Chat 看图能力按本次报价的实际模型判断，不能从用户提交的别名推断。
 // 返回值依次表示是否接管请求计费和是否因价格、线路或请求参数而拒绝。
 func PrepareRetailPricing(c *gin.Context, info *relaycommon.RelayInfo) (bool, *types.NewAPIError) {
 	if !c.GetBool("retail_request") {
@@ -166,16 +167,17 @@ func PrepareRetailPricing(c *gin.Context, info *relaycommon.RelayInfo) (bool, *t
 	if !imageRequest && !HasStudioVision(c.Request) {
 		path := c.Request.URL.Path
 		visionChannel := common.GetContextKeyInt(c, constant.ContextKeyChannelId)
-		allowChatImages := false
-		if path == "/v1/chat/completions" {
-			// 两条线路可出售同名模型。只按当前渠道配置和这次报价对应的实际模型判断。
+		pictures, err := retailRequestPictures(raw, path, func() (bool, error) {
+			// 同一个对外别名可映射到不同模型，即使渠道没有单独登记，也要查实际模型能力。
+			_, mapped := retailDispatchModels(book, quote.ProductID, visionChannel, quote.Model.ID)
 			setting, _ := common.GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting)
-			if len(setting.RetailChatImageModels) != 0 {
-				_, mapped := retailDispatchModels(book, quote.ProductID, visionChannel, quote.Model.ID)
-				allowChatImages = mapped != "" && slices.Contains(setting.RetailChatImageModels, mapped)
+			allowed, err := allowRetailChatImages(mapped, setting.RetailChatImageModels)
+			if err != nil {
+				// An unavailable capability store must not leak database errors or allow dispatch.
+				return false, retailprice.ErrConfig
 			}
-		}
-		pictures, err := retailRequestPictures(raw, path, allowChatImages)
+			return allowed, nil
+		})
 		if err != nil {
 			return true, retailRejection(c, "input", "register_media", err)
 		}
@@ -326,6 +328,7 @@ func retailDispatchModels(book retailprice.Book, productID string, channelID int
 
 // GuardRetailUpstream validates the final serialized body after model/parameter overrides, immediately before I/O.
 // Rates must still support the original sale quote; publishing a new version never reprices this request.
+// 出站时再次验证实际模型能力和渠道，避免参数覆盖或协议转换绕开图片检查。
 // 搜索按最终出站协议校验工具与预算，允许所有渠道类型转发已报价的搜索工具。
 func GuardRetailUpstream(c *gin.Context, req *http.Request, info *relaycommon.RelayInfo) error {
 	if c.GetBool("retail_client_discovery") && !strings.HasSuffix(req.URL.Path, "/responses") {
@@ -385,8 +388,12 @@ func GuardRetailUpstream(c *gin.Context, req *http.Request, info *relaycommon.Re
 	if channelID := c.GetInt("retail_chat_image_channel"); channelID != 0 {
 		// 只有这些出站协议会逐张核对已登记图片；更换渠道或转换成其他协议不能继承许可。
 		path := req.URL.Path
-		if channelID != info.ChannelId || !slices.Contains(info.ChannelSetting.RetailChatImageModels, upstreamModel) ||
+		if channelID != info.ChannelId ||
 			!(strings.HasSuffix(path, "/chat/completions") || strings.HasSuffix(path, "/responses") || strings.HasSuffix(path, "/messages")) {
+			return retailRejection(c, "dispatch", "chat_image_route_changed", retailprice.ErrAccess)
+		}
+		// Re-read the setting before I/O so an administrator can stop new dispatches without restarting.
+		if allowed, err := allowRetailChatImages(upstreamModel, info.ChannelSetting.RetailChatImageModels); err != nil || !allowed {
 			return retailRejection(c, "dispatch", "chat_image_route_changed", retailprice.ErrAccess)
 		}
 	}

@@ -533,6 +533,35 @@ it('prefills and creates metadata only when the user explicitly saves it', async
   )
 })
 
+it('saves the selected image input policy from a concrete retail model drawer', async () => {
+  await renderList([channel], { retail: true })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: { ...channel, id: 9, chat_image_mode: 'disabled' },
+    },
+  })
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Add metadata' }))
+  const policy = screen.getByRole('combobox', { name: 'Chat image input' })
+  expect(policy).toHaveTextContent('Use model catalog')
+  await user.click(policy)
+  await user.click(
+    await screen.findByRole('option', { name: 'Block image input' })
+  )
+  await user.click(screen.getByRole('button', { name: 'Save metadata' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/models/',
+      expect.objectContaining({
+        model_name: 'channel-only',
+        chat_image_mode: 'disabled',
+      }),
+      expect.anything()
+    )
+  )
+})
+
 it('keeps prices and channel explanations readable in the mobile card and detail drawer', async () => {
   const originalMatchMedia = window.matchMedia
   vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({

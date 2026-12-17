@@ -148,6 +148,10 @@ export function RetailModelCard(props: { model: RetailOffer }) {
           <p className='text-muted-foreground text-xs'>
             {model.video ? t('Video generation') : null}
             {!model.video && (image ? t('Image') : t('Text'))}
+            {model.chat_image_input === 'supported' &&
+              ` · ${t('Chat image input')}`}
+            {model.chat_image_input === 'partial' &&
+              ` · ${t('Chat image input on some routes')}`}
           </p>
         </div>
       </div>

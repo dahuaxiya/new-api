@@ -18,6 +18,14 @@ const (
 	NameRuleSuffix
 )
 
+type ChatImageMode string
+
+const (
+	ChatImageAuto     ChatImageMode = "auto"
+	ChatImageEnabled  ChatImageMode = "enabled"
+	ChatImageDisabled ChatImageMode = "disabled"
+)
+
 type ModelSquareState string
 
 const (
@@ -40,6 +48,7 @@ type Model struct {
 	Tags               string         `json:"tags,omitempty" gorm:"type:varchar(255)"`
 	VendorID           int            `json:"vendor_id,omitempty" gorm:"index"`
 	Endpoints          string         `json:"endpoints,omitempty" gorm:"type:text"`
+	ChatImageMode      ChatImageMode  `json:"chat_image_mode,omitempty" gorm:"size:16"`
 	SupportedEndpoints []string       `json:"supported_endpoints,omitempty" gorm:"-"`
 	Status             int            `json:"status" gorm:"default:1"`
 	SyncOfficial       int            `json:"sync_official" gorm:"default:1"`
@@ -58,6 +67,40 @@ type Model struct {
 	HasMetadata            bool             `json:"has_metadata" gorm:"-"`
 	ConfiguredChannelCount int              `json:"configured_channel_count" gorm:"-"`
 	SquareState            ModelSquareState `json:"square_state" gorm:"-"`
+}
+
+// ValidateChatImageMode prevents a name rule from granting image input to unrelated models.
+func (mi *Model) ValidateChatImageMode() error {
+	switch mi.ChatImageMode {
+	case "", ChatImageAuto:
+		return nil
+	case ChatImageEnabled, ChatImageDisabled:
+		if mi.NameRule == NameRuleExact {
+			return nil
+		}
+	}
+	return common.NewMessage("Chat image input must be set on an exact model")
+}
+
+// ModelChatImageModes reads explicit overrides for concrete upstream names.
+// It returns the stored spelling so a case-insensitive database match cannot grant another model a capability.
+func ModelChatImageModes(names []string) (map[string]ChatImageMode, error) {
+	modes := make(map[string]ChatImageMode)
+	// A catalog can contain many effective names; stay under the parameter limit on every database.
+	for start := 0; start < len(names); start += 500 {
+		var rows []Model
+		if err := DB.Select("model_name", "chat_image_mode").
+			Where("name_rule = ? AND chat_image_mode IN ? AND model_name IN ?", NameRuleExact, []ChatImageMode{ChatImageEnabled, ChatImageDisabled}, names[start:min(start+500, len(names))]).
+			Order("id").Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if _, exists := modes[row.ModelName]; !exists {
+				modes[row.ModelName] = row.ChatImageMode
+			}
+		}
+	}
+	return modes, nil
 }
 
 // MatchesName applies a metadata rule to a concrete channel model name.
@@ -233,7 +276,11 @@ func SearchModelsWithChannels(keyword, vendor, status, syncOfficial string, offs
 	return records[offset:end], int64(total), nil
 }
 
+// Insert creates metadata and rejects image capabilities configured on patterns.
 func (mi *Model) Insert() error {
+	if err := mi.ValidateChatImageMode(); err != nil {
+		return err
+	}
 	return metadataTransaction(func(tx *gorm.DB) error {
 		if err := validateModelVendor(tx, mi.VendorID); err != nil {
 			return err
@@ -258,14 +305,26 @@ func IsModelNameDuplicated(id int, name string) (bool, error) {
 	return cnt > 0, err
 }
 
+// Update saves metadata; older clients that omit the image setting keep the current exact-model override.
 func (mi *Model) Update() error {
+	if err := mi.ValidateChatImageMode(); err != nil {
+		return err
+	}
 	return metadataTransaction(func(tx *gorm.DB) error {
 		if err := validateModelVendor(tx, mi.VendorID); err != nil {
 			return err
 		}
 		mi.UpdatedTime = common.GetTimestamp()
+		fields := []string{"model_name", "description", "icon", "tags", "vendor_id", "endpoints", "status", "sync_official", "name_rule", "updated_time"}
+		if mi.NameRule != NameRuleExact {
+			// Converting an exact row to a rule must clear any old override, even if the client omits the field.
+			mi.ChatImageMode = ChatImageAuto
+		}
+		if mi.ChatImageMode != "" {
+			fields = append(fields, "chat_image_mode")
+		}
 		return tx.Model(&Model{}).Where("id = ?", mi.Id).
-			Select("model_name", "description", "icon", "tags", "vendor_id", "endpoints", "status", "sync_official", "name_rule", "updated_time").Updates(mi).Error
+			Select(fields).Updates(mi).Error
 	})
 }
 

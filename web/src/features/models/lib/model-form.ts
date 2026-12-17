@@ -37,6 +37,7 @@ export const modelFormSchema = z.object({
   vendor_id: z.number().optional(),
   endpoints: z.string().default(''),
   name_rule: z.number().min(0).max(3).default(0),
+  chat_image_mode: z.enum(['auto', 'enabled', 'disabled']).default('auto'),
   status: z.boolean().default(true),
   sync_official: z.boolean().default(true),
   enable_groups: z.array(z.string()).default([]),
@@ -79,6 +80,7 @@ export function transformModelToFormDefaults(model: Model): ModelFormValues {
     vendor_id: model.vendor_id,
     endpoints: model.endpoints || '',
     name_rule: model.name_rule || 0,
+    chat_image_mode: model.chat_image_mode ?? 'auto',
     status: model.status === 1,
     sync_official: model.sync_official === 1,
     enable_groups: model.enable_groups || [],
@@ -87,7 +89,7 @@ export function transformModelToFormDefaults(model: Model): ModelFormValues {
 }
 
 /**
- * Transform form data to model create/update payload
+ * Transform form data to model create/update payload. Name patterns cannot carry a concrete model capability.
  */
 export function transformFormDataToModelPayload(
   formData: ModelFormValues
@@ -101,6 +103,8 @@ export function transformFormDataToModelPayload(
     vendor_id: formData.vendor_id,
     endpoints: formData.endpoints || '',
     name_rule: formData.name_rule,
+    chat_image_mode:
+      formData.name_rule === 0 ? formData.chat_image_mode : 'auto',
     status: formData.status ? 1 : 0,
     sync_official: formData.sync_official ? 1 : 0,
     enable_groups: formData.enable_groups,

@@ -48,6 +48,7 @@ export function useModelPriceSource() {
     return indexOffers(catalog.data)
   }, [error, retail, catalog.data, catalog.isError])
   return {
+    retail,
     legacy,
     offers,
     catalog,

@@ -69,6 +69,36 @@ const products = [
 ]
 
 describe('retail group pricing', () => {
+  it('switching groups shows the current routes image capability without promising support on every route', async () => {
+    const user = userEvent.setup()
+    render(
+      <RetailGroupPrices
+        products={[
+          {
+            ...products[0],
+            models: [{ ...offer, chat_image_input: 'supported' }],
+          },
+          {
+            ...products[1],
+            models: [{ ...offer, chat_image_input: 'partial' }],
+          },
+          {
+            id: 'text-only',
+            name: 'Text only',
+            models: [{ ...offer, chat_image_input: 'unsupported' }],
+          },
+        ]}
+      />
+    )
+    expect(screen.getByText('Text · Chat image input')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: /Fast/ }))
+    expect(
+      screen.getByText('Text · Chat image input on some routes')
+    ).toBeVisible()
+    await user.click(screen.getByRole('button', { name: /Text only/ }))
+    expect(screen.queryByText(/Chat image input/)).not.toBeInTheDocument()
+  })
+
   it('switching groups replaces the billed price for the same model and keeps its USD reference', async () => {
     const user = userEvent.setup()
     render(<RetailGroupPrices products={products} />)

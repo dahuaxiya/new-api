@@ -98,6 +98,7 @@ func TestRetailSupplyIsolation(t *testing.T) {
 }
 
 // TestRetailHTTPRelay 从客户 Key 走真实鉴权、选路、HTTP 上游和结算，覆盖三种同步协议及缺失用量。
+// 图片用例同时核对映射后的模型和原图，防止只放开入站却在出站丢图。
 func TestRetailHTTPRelay(t *testing.T) {
 	t.Setenv("SITE_MODE", "retail")
 	oldTimeout := constant.StreamingTimeout
@@ -108,6 +109,7 @@ func TestRetailHTTPRelay(t *testing.T) {
 	const reference = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
 	// 复现现场的第八条消息、第二个内容块；允许和拒绝场景发送同一张图片。
 	chatImage := `{"model":"gpt-4o","max_tokens":20,"messages":[` + strings.Repeat(`{"role":"user","content":"hello"},`, 7) + `{"role":"user","content":[{"type":"text","text":"describe"},{"type":"image_url","image_url":{"url":"` + reference + `","detail":"low"}}]}]}`
+	geminiImage := strings.Replace(chatImage, strings.Repeat(`{"role":"user","content":"hello"},`, 7), `{"role":"user","content":"hello"},`, 1)
 	const chatImageResult = `{"id":"chat-image","object":"chat.completion","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"prompt_tokens_details":{"image_tokens":4},"completion_tokens":2,"total_tokens":12}}`
 	const imageBody = `{"model":"gpt-4o","input":[{"role":"user","content":[{"type":"input_image","detail":"low","image_url":"` + reference + `"}]}],"tools":[{"type":"image_generation"}],"tool_choice":{"type":"image_generation"},"max_output_tokens":20`
 	const item = `{"type":"image_generation_call","id":"ig-1","status":"completed","result":"iVBORw0KGgo="}`
@@ -160,7 +162,10 @@ func TestRetailHTTPRelay(t *testing.T) {
 			{"image_no_payload", "/v1/images/generations", `{"model":"gpt-4o","prompt":"a tree","n":1}`, `{"data":[{"revised_prompt":"tree"}],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12,"input_tokens_details":{"text_tokens":10,"image_tokens":0}}}`, types.RelayFormatOpenAIImage, 1, false},
 			{"chat", "/v1/chat/completions", `{"model":"gpt-4o","messages":[{"role":"user","content":"hello"}],"max_tokens":20}`, `{"id":"chat-1","object":"chat.completion","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`, types.RelayFormatOpenAI, 1, true},
 			{"chat_image_allowed", "/v1/chat/completions", chatImage, chatImageResult, types.RelayFormatOpenAI, 1, true},
+			{"chat_image_gemini", "/v1/chat/completions", geminiImage, chatImageResult, types.RelayFormatOpenAI, 1, true},
 			{"chat_image_unavailable", "/v1/chat/completions", chatImage, chatImageResult, types.RelayFormatOpenAI, 1, false},
+			{"chat_image_managed_enabled", "/v1/chat/completions", chatImage, chatImageResult, types.RelayFormatOpenAI, 1, true},
+			{"chat_image_managed_disabled", "/v1/chat/completions", chatImage, chatImageResult, types.RelayFormatOpenAI, 1, false},
 			// Sub2API 走原生 Responses；同一工具声明要能出站，并按实际发生的搜索次数结算。
 			{"tool_search_compat_sub2api_idle", "/v1/responses", compatBody, compatDone, types.RelayFormatOpenAIResponses, constant.ChannelTypeSub2API, true},
 			{"tool_search_compat_sub2api_used", "/v1/responses", compatBody, startedSearch + searchCompleted + compatDone, types.RelayFormatOpenAIResponses, constant.ChannelTypeSub2API, true},
@@ -281,14 +286,37 @@ func TestRetailHTTPRelay(t *testing.T) {
 						wantHits, wantStatus, wantChargeState = 1, 429, "refunded"
 					}
 				}
+				// 外部别名统一用测试价表的 gpt-4o，刻意让它既能映射到视觉模型，也能映射到纯文本模型。
+				imageModel := map[string]string{
+					"chat_image_allowed":          "vision-canary",
+					"chat_image_gemini":           "gemini-4-neon",
+					"chat_image_unavailable":      "deepseek-v4-pro",
+					"chat_image_managed_enabled":  "vision-managed",
+					"chat_image_managed_disabled": "gemini-4-neon",
+				}[scenario.name]
+				if imageModel != "" {
+					require.NoError(t, model.DB.AutoMigrate(&model.Model{}, &model.Option{}))
+					mode := map[string]model.ChatImageMode{
+						"chat_image_managed_enabled":  model.ChatImageEnabled,
+						"chat_image_managed_disabled": model.ChatImageDisabled,
+					}[scenario.name]
+					if mode != "" {
+						require.NoError(t, (&model.Model{ModelName: imageModel, ChatImageMode: mode, Status: 1}).Insert())
+					}
+				}
+				imageField := "messages.7.content.1"
+				if scenario.name == "chat_image_gemini" {
+					// 与线上失败位置一致，确认第二条消息的图片也完整经过计费和转发。
+					imageField = "messages.1.content.1"
+				}
 				var hits atomic.Int32
 				var replayBody atomic.Value
 				var publishDuringCall func() error
 				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					hit := hits.Add(1)
-					if scenario.name == "chat_image_allowed" {
+					if imageModel != "" {
 						body, err := io.ReadAll(r.Body)
-						if err != nil || gjson.GetBytes(body, "messages.7.content.1.image_url.url").Str != reference || gjson.GetBytes(body, "model").Str != "vision-canary" {
+						if err != nil || gjson.GetBytes(body, imageField+".image_url.url").Str != reference || gjson.GetBytes(body, "model").Str != imageModel {
 							http.Error(w, "missing original Chat image", 400)
 							return
 						}
@@ -391,11 +419,13 @@ func TestRetailHTTPRelay(t *testing.T) {
 				}))
 				t.Cleanup(upstream.Close)
 				channel := model.Channel{Name: "retail-upstream", Key: "test-upstream-key", Status: 1, Type: scenario.channelType, Group: "retail", Models: "gpt-4o", BaseURL: &upstream.URL, Priority: common.GetPointer(int64(10))}
-				if scenario.name == "chat_image_allowed" {
-					// 对外别名与实际模型不同，确认能力匹配的确使用价表映射。
-					channel.ModelMapping = common.GetPointer(`{"gpt-4o":"vision-canary"}`)
+				if imageModel != "" {
+					channel.ModelMapping = common.GetPointer(fmt.Sprintf(`{"gpt-4o":%q}`, imageModel))
+				}
+				if scenario.name == "chat_image_allowed" || scenario.name == "chat_image_managed_disabled" {
+					// 原渠道补充登记的私有别名继续有效，Gemini 则不做任何渠道配置。
 					setting := channel.GetSetting()
-					setting.RetailChatImageModels = []string{"vision-canary"}
+					setting.RetailChatImageModels = []string{imageModel}
 					channel.SetSetting(setting)
 				}
 				if strings.HasPrefix(scenario.name, "tool_search_compat_") {
@@ -410,7 +440,7 @@ func TestRetailHTTPRelay(t *testing.T) {
 				if scenario.name == "chat_image_unavailable" {
 					// 备用渠道允许同名模型，不应让主渠道继承图片许可。
 					setting := backup.GetSetting()
-					setting.RetailChatImageModels = []string{"gpt-4o"}
+					setting.RetailChatImageModels = []string{imageModel}
 					backup.SetSetting(setting)
 				}
 				require.NoError(t, model.DB.Create(&backup).Error)
@@ -436,8 +466,8 @@ func TestRetailHTTPRelay(t *testing.T) {
 					}
 					book.Products[0].UserGroups = []string{user.Group}
 					book.Products[0].Routes[0].ChannelID = channel.Id
-					if scenario.name == "chat_image_allowed" {
-						book.Products[0].Routes[0].Models["gpt-4o"] = "vision-canary"
+					if imageModel != "" {
+						book.Products[0].Routes[0].Models["gpt-4o"] = imageModel
 					}
 					second := book.Products[0].Routes[0]
 					second.ChannelID = backup.Id
@@ -477,11 +507,11 @@ func TestRetailHTTPRelay(t *testing.T) {
 				req.Header.Set("Accept-Language", "zh-CN")
 				recorder := httptest.NewRecorder()
 				engine.ServeHTTP(recorder, req)
-				if scenario.name == "chat_image_unavailable" {
+				if scenario.name == "chat_image_unavailable" || scenario.name == "chat_image_managed_disabled" {
 					require.Equal(t, http.StatusBadRequest, recorder.Code)
 					reply := gjson.Parse(recorder.Body.String()).Get("error")
 					require.Equal(t, "unsupported_parameter", reply.Get("code").Str)
-					require.Equal(t, "messages.7.content.1", reply.Get("param").Str)
+					require.Equal(t, imageField, reply.Get("param").Str)
 					require.Contains(t, reply.Get("message").Str, "未开放图片输入")
 					require.Zero(t, hits.Load())
 					var reservations int64
@@ -1312,12 +1342,17 @@ func TestRetailAdminGroupMultiplier(t *testing.T) {
 func TestRetailCatalogPriceColumns(t *testing.T) {
 	user, _ := setupSecurityEnrollmentTest(t)
 	t.Setenv("SITE_MODE", "retail")
-	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.GPTHostingBinding{}, &model.RetailPriceState{}, &model.RetailPriceVersion{}))
-	channel := model.Channel{Id: 101, Name: "synthetic", Type: 1, Status: 1, Group: "retail", Models: "gpt-4o", Key: "test-only"}
-	require.NoError(t, model.DB.Create(&channel).Error)
-	require.NoError(t, model.DB.Create(&model.Ability{ChannelId: 101, Model: "gpt-4o", Group: "retail", Enabled: true}).Error)
+	require.NoError(t, model.DB.AutoMigrate(&model.Model{}, &model.Option{}, &model.Channel{}, &model.Ability{}, &model.GPTHostingBinding{}, &model.RetailPriceState{}, &model.RetailPriceVersion{}))
+	channels := []model.Channel{
+		{Id: 101, Name: "synthetic", Type: 1, Status: 1, Group: "retail", Models: "gpt-4o", Key: "test-only"},
+		{Id: 102, Name: "synthetic fallback", Type: 1, Status: 1, Group: "retail", Models: "gpt-4o", Key: "test-only", ModelMapping: common.GetPointer(`{"gpt-4o":"gemini-4-neon"}`)},
+	}
+	for _, channel := range channels {
+		require.NoError(t, model.DB.Create(&channel).Error)
+		require.NoError(t, model.DB.Create(&model.Ability{ChannelId: channel.Id, Model: "gpt-4o", Group: "retail", Enabled: true}).Error)
+	}
 	config := filepath.Join(t.TempDir(), "retail.json")
-	require.NoError(t, os.WriteFile(config, []byte(`{"enabled":true,"group":"retail","supplies":[{"channel_id":101,"kind":"reseller"}]}`), 0600))
+	require.NoError(t, os.WriteFile(config, []byte(`{"enabled":true,"group":"retail","supplies":[{"channel_id":101,"kind":"reseller"},{"channel_id":102,"kind":"reseller"}]}`), 0600))
 	t.Setenv("RETAIL_RELAY_CONFIG", config)
 	raw, err := os.ReadFile("../pkg/retailprice/testdata/book.json")
 	require.NoError(t, err)
@@ -1327,6 +1362,9 @@ func TestRetailCatalogPriceColumns(t *testing.T) {
 	book.Models[0].VerifiedAt, book.Models[0].ValidUntil = now, now+86400
 	book.Rates[0].VerifiedAt, book.Rates[0].ValidUntil = now, now+3600
 	book.Rates[0].Multiplier = "0.4"
+	book.Products[0].Routes = append(book.Products[0].Routes, retailprice.Route{
+		ChannelID: 102, RateID: book.Products[0].Routes[0].RateID, Models: map[string]string{"gpt-4o": "gemini-4-neon"},
+	})
 	private := book.Products[0]
 	private.ID, private.Name, private.UserGroups = "vip-only", "VIP", []string{"vip"}
 	book.Products = append(book.Products, private)
@@ -1348,11 +1386,21 @@ func TestRetailCatalogPriceColumns(t *testing.T) {
 	require.Equal(t, "CNY", offer.Get("currency").String())
 	require.Equal(t, "5", offer.Get("tiers.0.prices.input").String())
 	require.Equal(t, "0.5", offer.Get("sale_factor").String())
+	require.Equal(t, "supported", offer.Get("chat_image_input").Str)
 	for _, private := range []string{"vip-only", "channel_id", "multiplier", "receipt_ratio", "supplier/standard", "margin_bps", "example.com", "test-only"} {
 		require.NotContains(t, w.Body.String(), private)
 	}
+	// One public name maps to two capabilities; each admin change must be reflected without a price publication.
+	for _, tc := range []struct{ name, expected string }{{"gpt-4o", "partial"}, {"gemini-4-neon", "unsupported"}} {
+		require.NoError(t, (&model.Model{ModelName: tc.name, ChatImageMode: model.ChatImageDisabled, Status: 1}).Insert())
+		changed := httptest.NewRecorder()
+		ctx, _ = gin.CreateTestContext(changed)
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/api/retail/public/catalog", nil)
+		GetPublicRetailCatalog(ctx)
+		require.Equal(t, tc.expected, gjson.Get(changed.Body.String(), "data.products.0.models.0.chat_image_input").Str)
+	}
 	// 最后一条可用线路被禁用时，分组仍可展示，但不能留下之前可报价的模型。
-	require.NoError(t, model.DB.Model(&model.Ability{}).Where("channel_id = ?", channel.Id).Update("enabled", false).Error)
+	require.NoError(t, model.DB.Model(&model.Ability{}).Where("channel_id IN ?", []int{101, 102}).Update("enabled", false).Error)
 	empty := httptest.NewRecorder()
 	ctx, _ = gin.CreateTestContext(empty)
 	ctx.Set("id", user.Id)
@@ -1475,7 +1523,7 @@ func TestRetailPricingManagement(t *testing.T) {
 	oldSecure, oldBatch := common.SessionCookieSecure, common.BatchUpdateEnabled
 	common.SessionCookieSecure, common.BatchUpdateEnabled = true, false
 	t.Cleanup(func() { common.SessionCookieSecure, common.BatchUpdateEnabled = oldSecure, oldBatch })
-	require.NoError(t, model.DB.AutoMigrate(&model.Token{}, &model.Channel{}, &model.Ability{}, &model.GPTHostingBinding{}, &model.RetailPriceState{}, &model.RetailPriceVersion{}, &model.RetailKeyPricePolicy{}, &model.RetailPriceBudget{}, &model.RetailUpstreamKey{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.Model{}, &model.Token{}, &model.Channel{}, &model.Ability{}, &model.GPTHostingBinding{}, &model.RetailPriceState{}, &model.RetailPriceVersion{}, &model.RetailKeyPricePolicy{}, &model.RetailPriceBudget{}, &model.RetailUpstreamKey{}))
 	token := model.Token{UserId: user.Id, Key: strings.Repeat("k", 48), Name: "owner", ServiceMode: model.TokenServiceRetail, Status: common.TokenStatusEnabled, ExpiredTime: -1}
 	require.NoError(t, model.DB.Create(&token).Error)
 	channel := model.Channel{Id: 101, Name: "synthetic", Type: 1, Status: 1, Group: "retail", Models: "gpt-4o", Key: "test-only"}
@@ -1723,6 +1771,18 @@ func TestRetailPricingManagement(t *testing.T) {
 	require.NoError(t, publishedChannel.UpdateAbilities(nil))
 	beforeProposal, proposalVersion, err := model.GetRetailPriceBook()
 	require.NoError(t, err)
+	// Bundled tariffs have fixed expiry dates. Seed current test-only tariffs so this
+	// management-flow regression does not depend on the real snapshot still being valid.
+	for _, tariff := range retailprice.OfficialModels() {
+		if tariff.ID == "gpt-6.1-sol" || tariff.ID == "gpt-image-2.6-sunburst" {
+			tariff.VerifiedAt, tariff.ValidUntil = now, now+86400
+			beforeProposal.Models = append(beforeProposal.Models, tariff)
+		}
+	}
+	proposalVersion, err = model.PublishRetailPriceBook(proposalVersion, beforeProposal, nil, user.Id)
+	require.NoError(t, err)
+	beforeProposal, _, err = model.GetRetailPriceBook()
+	require.NoError(t, err)
 	w = request("POST", "/api/retail/admin/pricing/official-draft", "https://attacker.example", gin.H{"expected_version": proposalVersion})
 	require.Equal(t, http.StatusForbidden, w.Code)
 	w = request("POST", "/api/retail/admin/pricing/official-draft", "https://example.com", gin.H{"expected_version": proposalVersion - 1})
@@ -1735,7 +1795,10 @@ func TestRetailPricingManagement(t *testing.T) {
 		} `json:"data"`
 	}
 	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &proposal))
-	require.Len(t, proposal.Data.Book.Models, len(beforeProposal.Models)+2)
+	require.Equal(t, beforeProposal.Models, proposal.Data.Book.Models, "drafts reuse saved tariffs without renewing their verification")
+	require.Len(t, proposal.Data.Book.Products, len(beforeProposal.Products)+1)
+	require.Contains(t, proposal.Data.Book.Products[len(proposal.Data.Book.Products)-1].Routes[0].Models, "gpt-6.1-sol")
+	require.Contains(t, proposal.Data.Book.Products[len(proposal.Data.Book.Products)-1].Routes[0].Models, "gpt-image-2.6-sunburst")
 	require.Equal(t, beforeProposal.Products[0], proposal.Data.Book.Products[0])
 	require.Equal(t, beforeProposal.MarginBPS, proposal.Data.Book.MarginBPS)
 	require.Contains(t, w.Body.String(), "unknown-alias")

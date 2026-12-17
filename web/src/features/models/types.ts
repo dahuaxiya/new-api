@@ -34,8 +34,10 @@ export interface BoundChannel {
  * Model entity from API
  */
 export type ModelSquareState = 'visible' | 'unavailable' | 'hidden' | 'partial'
+export type ChatImageMode = 'auto' | 'enabled' | 'disabled'
 
 export interface Model {
+  chat_image_mode?: ChatImageMode
   square_state?: ModelSquareState
   has_metadata?: boolean
   configured_channel_count?: number

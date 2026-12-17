@@ -53,6 +53,13 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
   Sheet,
   SheetContent,
   SheetDescription,
@@ -63,6 +70,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import { refreshRetailCatalogs } from '@/features/channels/retail-catalog-cache'
 import { useCanEditModelPricing } from '@/features/model-pricing/api'
 import { ModelPricingPanel } from '@/features/model-pricing/model-pricing-panel'
 import {
@@ -230,6 +238,7 @@ export function ModelMutateDrawer(props: {
         queryClient.invalidateQueries({ queryKey: modelsQueryKeys.all }),
         queryClient.invalidateQueries({ queryKey: ['pricing'] }),
         queryClient.invalidateQueries({ queryKey: vendorsQueryKeys.all }),
+        priceSource.retail && refreshRetailCatalogs(queryClient),
       ])
       toast.success(t('Model metadata saved'))
       if (!pricingDirty) props.onOpenChange(false)
@@ -250,6 +259,12 @@ export function ModelMutateDrawer(props: {
     }
   }
   const metadataDirty = form.formState.isDirty
+  const exactModel = form.watch('name_rule') === 0
+  const imageModes = [
+    { value: 'auto', label: t('Use model catalog') },
+    { value: 'enabled', label: t('Allow image input') },
+    { value: 'disabled', label: t('Block image input') },
+  ] as const
   const close = (open: boolean) => {
     if (!open && isSubmitting) return
     if (!open && (metadataDirty || pricingDirty)) {
@@ -496,6 +511,50 @@ export function ModelMutateDrawer(props: {
                         )}
                       />
                     </SideDrawerSection>
+
+                    {priceSource.retail && exactModel && (
+                      <SideDrawerSection>
+                        <FormField
+                          control={form.control}
+                          name='chat_image_mode'
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel>{t('Chat image input')}</FormLabel>
+                              <Select
+                                items={imageModes}
+                                value={field.value}
+                                onValueChange={(value) => {
+                                  if (value) field.onChange(value)
+                                }}
+                                disabled={isSubmitting}
+                              >
+                                <FormControl>
+                                  <SelectTrigger className='w-full sm:w-fit'>
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                </FormControl>
+                                <SelectContent alignItemWithTrigger={false}>
+                                  {imageModes.map((mode) => (
+                                    <SelectItem
+                                      key={mode.value}
+                                      value={mode.value}
+                                    >
+                                      {mode.label}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                              <FormDescription>
+                                {t(
+                                  'Set this on the model name sent to the upstream provider. If a channel maps to a different name, edit that model.'
+                                )}
+                              </FormDescription>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                      </SideDrawerSection>
+                    )}
 
                     {/* Endpoints Configuration */}
                     <SideDrawerSection>

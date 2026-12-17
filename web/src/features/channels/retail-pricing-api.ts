@@ -405,6 +405,7 @@ export type RetailCatalog = {
       sale_factor?: string
       valid_until: number
       reference_image?: boolean
+      chat_image_input?: 'supported' | 'partial' | 'unsupported'
       max_input?: number
       max_output: number
     }>

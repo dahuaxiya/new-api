@@ -179,8 +179,8 @@ func retailResponsesPictures(raw []byte) (map[int]string, error) {
 	return pictures, nil
 }
 
-// retailRequestPictures 按入站协议登记内嵌图片；Chat 的许可来自已选渠道，不由客户端声明。
-func retailRequestPictures(raw []byte, path string, allowChatImages bool) (map[int]string, error) {
+// retailRequestPictures 按入站协议登记内嵌图片；Chat 的许可来自服务端解析的上游模型，不由客户端声明。
+func retailRequestPictures(raw []byte, path string, allowChatImages func() (bool, error)) (map[int]string, error) {
 	switch {
 	case path == "/v1/chat/completions":
 		return retailChatPictures(raw, allowChatImages)
@@ -195,7 +195,7 @@ func retailRequestPictures(raw []byte, path string, allowChatImages bool) (map[i
 }
 
 // retailChatPictures 只登记标准用户消息中的 image_url；拒绝时只返回字段位置，不记录图片内容。
-func retailChatPictures(raw []byte, allowed bool) (map[int]string, error) {
+func retailChatPictures(raw []byte, allow func() (bool, error)) (map[int]string, error) {
 	var pictures map[int]string
 	total := 0
 	for _, msg := range gjson.GetBytes(raw, "messages").Array() {
@@ -207,9 +207,16 @@ func retailChatPictures(raw []byte, allowed bool) (map[int]string, error) {
 			if part.Get("type").Str != "image_url" {
 				continue
 			}
-			// 未确认的线路在解析图片前拒绝。文本消息不需要任何图片能力。
-			if !allowed {
-				return nil, retailFieldError{"chat_image_input_unavailable", retailItemField(raw, part, "")}
+			// 不支持图片的模型在解析图片前拒绝。文本消息不需要任何图片能力。
+			if len(pictures) == 0 {
+				// Only the first image needs a policy lookup. Plain text does not touch the capability store.
+				allowed, err := allow()
+				if err != nil {
+					return nil, err
+				}
+				if !allowed {
+					return nil, retailFieldError{"chat_image_input_unavailable", retailItemField(raw, part, "")}
+				}
 			}
 			if msg.Get("role").Str != "user" {
 				return nil, retailFieldError{"unsupported_content_type", retailItemField(raw, part, "")}

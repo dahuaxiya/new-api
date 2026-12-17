@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -63,20 +64,50 @@ func TestRetailChatPictureBoundary(t *testing.T) {
 	const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
 	const image = `{"type":"image_url","image_url":{"url":"` + png + `"}}`
 	const raw = `{"messages":[{"role":"user","content":[` + image + `,` + image + `]}]}`
-	images, err := retailChatPictures([]byte(raw), true)
+	checks := 0
+	images, err := retailChatPictures([]byte(raw), func() (bool, error) {
+		checks++
+		return true, nil
+	})
 	require.NoError(t, err)
 	require.Equal(t, map[int]string{0: png, 1: png}, images)
+	require.Equal(t, 1, checks, "one capability read for a multi-image request")
 	// Removing or replacing just one occurrence invalidates the outbound request.
 	for _, changed := range []string{strings.Replace(raw, image+",", "", 1), strings.Replace(raw, png, "https://example.com/image.png", 1)} {
 		require.Error(t, validateRetailChat([]byte(changed), map[string]int{png: 2}, false, ""))
 	}
 	for _, source := range []string{"https://example.com/image.png", "data:image/png;base64,broken", "file:///image.png"} {
-		_, err := retailChatPictures([]byte(strings.Replace(raw, png, source, 1)), true)
+		_, err := retailChatPictures([]byte(strings.Replace(raw, png, source, 1)), allowTestChatImages)
 		var field retailFieldError
 		require.ErrorAs(t, err, &field)
 		require.Equal(t, "messages.0.content.0.image_url.url", field.field)
 	}
 }
+
+// TestRetailChatModelVision 验证常用视觉模型无需渠道登记，精确匹配不会误放开文本模型或未知后缀。
+func TestRetailChatModelVision(t *testing.T) {
+	for _, name := range []string{
+		"gemini-4-neon", "gemini-4-neon-xhigh", "gemini-4-carbon-high",
+		"gpt-6.3-astra", "claude-opus-5", "deepseek-v4.1-flash",
+		"glm-5.3-flash", "grok-4.7", "kimi-k2.7-code",
+	} {
+		require.True(t, RetailChatAcceptsImages(name, model.ChatImageAuto, nil), name)
+	}
+	for _, name := range []string{
+		"", "deepseek-v4-pro", "glm-5.3", "glm-5.3-prime",
+		"gemini-4-neon-unknown", "private-model",
+	} {
+		require.False(t, RetailChatAcceptsImages(name, model.ChatImageAuto, nil), name)
+	}
+	// 原渠道登记是目录外的补充，不能让其他模型或空映射继承其能力。
+	require.True(t, RetailChatAcceptsImages("private-model", model.ChatImageAuto, []string{"private-model"}))
+	require.False(t, RetailChatAcceptsImages("private-model-2", model.ChatImageAuto, []string{"private-model"}))
+	require.False(t, RetailChatAcceptsImages("", model.ChatImageEnabled, []string{""}))
+	require.True(t, RetailChatAcceptsImages("gemini-4-neon", model.ChatImageAuto, []string{"private-model"}))
+}
+
+// allowTestChatImages lets validation-only tests admit an image without setting up a route or database.
+func allowTestChatImages() (bool, error) { return true, nil }
 
 // TestRetailClaudePictures 验证 Magpie 转成的 Claude 历史截图能登记并参与同一媒体校验。
 func TestRetailClaudePictures(t *testing.T) {
@@ -85,7 +116,7 @@ func TestRetailClaudePictures(t *testing.T) {
 	raw := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"inspect the screenshots"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + payload + `"}}]},{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Read","input":{"path":"screen.png"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":[{"type":"text","text":"screenshot"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + payload + `"}}]}]}],"tools":[{"name":"Read","input_schema":{"type":"object"}}]}`)
 
 	require.Error(t, validateRetailChat(raw, nil, false, ""))
-	pictures, err := retailRequestPictures(raw, "/v1/messages", false)
+	pictures, err := retailRequestPictures(raw, "/v1/messages", nil)
 	require.NoError(t, err)
 	require.Equal(t, map[int]string{0: png, 1: png}, pictures)
 	require.NoError(t, validateRetailChat(raw, map[string]int{png: 2}, false, ""))
@@ -127,7 +158,7 @@ func TestResponsesReplayBudget(t *testing.T) {
 	require.NoError(t, validateRetailChat(raw, map[string]int{uri: 3}, true, ""))
 
 	// 相同图片在原生 Chat 入口仍有单张限制。
-	_, err = retailChatPictures([]byte(`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"`+uri+`"}}]}]}`), true)
+	_, err = retailChatPictures([]byte(`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"`+uri+`"}}]}]}`), allowTestChatImages)
 	var size *retailPictureSizeError
 	require.ErrorAs(t, err, &size)
 	require.Equal(t, "image_single_byte_limit", size.rule)
@@ -177,7 +208,7 @@ func TestClaudeMessagesReplayBudget(t *testing.T) {
 	raw := []byte(`{"model":"vision","messages":[{"role":"user","content":[` + first + `]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[` + second + `]}]}]}`)
 	require.Greater(t, len(raw), 8<<20)
 	require.Less(t, int64(len(raw)), retailBodyLimit("/v1/messages"))
-	pics, err := retailRequestPictures(raw, "/v1/messages", false)
+	pics, err := retailRequestPictures(raw, "/v1/messages", nil)
 	require.NoError(t, err)
 	require.Len(t, pics, 2)
 	require.NoError(t, validateRetailChat(raw, map[string]int{a: 1, b: 1}, false, ""))

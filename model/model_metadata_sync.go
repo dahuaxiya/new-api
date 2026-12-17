@@ -225,6 +225,10 @@ func ApplyMetadataSync(updates []MetadataSyncUpdate, upstreamVendors map[string]
 					fields[field] = update.Values.Endpoints
 				case "name_rule":
 					fields[field] = update.Values.NameRule
+					if update.Values.NameRule != NameRuleExact {
+						// A metadata rule cannot keep a capability that belonged to a concrete model.
+						fields["chat_image_mode"] = ChatImageAuto
+					}
 				case "status":
 					fields[field] = update.Values.Status
 				case "vendor":
