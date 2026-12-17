@@ -1341,6 +1341,10 @@ func TestRetailAdminGroupMultiplier(t *testing.T) {
 // TestRetailCatalogPriceColumns verifies anonymous default-group pricing without publishing supplier details.
 func TestRetailCatalogPriceColumns(t *testing.T) {
 	user, _ := setupSecurityEnrollmentTest(t)
+	// The isolated enrollment fixture bypasses InitDB. Initialize the dialect-specific metadata lock column
+	// against this test database so Insert does not depend on an earlier suite having run first.
+	t.Setenv("LOG_SQL_DSN", "")
+	require.NoError(t, model.InitLogDB())
 	t.Setenv("SITE_MODE", "retail")
 	require.NoError(t, model.DB.AutoMigrate(&model.Model{}, &model.Option{}, &model.Channel{}, &model.Ability{}, &model.GPTHostingBinding{}, &model.RetailPriceState{}, &model.RetailPriceVersion{}))
 	channels := []model.Channel{
@@ -1390,6 +1394,39 @@ func TestRetailCatalogPriceColumns(t *testing.T) {
 	for _, private := range []string{"vip-only", "channel_id", "multiplier", "receipt_ratio", "supplier/standard", "margin_bps", "example.com", "test-only"} {
 		require.NotContains(t, w.Body.String(), private)
 	}
+	// The admin projection must follow the same eligible channels as the public quote, even for aliases.
+	require.NotContains(t, w.Body.String(), "gemini-4-neon")
+	require.NotContains(t, w.Body.String(), "image_models")
+	// Read the management view after each save to ensure no tariff republish is needed.
+	capabilities := func() gjson.Result {
+		response := httptest.NewRecorder()
+		admin, _ := gin.CreateTestContext(response)
+		admin.Request = httptest.NewRequest(http.MethodGet, "/api/models/capabilities", nil)
+		GetModelCapabilities(admin)
+		require.NotContains(t, response.Body.String(), "test-only")
+		require.NotContains(t, response.Body.String(), "private.example")
+		return gjson.Get(response.Body.String(), "data")
+	}
+	details := capabilities()
+	require.True(t, details.Get(`image_models.#(=="gemini-4-neon")`).Exists())
+	routes := details.Get("routes.gpt-4o")
+	require.Len(t, routes.Array(), 4)
+	require.Equal(t, "vip", routes.Get(`#(group_id=="vip-only").account_group`).Str)
+	require.Equal(t, "gemini-4-neon", routes.Get("#(channel_id==102).upstream").String())
+	require.Equal(t, "catalog", routes.Get("#(channel_id==102).source").String())
+	require.True(t, routes.Get("#(channel_id==102).allowed").Bool())
+	// 同一视觉型号经过自定义路径，广场只能报部分可用；查询参数不能伪装成合法出站协议。
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", 102).Updates(map[string]any{"type": constant.ChannelTypeCustom, "base_url": "https://private.example/{model}:generateContent?next=/messages"}).Error)
+	rejected := capabilities().Get("routes.gpt-4o.#(channel_id==102)")
+	require.Equal(t, "protocol", rejected.Get("source").Str)
+	require.False(t, rejected.Get("allowed").Bool())
+	mixed := httptest.NewRecorder()
+	ctx, _ = gin.CreateTestContext(mixed)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/retail/public/catalog", nil)
+	GetPublicRetailCatalog(ctx)
+	require.Equal(t, "partial", gjson.Get(mixed.Body.String(), "data.products.0.models.0.chat_image_input").Str)
+	require.NotContains(t, mixed.Body.String(), "private.example")
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", 102).Update("base_url", "https://private.example/{model}/chat/completions").Error)
 	// One public name maps to two capabilities; each admin change must be reflected without a price publication.
 	for _, tc := range []struct{ name, expected string }{{"gpt-4o", "partial"}, {"gemini-4-neon", "unsupported"}} {
 		require.NoError(t, (&model.Model{ModelName: tc.name, ChatImageMode: model.ChatImageDisabled, Status: 1}).Insert())
@@ -1398,6 +1435,10 @@ func TestRetailCatalogPriceColumns(t *testing.T) {
 		ctx.Request = httptest.NewRequest(http.MethodGet, "/api/retail/public/catalog", nil)
 		GetPublicRetailCatalog(ctx)
 		require.Equal(t, tc.expected, gjson.Get(changed.Body.String(), "data.products.0.models.0.chat_image_input").Str)
+		saved := capabilities().Get("routes.gpt-4o")
+		require.Equal(t, "manual", saved.Get("#(channel_id==101).source").String())
+		require.False(t, saved.Get("#(channel_id==101).allowed").Bool())
+		require.Equal(t, tc.expected == "partial", saved.Get("#(channel_id==102).allowed").Bool())
 	}
 	// 最后一条可用线路被禁用时，分组仍可展示，但不能留下之前可报价的模型。
 	require.NoError(t, model.DB.Model(&model.Ability{}).Where("channel_id IN ?", []int{101, 102}).Update("enabled", false).Error)
@@ -1409,6 +1450,13 @@ func TestRetailCatalogPriceColumns(t *testing.T) {
 	require.True(t, gjson.Get(empty.Body.String(), "success").Bool())
 	require.Equal(t, book.Products[0].ID, gjson.Get(empty.Body.String(), "data.products.0.id").String())
 	require.Equal(t, "[]", gjson.Get(empty.Body.String(), "data.products.0.models").Raw)
+	inactive := capabilities()
+	require.Positive(t, inactive.Get("metadata_ids.gemini-4-neon").Int())
+	require.Len(t, inactive.Get("routes.gpt-4o").Array(), 4)
+	for _, route := range inactive.Get("routes.gpt-4o").Array() {
+		require.Equal(t, "inactive", route.Get("source").Str)
+		require.False(t, route.Get("allowed").Bool())
+	}
 }
 
 // TestRetailModelTokenLimits 验证限额保存实际影响报价边界，并保留价格和并发保护。

@@ -13,6 +13,7 @@ export function refreshRetailCatalogs(client: QueryClient) {
       'studio-current',
       'retail-key-pricing',
       'retail-model-token-limits',
+      'retail-model-capabilities',
     ].map((key) => client.invalidateQueries({ queryKey: [key] }))
   )
 }

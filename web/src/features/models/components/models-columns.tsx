@@ -47,6 +47,7 @@ import type { Model, Vendor } from '../types'
 import type { RetailOffers } from '../use-model-price-source'
 import { DataTableRowActions } from './data-table-row-actions'
 import { DescriptionCell } from './description-cell'
+import { ChatImageSummary } from './model-capabilities'
 import { ModelSquareStatus } from './model-square-status'
 import { useModels } from './models-provider'
 import { RetailPriceSummary } from './retail-model-prices'
@@ -145,12 +146,26 @@ export function useModelsColumns(
                     className='size-6 shrink-0'
                   />
                 </div>
-                <div className='text-muted-foreground mt-1 flex min-w-0 items-center gap-2 text-xs'>
+                <div className='text-muted-foreground mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs'>
                   <span className='truncate' title={vendor?.name}>
                     {model.id > 0
                       ? (vendor?.name ?? t('No vendor'))
                       : t('Missing metadata')}
                   </span>
+                  {model.name_rule === 0 &&
+                    offers &&
+                    model.chat_image_mode &&
+                    model.chat_image_mode !== 'auto' && (
+                      <span className='shrink-0'>
+                        {t('Manual')} ·{' '}
+                        {model.chat_image_mode === 'enabled'
+                          ? t('Allowed')
+                          : t('Disabled')}
+                      </span>
+                    )}
+                  {model.name_rule === 0 && offers && (
+                    <ChatImageSummary offers={offers.get(model.model_name)} />
+                  )}
                   {model.name_rule !== 0 && (
                     <span className='shrink-0'>
                       {rules[model.name_rule as 0 | 1 | 2 | 3]?.label} ·{' '}

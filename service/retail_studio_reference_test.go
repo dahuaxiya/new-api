@@ -214,3 +214,14 @@ func TestClaudeMessagesReplayBudget(t *testing.T) {
 	require.NoError(t, validateRetailChat(raw, map[string]int{a: 1, b: 1}, false, ""))
 	require.Error(t, validateRetailChat(raw, map[string]int{a: 1}, false, ""))
 }
+
+// TestRetailChatImageProtocol verifies that advanced paths match the incoming alias before expanding the target model.
+func TestRetailChatImageProtocol(t *testing.T) {
+	ch := model.Channel{Type: constant.ChannelTypeAdvancedCustom, BaseURL: common.GetPointer("https://example.org"), OtherSettings: `{"advanced_custom":{"advanced_routes":[{"incoming_path":"/v1/chat/completions","models":["alias"],"upstream_path":"/v1/{model}/messages"},{"incoming_path":"/v1/chat/completions","upstream_path":"/v1beta/{model}:generateContent"}]}}`}
+	require.True(t, RetailChatImageProtocol(ch, "alias", "actual"))
+	require.False(t, RetailChatImageProtocol(ch, "other", "alias"))
+	ch.OtherSettings = "{"
+	require.False(t, RetailChatImageProtocol(ch, "alias", "actual"))
+	ch.Type = constant.ChannelTypeVLLM
+	require.True(t, RetailChatImageProtocol(ch, "alias", "actual"))
+}

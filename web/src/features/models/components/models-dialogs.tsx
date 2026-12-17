@@ -25,11 +25,13 @@ import { VendorMutateDialog } from './dialogs/vendor-mutate-dialog'
 import { ModelMutateDrawer } from './drawers/model-mutate-drawer'
 import { useModels } from './models-provider'
 
+/** 模型列表负责切换当前记录；从定价入口跳转到上游时也要打开资料页。 */
 export function ModelsDialogs() {
   const {
     open,
     setOpen,
     currentRow,
+    setCurrentRow,
     currentVendor,
     descriptionData,
     setDescriptionData,
@@ -51,6 +53,10 @@ export function ModelsDialogs() {
         initialSection={open === 'price-model' ? 'pricing' : 'metadata'}
         onOpenChange={(v) => !v && setOpen(null)}
         currentRow={currentRow}
+        onOpenModel={(model) => {
+          setCurrentRow(model)
+          setOpen('update-model')
+        }}
       />
 
       {/* Vendor Create/Update Dialog */}

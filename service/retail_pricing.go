@@ -389,7 +389,7 @@ func GuardRetailUpstream(c *gin.Context, req *http.Request, info *relaycommon.Re
 		// 只有这些出站协议会逐张核对已登记图片；更换渠道或转换成其他协议不能继承许可。
 		path := req.URL.Path
 		if channelID != info.ChannelId ||
-			!(strings.HasSuffix(path, "/chat/completions") || strings.HasSuffix(path, "/responses") || strings.HasSuffix(path, "/messages")) {
+			!retailChatImagePath(path) {
 			return retailRejection(c, "dispatch", "chat_image_route_changed", retailprice.ErrAccess)
 		}
 		// Re-read the setting before I/O so an administrator can stop new dispatches without restarting.

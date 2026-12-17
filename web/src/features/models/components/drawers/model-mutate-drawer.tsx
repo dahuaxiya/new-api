@@ -90,17 +90,19 @@ import {
 } from '../../lib/model-form'
 import type { Model } from '../../types'
 import { useModelPriceSource } from '../../use-model-price-source'
+import { ModelCapabilities } from '../model-capabilities'
 import { ModelConnections } from '../model-connections'
 import { RetailPriceDetails } from '../retail-model-prices'
 
 /** 从资料和定价打开的抽屉共用同一价格来源，匹配规则必须先选具体模型。
- * @param props 当前模型、首次展示的标签页和关闭回调。
+ * @param props 当前模型、首次展示的标签页、切换型号和关闭回调。
  * @return 可编辑资料并查看当前有效报价的抽屉。
  */
 export function ModelMutateDrawer(props: {
   open: boolean
   onOpenChange: (open: boolean) => void
   currentRow?: Model | null
+  onOpenModel?: (model: Model) => void
   initialSection?: 'metadata' | 'pricing'
 }) {
   const { t } = useTranslation()
@@ -125,10 +127,10 @@ export function ModelMutateDrawer(props: {
     props.initialSection === 'pricing'
   )
   const [pricingDirty, setPricingDirty] = useState(false)
-  const [pendingPricingName, setPendingPricingName] = useState<string | null>(
-    null
-  )
-  const [closeConfirm, setCloseConfirm] = useState(false)
+  // 关闭和切换定价型号共用一个确认框。取消时必须一起丢弃操作和目标，避免下次关闭执行旧切换。
+  const [pendingAction, setPendingAction] = useState<
+    { type: 'close' } | { type: 'switch'; name: string } | null
+  >(null)
   const loadedKey = useRef('')
   const form = useForm({
     resolver: zodResolver(modelFormSchema),
@@ -171,8 +173,7 @@ export function ModelMutateDrawer(props: {
     setPricingVisited(props.initialSection === 'pricing')
     setPricingName('')
     setPricingDirty(false)
-    setPendingPricingName(null)
-    setCloseConfirm(false)
+    setPendingAction(null)
   }, [
     props.open,
     props.initialSection,
@@ -215,6 +216,19 @@ export function ModelMutateDrawer(props: {
         )
       }
       const payload = transformFormDataToModelPayload(values)
+      // 型号改名不能把旧型号的人工许可带到新名称；其余资料保存时不回写未变更的全局开关。
+      if (
+        priceSource.retail &&
+        currentRow?.id &&
+        values.model_name !== currentRow.model_name
+      ) {
+        payload.chat_image_mode = 'auto'
+      } else if (
+        currentRow?.id &&
+        !form.getFieldState('chat_image_mode').isDirty
+      ) {
+        delete payload.chat_image_mode
+      }
       const response = currentRow?.id
         ? await updateModel({ ...payload, id: currentRow.id })
         : await createModel(payload)
@@ -260,15 +274,16 @@ export function ModelMutateDrawer(props: {
   }
   const metadataDirty = form.formState.isDirty
   const exactModel = form.watch('name_rule') === 0
+  const exactName = form.watch('model_name')
   const imageModes = [
-    { value: 'auto', label: t('Use model catalog') },
+    { value: 'auto', label: t('Automatic (model capabilities)') },
     { value: 'enabled', label: t('Allow image input') },
     { value: 'disabled', label: t('Block image input') },
   ] as const
   const close = (open: boolean) => {
     if (!open && isSubmitting) return
     if (!open && (metadataDirty || pricingDirty)) {
-      setCloseConfirm(true)
+      setPendingAction({ type: 'close' })
       return
     }
     props.onOpenChange(open)
@@ -355,6 +370,21 @@ export function ModelMutateDrawer(props: {
                               <Input
                                 placeholder={t('gpt-4, claude-3-opus, etc.')}
                                 {...field}
+                                onChange={(event) => {
+                                  // 名称决定能力作用对象；切换到别名或非 Chat 型号时不能提交先前隐藏的选择。
+                                  field.onChange(event)
+                                  if (priceSource.retail) {
+                                    form.setValue(
+                                      'chat_image_mode',
+                                      event.target.value ===
+                                        savedModel?.model_name
+                                        ? (savedModel?.chat_image_mode ??
+                                            'auto')
+                                        : 'auto',
+                                      { shouldDirty: true }
+                                    )
+                                  }
+                                }}
                               />
                             </FormControl>
                             <FormDescription>
@@ -514,45 +544,75 @@ export function ModelMutateDrawer(props: {
 
                     {priceSource.retail && exactModel && (
                       <SideDrawerSection>
-                        <FormField
-                          control={form.control}
-                          name='chat_image_mode'
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t('Chat image input')}</FormLabel>
-                              <Select
-                                items={imageModes}
-                                value={field.value}
-                                onValueChange={(value) => {
-                                  if (value) field.onChange(value)
-                                }}
-                                disabled={isSubmitting}
-                              >
-                                <FormControl>
-                                  <SelectTrigger className='w-full sm:w-fit'>
-                                    <SelectValue />
-                                  </SelectTrigger>
-                                </FormControl>
-                                <SelectContent alignItemWithTrigger={false}>
-                                  {imageModes.map((mode) => (
-                                    <SelectItem
-                                      key={mode.value}
-                                      value={mode.value}
-                                    >
-                                      {mode.label}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                              <FormDescription>
-                                {t(
-                                  'Set this on the model name sent to the upstream provider. If a channel maps to a different name, edit that model.'
-                                )}
-                              </FormDescription>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
+                        <ModelCapabilities
+                          name={exactName}
+                          offer={priceSource.offers?.get(exactName)?.[0]}
+                          locked={metadataDirty || pricingDirty || isSubmitting}
+                          onOpenModel={
+                            props.onOpenModel &&
+                            ((name, id) => {
+                              // 只切换编辑目标。已有资料仍按 ID 重新读取，缺失时预填名称，绝不自动保存。
+                              props.onOpenModel?.({
+                                id,
+                                model_name: name,
+                                status: 1,
+                                sync_official: 1,
+                                name_rule: 0,
+                                created_time: 0,
+                                updated_time: 0,
+                              })
+                            })
+                          }
+                        >
+                          <FormField
+                            control={form.control}
+                            name='chat_image_mode'
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel>{t('Chat image input')}</FormLabel>
+                                <Select
+                                  items={imageModes}
+                                  value={field.value}
+                                  onValueChange={(value) => {
+                                    if (value) field.onChange(value)
+                                  }}
+                                  disabled={
+                                    isSubmitting ||
+                                    (isEditing &&
+                                      exactName !== currentRow?.model_name)
+                                  }
+                                >
+                                  <FormControl>
+                                    <SelectTrigger className='w-full sm:w-fit'>
+                                      <SelectValue />
+                                    </SelectTrigger>
+                                  </FormControl>
+                                  <SelectContent alignItemWithTrigger={false}>
+                                    {imageModes.map((mode) => (
+                                      <SelectItem
+                                        key={mode.value}
+                                        value={mode.value}
+                                      >
+                                        {mode.label}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                                <FormDescription>
+                                  {isEditing &&
+                                  exactName !== currentRow?.model_name
+                                    ? t(
+                                        'Renaming resets image input to automatic.'
+                                      )
+                                    : t(
+                                        'Changes apply to this exact upstream model across all account groups.'
+                                      )}
+                                </FormDescription>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+                        </ModelCapabilities>
                       </SideDrawerSection>
                     )}
 
@@ -718,8 +778,7 @@ export function ModelMutateDrawer(props: {
                     value={pricingName}
                     onValueChange={(value) => {
                       if (pricingDirty) {
-                        setPendingPricingName(value ?? '')
-                        setCloseConfirm(true)
+                        setPendingAction({ type: 'switch', name: value ?? '' })
                       } else {
                         setPricingName(value ?? '')
                       }
@@ -757,18 +816,19 @@ export function ModelMutateDrawer(props: {
         </SheetContent>
       </Sheet>
       <ConfirmDialog
-        open={closeConfirm}
-        onOpenChange={setCloseConfirm}
+        open={pendingAction !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingAction(null)
+        }}
         title={t('Discard unsaved changes?')}
         desc={t('Your changes have not been saved.')}
         confirmText={t('Discard changes')}
         handleConfirm={() => {
-          setCloseConfirm(false)
-          if (pendingPricingName !== null) {
-            setPricingName(pendingPricingName)
-            setPendingPricingName(null)
+          setPendingAction(null)
+          if (pendingAction?.type === 'switch') {
+            setPricingName(pendingAction.name)
             setPricingDirty(false)
-          } else {
+          } else if (pendingAction?.type === 'close') {
             props.onOpenChange(false)
           }
         }}

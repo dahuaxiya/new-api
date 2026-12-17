@@ -414,7 +414,7 @@ func PutRetailKeyPricing(c *gin.Context) {
 
 // GetPublicRetailCatalog publishes the default account group's selling prices regardless of session or query parameters.
 func GetPublicRetailCatalog(c *gin.Context) {
-	writeRetailCatalog(c, retailPublicCatalogGroup)
+	writeRetailCatalog(c, retailPublicCatalogGroup, nil)
 }
 
 // GetRetailCatalog reads the authenticated account group for key configuration and studio model selection.
@@ -424,13 +424,33 @@ func GetRetailCatalog(c *gin.Context) {
 		retailPricingManagementError(c, retailprice.ErrAccess)
 		return
 	}
-	writeRetailCatalog(c, user.Group)
+	writeRetailCatalog(c, user.Group, nil)
+}
+
+// retailCapabilities is only serialized by the admin handler. Public caches must never store route details.
+type retailCapabilities struct {
+	ImageModels []string           `json:"image_models"`
+	Routes      map[string][]gin.H `json:"routes"`
+	Kinds       map[string]string  `json:"kinds"`
+	MetadataIDs map[string]int     `json:"metadata_ids"`
+}
+
+// GetModelCapabilities exposes the bundled model defaults and all configured Chat routes, including private groups.
+// AdminAuth is required even when a caller already has access to the public price list.
+func GetModelCapabilities(c *gin.Context) {
+	if !common.IsRetailSite() {
+		retailPricingManagementError(c, retailprice.ErrConfig)
+		return
+	}
+	details := &retailCapabilities{ImageModels: service.RetailChatImageCatalog(), Routes: make(map[string][]gin.H), Kinds: make(map[string]string), MetadataIDs: make(map[string]int)}
+	writeRetailCatalog(c, retailPublicCatalogGroup, details)
 }
 
 // writeRetailCatalog 按服务端确定的账号组生成销售目录，返回报价时刻供管理页核对有效期。
 // @param c 公开目录或登录用户的请求，响应不包含采购资料。
 // @param group 由服务端确定的账号组。
-func writeRetailCatalog(c *gin.Context, group string) {
+// @param details 仅管理员入口传入；公开和用户目录始终传 nil，不能通过 URL 参数开启。
+func writeRetailCatalog(c *gin.Context, group string, details *retailCapabilities) {
 	book, version, err := model.GetQuotableRetailPriceBook()
 	if err != nil {
 		common.ApiError(c, common.NewMessage("Unable to load retail pricing"))
@@ -438,6 +458,11 @@ func writeRetailCatalog(c *gin.Context, group string) {
 	}
 	products := []gin.H{}
 	if version == 0 {
+		// 尚未发布价表时，仍允许管理员查询内置清单。
+		if details != nil {
+			c.JSON(200, gin.H{"success": true, "data": details})
+			return
+		}
 		c.JSON(200, gin.H{"success": true, "data": gin.H{"enabled": false, "version": version, "products": products}})
 		return
 	}
@@ -446,13 +471,22 @@ func writeRetailCatalog(c *gin.Context, group string) {
 		retailPricingManagementError(c, err)
 		return
 	}
-	imageModes, legacyImages, err := retailCatalogChatImageModes(targets)
+	imageModes, channels, err := retailCatalogChatImageModes(targets)
 	if err != nil {
 		retailPricingManagementError(c, err)
 		return
 	}
 	// 同一份目录跨整点生成时也要使用同一个计价时刻。
 	now := time.Now().Unix()
+	if details != nil {
+		// 管理员需要看到所有受全局型号开关影响的配置；公开目录仍只按请求账号组生成。
+		if err := details.loadRoutes(book, version, now, targets, imageModes, channels); err != nil {
+			retailPricingManagementError(c, err)
+			return
+		}
+		c.JSON(200, gin.H{"success": true, "data": details})
+		return
+	}
 	for _, p := range book.Products {
 		if !p.AllowsGroup(group) {
 			continue
@@ -465,12 +499,29 @@ func writeRetailCatalog(c *gin.Context, group string) {
 			if len(eligible) == 0 {
 				continue
 			}
-			// Synthetic generous caps are only for displaying a price, never a persisted user consent.
-			ceiling := retailprice.Prices{Input: "99999999", Output: "99999999", CacheRead: "99999999", CacheWrite: "99999999", CacheWrite1h: "99999999"}
-			policy := retailprice.KeyPolicy{ProductID: p.ID, AcceptFloating: true, Caps: map[string]retailprice.Prices{official.ID: ceiling}, MaxRequestCNY: "99999999", DailyBudgetCNY: "99999999"}
-			quote, video, quoteErr := book.MakeCatalogQuote(version, group, policy, official, eligible, now)
+			quote, video, quoteErr := book.MakeCatalogQuote(version, group, catalogDisplayPolicy(p.ID, official.ID), official, eligible, now)
 			if quoteErr != nil {
 				continue
+			}
+			var imageInput string
+			if official.Kind == "" || official.Kind == "text" {
+				imageRoutes := 0
+				for _, channelID := range quote.Channels {
+					mapped := targets[official.ID][channelID]
+					allowed, _ := channels[channelID].decision(official.ID, mapped, imageModes[mapped])
+					if allowed {
+						imageRoutes++
+					}
+				}
+				// A mixed group cannot promise that the selected route will accept the image.
+				switch {
+				case imageRoutes == 0:
+					imageInput = "unsupported"
+				case imageRoutes == len(quote.Channels):
+					imageInput = "supported"
+				default:
+					imageInput = "partial"
+				}
 			}
 			sale, base := quote.Sale, quote.Model.Tiers
 			// 前端共用模型目录，视频没有 Token 阶梯也必须保持数组契约。
@@ -489,23 +540,8 @@ func writeRetailCatalog(c *gin.Context, group string) {
 				"valid_until": quote.ValidUntil, "max_input": quote.Model.InputTokenLimit(), "max_output": official.MaxOutput,
 				"reference_image": official.Kind == "image" && service.RetailReferenceModel(official.ID),
 			}
-			if official.Kind == "" || official.Kind == "text" {
-				imageRoutes := 0
-				for _, channelID := range quote.Channels {
-					mapped := targets[official.ID][channelID]
-					if service.RetailChatAcceptsImages(mapped, imageModes[mapped], legacyImages[channelID]) {
-						imageRoutes++
-					}
-				}
-				// A mixed group cannot promise that the selected route will accept the image.
-				switch {
-				case imageRoutes == 0:
-					offer["chat_image_input"] = "unsupported"
-				case imageRoutes == len(quote.Channels):
-					offer["chat_image_input"] = "supported"
-				default:
-					offer["chat_image_input"] = "partial"
-				}
+			if imageInput != "" {
+				offer["chat_image_input"] = imageInput
 			}
 			if rule, ok := book.XingTariffs[p.ID][official.ID]; ok {
 				offer["periods"] = rule.CatalogPeriods(quote, now)
@@ -517,9 +553,28 @@ func writeRetailCatalog(c *gin.Context, group string) {
 	c.JSON(200, gin.H{"success": true, "data": gin.H{"enabled": book.Enabled, "version": version, "server_time": now, "products": products}})
 }
 
-// retailCatalogChatImageModes loads model overrides and legacy channel supplements in batches for public display.
-// It reads only the settings column and never returns internal model or channel identifiers to the client.
-func retailCatalogChatImageModes(targets model.RetailRouteTargets) (map[string]model.ChatImageMode, map[int][]string, error) {
+// catalogDisplayPolicy 仅用于目录展示，不能用展示上限代替客户同意的扣费上限。
+func catalogDisplayPolicy(productID, modelID string) retailprice.KeyPolicy {
+	ceiling := retailprice.Prices{Input: "99999999", Output: "99999999", CacheRead: "99999999", CacheWrite: "99999999", CacheWrite1h: "99999999"}
+	return retailprice.KeyPolicy{ProductID: productID, AcceptFloating: true, Caps: map[string]retailprice.Prices{modelID: ceiling}, MaxRequestCNY: "99999999", DailyBudgetCNY: "99999999"}
+}
+
+type chatCatalogChannel struct {
+	channel model.Channel
+	legacy  []string
+}
+
+// decision 将型号策略与出站协议取交集，手动允许也不能绕过路径限制。
+func (ch chatCatalogChannel) decision(requested, mapped string, mode model.ChatImageMode) (bool, string) {
+	allowed, source := service.RetailChatImageDecision(mapped, mode, ch.legacy)
+	if allowed && !service.RetailChatImageProtocol(ch.channel, requested, mapped) {
+		return false, "protocol"
+	}
+	return allowed, source
+}
+
+// retailCatalogChatImageModes 批量读取判断所需的字段，不把地址、渠道设置或鉴权参数放入响应。
+func retailCatalogChatImageModes(targets model.RetailRouteTargets) (map[string]model.ChatImageMode, map[int]chatCatalogChannel, error) {
 	names := make(map[string]struct{})
 	ids := make(map[int]struct{})
 	for _, routes := range targets {
@@ -532,20 +587,82 @@ func retailCatalogChatImageModes(targets model.RetailRouteTargets) (map[string]m
 	if err != nil {
 		return nil, nil, err
 	}
-	legacy := make(map[int][]string)
+	legacy := make(map[int]chatCatalogChannel)
 	if len(ids) == 0 {
 		return modes, legacy, nil
 	}
 	var channels []model.Channel
-	if err := model.DB.Select("id", "setting").Where("id IN ?", slices.Collect(maps.Keys(ids))).Find(&channels).Error; err != nil {
+	if err := model.DB.Select("id", "setting", "type", "base_url", "settings").Where("id IN ?", slices.Collect(maps.Keys(ids))).Find(&channels).Error; err != nil {
 		return nil, nil, err
 	}
 	for _, ch := range channels {
 		var setting dto.ChannelSettings
 		// The catalog is read-only. Unlike Channel.GetSetting, it must never repair malformed stored JSON.
-		if ch.Setting != nil && common.UnmarshalJsonStr(*ch.Setting, &setting) == nil && len(setting.RetailChatImageModels) > 0 {
-			legacy[ch.Id] = setting.RetailChatImageModels
+		entry := chatCatalogChannel{channel: ch}
+		if ch.Setting != nil && common.UnmarshalJsonStr(*ch.Setting, &setting) == nil {
+			entry.legacy = setting.RetailChatImageModels
 		}
+		legacy[ch.Id] = entry
 	}
 	return modes, legacy, nil
+}
+
+// loadRoutes 仅供模型管理员使用。枚举价表中已配置的映射，包括停用、下架或暂时无法报价的引用。
+// 路由判定以每个账号组的真实报价为准；不可用线路只标记未参与选路，不推断其协议或模型能力。
+func (d *retailCapabilities) loadRoutes(book retailprice.Book, version, now int64, targets model.RetailRouteTargets, modes map[string]model.ChatImageMode, channels map[int]chatCatalogChannel) error {
+	names := map[string]bool{}
+	for _, item := range book.Models {
+		d.Kinds[item.ID] = item.Kind
+	}
+	for _, p := range book.Products {
+		groups := p.UserGroups
+		// 公开商品强制绑定采购身份，所有账号共用选路。旧版私有商品则必须按账号组分别计算。
+		if p.Public {
+			groups = []string{retailPublicCatalogGroup}
+		}
+		for _, item := range book.Models {
+			if item.Kind != "" && item.Kind != "text" {
+				continue
+			}
+			eligible := targets.Eligible(p, item.ID)
+			for _, group := range groups {
+				var active []int
+				if book.Enabled && p.AllowsGroup(group) && len(eligible) > 0 {
+					quote, _, err := book.MakeCatalogQuote(version, group, catalogDisplayPolicy(p.ID, item.ID), item, eligible, now)
+					if err == nil {
+						active = quote.Channels
+					}
+				}
+				for _, route := range p.Routes {
+					mapped := route.Models[item.ID]
+					if mapped == "" {
+						continue
+					}
+					names[mapped] = true
+					allowed, source := false, "inactive"
+					if slices.Contains(active, route.ChannelID) {
+						allowed, source = channels[route.ChannelID].decision(item.ID, mapped, modes[mapped])
+					}
+					d.Routes[item.ID] = append(d.Routes[item.ID], gin.H{
+						"group_id": p.ID, "group": p.Name, "public": p.Public, "account_group": group, "channel_id": route.ChannelID,
+						"upstream": mapped, "allowed": allowed, "source": source,
+					})
+				}
+			}
+		}
+	}
+	// 跳转必须按精确型号定位，不能误编辑同名模式规则；不存在的记录由管理员确认后才新建。
+	keys := slices.Collect(maps.Keys(names))
+	for start := 0; start < len(keys); start += 500 {
+		var rows []model.Model
+		if err := model.DB.Select("id", "model_name").Where("name_rule = ? AND model_name IN ?", model.NameRuleExact, keys[start:min(start+500, len(keys))]).Order("id").Find(&rows).Error; err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if names[row.ModelName] && d.MetadataIDs[row.ModelName] == 0 {
+				d.MetadataIDs[row.ModelName] = row.Id
+			}
+		}
+	}
+	return nil
 }

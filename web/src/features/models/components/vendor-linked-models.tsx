@@ -40,6 +40,7 @@ import { vendorErrorMessage, type VendorOperation } from '../vendor-api'
 import { VendorOperationDialog } from './dialogs/vendor-operation-dialog'
 import { ModelMutateDrawer } from './drawers/model-mutate-drawer'
 
+/** 供应商详情单独管理抽屉中的型号，切换上游时保留供应商列表的筛选和选择。 */
 export function VendorLinkedModels({
   vendor,
   onNavigate,
@@ -242,6 +243,7 @@ export function VendorLinkedModels({
           if (!open) setModel(null)
         }}
         currentRow={model}
+        onOpenModel={setModel}
       />
       {operation && (
         <VendorOperationDialog

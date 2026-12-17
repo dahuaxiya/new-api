@@ -232,7 +232,7 @@ describe('model pricing entry', () => {
     const matchedModel = {
       ...model,
       name_rule: 1,
-      matched_models: ['example-concrete'],
+      matched_models: ['example-concrete', 'example-other'],
     }
     const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
       if (url === '/api/models/7') {
@@ -281,6 +281,21 @@ describe('model pricing entry', () => {
     )
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(price).toHaveValue('2')
+
+    // 取消切换后再确认关闭，不能继续执行已取消的切换，也不能提前丢失当前价格。
+    await user.click(screen.getByRole('combobox', { name: 'Select model' }))
+    await user.click(
+      await screen.findByRole('option', { name: 'example-other' })
+    )
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+    expect(price).toHaveValue('2')
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await user.click(
+      await screen.findByRole('button', { name: 'Discard changes' })
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    )
     client.clear()
   })
 })

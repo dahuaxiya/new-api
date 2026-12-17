@@ -126,6 +126,7 @@ function catalogFixture() {
   })
   const model = {
     id: 'gpt-6.3-astra',
+    chat_image_input: 'supported',
     official_model: 'gpt-6.2-astra',
     currency: 'CNY',
     max_output: 32768,
@@ -182,6 +183,42 @@ async function renderList(
         },
       }
     }
+    if (url === '/api/models/capabilities' && options.retail) {
+      return {
+        data: {
+          success: true,
+          data: {
+            image_models: ['gemini-4-neon', 'gpt-4o'],
+            kinds: { 'picture-only': 'image', 'movie-only': 'video' },
+            metadata_ids: { 'gpt-4o': 18 },
+            routes: {
+              'gpt-6.3-astra': [
+                {
+                  group_id: 'regular',
+                  public: true,
+                  account_group: 'default',
+                  group: 'gpt-normal',
+                  channel_id: 8,
+                  upstream: 'gemini-4-neon',
+                  allowed: true,
+                  source: 'catalog',
+                },
+                {
+                  group_id: 'fast',
+                  public: false,
+                  account_group: 'vip',
+                  group: 'gpt-20x',
+                  channel_id: 12,
+                  upstream: 'gpt-4o',
+                  allowed: false,
+                  source: 'manual',
+                },
+              ],
+            },
+          },
+        },
+      }
+    }
     if (url === '/api/retail/admin/model-token-limits' && options.retail) {
       return {
         data: {
@@ -205,6 +242,19 @@ async function renderList(
         data: {
           success: true,
           data: { items, total: options.total ?? items.length },
+        },
+      }
+    }
+    if (url === '/api/models/18') {
+      return {
+        data: {
+          success: true,
+          data: {
+            ...metadata,
+            id: 18,
+            model_name: 'gpt-4o',
+            chat_image_mode: 'disabled',
+          },
         },
       }
     }
@@ -533,6 +583,92 @@ it('prefills and creates metadata only when the user explicitly saves it', async
   )
 })
 
+it('shows the winning rule per mapped model and searches the bundled list without saving metadata', async () => {
+  const user = userEvent.setup()
+  const catalog = catalogFixture()
+  catalog.products[1].models[0].chat_image_input = 'unsupported'
+  const { get } = await renderList(
+    [{ ...channel, model_name: 'gpt-6.3-astra' }],
+    { retail: true, catalog }
+  )
+  expect(screen.getByText('Chat image input on some routes')).toBeVisible()
+  expect(
+    get.mock.calls.some(([url]) => url === '/api/models/capabilities')
+  ).toBe(false)
+  const post = vi.spyOn(api, 'post')
+  await user.click(screen.getByRole('button', { name: 'gpt-6.3-astra' }))
+  expect(await screen.findByText('Upstream model: gemini-4-neon')).toBeVisible()
+  const blocked = screen.getByText('Upstream model: gpt-4o').closest('li')
+  expect(blocked).toHaveTextContent('Disabled')
+  expect(blocked).toHaveTextContent('Manual')
+  expect(screen.getByText('gpt-6.2-astra')).toBeVisible()
+  expect(screen.getByText('900,000')).toBeVisible()
+  const summary = screen.getByText(/Built-in image input list/)
+  expect(summary).not.toHaveTextContent('Not in the list')
+  await user.click(summary)
+  await user.type(
+    screen.getByRole('searchbox', { name: 'Search models' }),
+    'NeOn{Enter}'
+  )
+  expect(screen.getByText('gemini-4-neon')).toBeVisible()
+  expect(screen.queryByText('gpt-4o')).toBeNull()
+  expect(
+    screen.queryByRole('combobox', { name: 'Chat image input' })
+  ).toBeNull()
+  expect(blocked).toHaveTextContent('Account group: vip')
+  await user.click(screen.getByRole('button', { name: 'Edit gemini-4-neon' }))
+  expect(await screen.findByText('Referenced by gpt-6.3-astra')).toBeVisible()
+  expect(screen.getByRole('textbox', { name: 'Model Name *' })).toHaveValue(
+    'gemini-4-neon'
+  )
+  expect(
+    screen.getByRole('combobox', { name: 'Chat image input' })
+  ).toBeVisible()
+  expect(screen.getByText(/Built-in image input list/)).toHaveTextContent(
+    'gemini-4-neon: In the list'
+  )
+  expect(post).not.toHaveBeenCalled()
+})
+
+it('opens the saved upstream policy by id and prevents navigation with an unsaved draft', async () => {
+  const user = userEvent.setup()
+  await renderList([{ ...channel, model_name: 'gpt-6.3-astra' }], {
+    retail: true,
+  })
+  await user.click(screen.getByRole('button', { name: 'gpt-6.3-astra' }))
+  const jump = await screen.findByRole('button', { name: 'Edit gpt-4o' })
+  const description = screen.getByRole('textbox', { name: 'Description' })
+  await user.type(description, 'draft')
+  expect(jump).toBeDisabled()
+  await user.clear(description)
+  await user.click(jump)
+  expect(await screen.findByText('Referenced by gpt-6.3-astra')).toBeVisible()
+  expect(
+    screen.getByRole('combobox', { name: 'Chat image input' })
+  ).toHaveTextContent('Block image input')
+})
+
+it.each(['picture-only', 'movie-only'])(
+  'omits Chat settings for %s',
+  async (name) => {
+    const user = userEvent.setup()
+    const { get } = await renderList([{ ...channel, model_name: name }], {
+      retail: true,
+    })
+    await user.click(screen.getByRole('button', { name }))
+    await waitFor(() =>
+      expect(
+        get.mock.calls.some(([url]) => url === '/api/models/capabilities')
+      ).toBe(true)
+    )
+    await waitFor(() => expect(clients.at(-1)?.isFetching()).toBe(0))
+    expect(
+      screen.queryByRole('combobox', { name: 'Chat image input' })
+    ).toBeNull()
+    expect(screen.queryByText('No configured Chat routes')).toBeNull()
+  }
+)
+
 it('saves the selected image input policy from a concrete retail model drawer', async () => {
   await renderList([channel], { retail: true })
   const post = vi.spyOn(api, 'post').mockResolvedValue({
@@ -543,8 +679,11 @@ it('saves the selected image input policy from a concrete retail model drawer', 
   })
   const user = userEvent.setup()
   await user.click(screen.getByRole('button', { name: 'Add metadata' }))
-  const policy = screen.getByRole('combobox', { name: 'Chat image input' })
-  expect(policy).toHaveTextContent('Use model catalog')
+  const policy = await screen.findByRole('combobox', {
+    name: 'Chat image input',
+  })
+  expect(policy).toHaveTextContent('Automatic (model capabilities)')
+  expect(await screen.findByText('No configured Chat routes')).toBeVisible()
   await user.click(policy)
   await user.click(
     await screen.findByRole('option', { name: 'Block image input' })
