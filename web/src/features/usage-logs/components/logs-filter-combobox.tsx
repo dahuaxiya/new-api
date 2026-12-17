@@ -34,6 +34,8 @@ interface LogsFilterComboboxProps {
   label: string
   value: string
   options: readonly string[]
+  /** 服务端已过滤的选项用独立键标识；null 表示还在输入，未传时沿用本地文本匹配。 */
+  remoteSelection?: string | null
   renderOption?: (name: string) => ReactNode
   emptyText: string
   loading?: boolean
@@ -55,7 +57,9 @@ export function LogsFilterCombobox(props: LogsFilterComboboxProps) {
   const input = useRef<HTMLInputElement>(null)
   const [open, setOpen] = useState(false)
   const [edited, setEdited] = useState(false)
-  const query = edited ? props.value.trim().toLowerCase() : ''
+  // 远程候选的键不一定包含搜索词，不能再按键过滤或用键替代可读名称。
+  const remote = props.remoteSelection !== undefined
+  const query = edited && !remote ? props.value.trim().toLowerCase() : ''
   const matches = useMemo(() => {
     if (!query) return props.options
     // 输入时把精确匹配和前缀匹配放在前面，仍允许按模型名中间片段查找。
@@ -83,7 +87,7 @@ export function LogsFilterCombobox(props: LogsFilterComboboxProps) {
       modal={false}
       items={props.options}
       filteredItems={matches}
-      value={props.value || null}
+      value={remote ? props.remoteSelection : props.value || null}
       inputValue={props.value}
       open={open && matches.length > 0}
       onOpenChange={(nextOpen) => {
@@ -181,7 +185,9 @@ export function LogsFilterCombobox(props: LogsFilterComboboxProps) {
               key={name}
               value={name}
               aria-label={
-                props.renderOption && !props.masked ? name : undefined
+                props.renderOption && !props.masked && !remote
+                  ? name
+                  : undefined
               }
               className='min-h-8 cursor-pointer max-sm:min-h-10'
             >

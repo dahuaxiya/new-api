@@ -279,6 +279,109 @@ func TestRetailUsageHistory(t *testing.T) {
 	assert.Equal(t, "m2", rows[0].Model)
 }
 
+// TestRetailUsageAccountWindows 验证按用户查经营数据时，无采购可用账号小计；
+// 补账必须立即恢复真实采购核算，重复查询不能重扫完整小时或污染个人账单。
+func TestRetailUsageAccountWindows(t *testing.T) {
+	db := useVM2APIEnrollmentDatabase(t, "sqlite")
+	t.Setenv("SITE_MODE", "retail")
+	t.Setenv("LOG_SQL_DSN", "")
+	require.NoError(t, migrateDB())
+	const receipt = `{"retail_product":"p","retail_billing_status":"settled","retail_actual_cny":"1.25","retail_charge_breakdown":{"context":100}}`
+	require.NoError(t, db.Create(&[]Log{
+		{UserId: 7, Username: "alice", Type: LogTypeConsume, CreatedAt: 7201, ModelName: "m1", RequestId: "paid", Other: receipt},
+		{UserId: 7, Username: "old", Type: LogTypeConsume, CreatedAt: 10801, ModelName: "m2", RequestId: "old", Other: receipt},
+		{UserId: 8, Username: "bob", Type: LogTypeConsume, CreatedAt: 7202, ModelName: "m1", RequestId: "other", Other: receipt},
+	}).Error)
+	require.NoError(t, preparePersonalHours(t.Context(), 4))
+	trace := &migrationSQLRecorder{}
+	DB = db.Session(&gorm.Session{Logger: trace})
+	LOG_DB = DB
+	t.Cleanup(func() { DB, LOG_DB = db, db })
+	window := RetailUsageFilter{Start: 3600, End: 14400, User: "7", Model: "m2"}
+	rows, err := QueryRetailUsageCosts(t.Context(), window)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "m2", rows[0].Model)
+	require.NotContains(t, strings.Join(trace.statements, "\n"), "FROM `logs`")
+	window.Model = ""
+	rows, err = QueryRetailUsageCosts(t.Context(), window)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	require.EqualValues(t, 1, rows[0].Requests)
+	require.Nil(t, rows[0].Profit)
+
+	// 在相同时间段补入第一笔采购。不能因旧版本缺少采购就永久使用个人口径。
+	require.NoError(t, db.Create(&RetailAttempt{ID: 1, ChannelID: 1, RequestID: "paid", CostState: "confirmed"}).Error)
+	require.NoError(t, db.Create(&RetailCost{AttemptID: 1, ChannelID: 1, Reference: "paid", Kind: "attempt", Currency: "CNY", AmountMinor: 25}).Error)
+	// 先窄后宽，验证缓存不能把其他模型排除在完整账单之外。
+	window.Model = "M1"
+	rows, err = QueryRetailUsageCosts(t.Context(), window)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.NotNil(t, rows[0].Profit)
+	assert.Equal(t, "1", rows[0].Profit.String())
+	window.Model = ""
+	rows, err = QueryRetailUsageCosts(t.Context(), window)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	require.NotNil(t, rows[0].Profit)
+	assert.Equal(t, "1", rows[0].Profit.String())
+	assert.Nil(t, rows[1].Cost)
+	trace.reset()
+	repeated, err := QueryRetailUsageCosts(t.Context(), window)
+	require.NoError(t, err)
+	require.Equal(t, rows, repeated)
+	require.NotContains(t, strings.Join(trace.statements, "\n"), "FROM `logs`")
+
+	// 调整采购金额后，模型子集和完整窗口都必须按最新成本核算。
+	require.NoError(t, db.Model(&RetailCost{}).Where("attempt_id = ?", 1).Update("amount_minor", 50).Error)
+	for _, model := range []string{"m1", ""} {
+		window.Model = model
+		rows, err = QueryRetailUsageCosts(t.Context(), window)
+		require.NoError(t, err)
+		require.NotEmpty(t, rows)
+		require.NotNil(t, rows[0].Profit)
+		assert.Equal(t, "0.75", rows[0].Profit.String())
+	}
+
+	window.ChargesOnly = true
+	rows, err = QueryRetailUsageCosts(t.Context(), window)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	assert.Nil(t, rows[0].Cost)
+	assert.Zero(t, rows[0].Confirmed)
+	window.ChargesOnly, window.User = false, "alice"
+	rows, err = QueryRetailUsageCosts(t.Context(), window)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "m1", rows[0].Model)
+}
+
+// TestRetailUsageMovingWindows 验证同一小时内前后边界按秒变化，跨整点、缩短区间和更改起点不复用错误范围。
+func TestRetailUsageMovingWindows(t *testing.T) {
+	db := useVM2APIEnrollmentDatabase(t, "sqlite")
+	t.Setenv("SITE_MODE", "retail")
+	t.Setenv("LOG_SQL_DSN", "")
+	require.NoError(t, migrateDB())
+	for _, timestamp := range []int64{3605, 7205, 10805, 14405, 18005} {
+		require.NoError(t, db.Create(&Log{UserId: 7, Type: LogTypeConsume, CreatedAt: timestamp, ModelName: "m",
+			Other: `{"retail_product":"p","retail_billing_status":"settled","retail_actual_cny":"0.01","retail_charge_breakdown":{"context":10}}`}).Error)
+	}
+	require.NoError(t, preparePersonalHours(t.Context(), 6))
+	for _, filter := range []RetailUsageFilter{{}, {User: "7"}, {User: "7", ChargesOnly: true}} {
+		for _, window := range []struct{ start, end, count int64 }{
+			{3605, 14405, 3}, {3606, 14405, 2}, {3606, 14406, 3}, {3606, 18006, 4},
+			{3606, 10806, 2}, {7206, 18006, 3}, {0, 18006, 5}, {10800, 18006, 3},
+		} {
+			filter.Start, filter.End = window.start, window.end
+			rows, err := QueryRetailUsageCosts(t.Context(), filter)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			assert.Equal(t, window.count, rows[0].Requests, "filter=%+v", filter)
+		}
+	}
+}
+
 // TestRetailUsagePersonalGaps 验证回填前跨多天的空白时段不会触发多次个人历史扫描，
 // 回填后若中间已有可用小计，前后缺口也不能覆盖这笔已计算的费用。
 func TestRetailUsagePersonalGaps(t *testing.T) {
@@ -347,7 +450,7 @@ func TestRetailUsageHistoryHandoff(t *testing.T) {
 		}
 		require.NoError(t, prepareRetailUsageHistory(t.Context(), window))
 		require.True(t, db.Migrator().HasTable("retail_user_usage_hours"))
-		revision, err := usageHistoryRevision(db, 2)
+		revision, err := usageHistoryRevision(db, 0, 2)
 		require.NoError(t, err)
 		require.Equal(t, int64(1), revision)
 		after, err := QueryRetailUsageCosts(t.Context(), window)
@@ -373,7 +476,7 @@ func TestRetailUsageHistoryRevision(t *testing.T) {
 
 	const currentHour = 36000
 	readRevision := func() int64 {
-		revision, err := usageHistoryRevision(db, currentHour/3600)
+		revision, err := usageHistoryRevision(db, 0, currentHour/3600)
 		require.NoError(t, err)
 		return revision
 	}

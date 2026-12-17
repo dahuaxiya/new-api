@@ -95,14 +95,16 @@ func RetailSelfUsageCosts(c *gin.Context) {
 }
 
 // retailUsageSummary 由服务端确定查询范围和时间；非法自定义时间不能退化成全历史。
+// self 由路由决定，管理员的 charges_only 仅缩减返回字段，不能改变个人入口的身份约束。
 func retailUsageSummary(c *gin.Context, self bool) {
 	var input struct {
-		Range string `form:"range" binding:"required,oneof=1h 6h 24h 7d all custom"`
-		Start int64  `form:"start" binding:"min=0"`
-		End   int64  `form:"end" binding:"min=0"`
-		Model string `form:"model" binding:"max=128"`
-		Group string `form:"group" binding:"max=128"`
-		User  string `form:"user" binding:"max=128"`
+		Range       string `form:"range" binding:"required,oneof=1h 6h 24h 7d all custom"`
+		Start       int64  `form:"start" binding:"min=0"`
+		End         int64  `form:"end" binding:"min=0"`
+		Model       string `form:"model" binding:"max=128"`
+		Group       string `form:"group" binding:"max=128"`
+		User        string `form:"user" binding:"max=128"`
+		ChargesOnly bool   `form:"charges_only"`
 	}
 	if !common.IsRetailSite() || c.ShouldBindQuery(&input) != nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, model.ErrRetailSettlement)
@@ -119,6 +121,15 @@ func retailUsageSummary(c *gin.Context, self bool) {
 			return
 		}
 		filter.User, filter.ChargesOnly = strconv.Itoa(c.GetInt("id")), true
+	} else if input.ChargesOnly {
+		// 账号小时小计按 ID 归属。不能把可变的历史用户名映射到今天的同名账号，
+		// 也不能因为筛选项为空就扩大成全站查询。旧客户端不传此参数时保留原有经营口径。
+		id, err := strconv.Atoi(filter.User)
+		if err != nil || id <= 0 {
+			common.ApiErrorStatus(c, http.StatusBadRequest, model.ErrRetailSettlement)
+			return
+		}
+		filter.User, filter.ChargesOnly = strconv.Itoa(id), true
 	}
 	switch input.Range {
 	case "custom":
@@ -141,8 +152,8 @@ func retailUsageSummary(c *gin.Context, self bool) {
 		common.ApiError(c, model.ErrRetailSettlement)
 		return
 	}
-	if self {
-		// 仅允许个人计量和实扣字段，后续新增经营字段也不会自动进入客户响应。
+	if filter.ChargesOnly {
+		// 两个入口的单账号账单都只返回计量和实扣，不能将未查询的采购展示成未核实。
 		charges := make([]gin.H, 0, len(rows))
 		for _, row := range rows {
 			charges = append(charges, gin.H{

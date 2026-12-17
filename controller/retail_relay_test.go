@@ -1057,6 +1057,22 @@ func TestRetailUsageAccountIsolation(t *testing.T) {
 	require.Equal(t, "0.3", all.Get("0.cost").String())
 	require.Equal(t, "6.36", all.Get("0.profit").String())
 	require.Equal(t, amounts[0], request(2, business+"&user=cost-alice", http.StatusOK).Get("0.sales").String())
+	// 管理员指定账号后，客户账单走账号小计，切到经营数据仍能取回同一账号的采购凭据。
+	selected := business + "&user=" + strconv.Itoa(customers[0].Id)
+	charges := request(2, selected+"&charges_only=true", http.StatusOK)
+	require.Len(t, charges.Array(), 1)
+	require.Equal(t, amounts[0], charges.Get("0.sales").String())
+	for _, field := range []string{"cost", "profit", "confirmed"} {
+		require.False(t, charges.Get("0."+field).Exists())
+	}
+	metrics := request(2, selected, http.StatusOK)
+	require.Equal(t, amounts[0], metrics.Get("0.sales").String())
+	require.Equal(t, "0.1", metrics.Get("0.cost").String())
+	require.Equal(t, "1.01", metrics.Get("0.profit").String())
+	request(2, business+"&charges_only=true", http.StatusBadRequest)
+	request(2, business+"&user=cost-alice&charges_only=true", http.StatusBadRequest)
+	request(2, business+"&user=0&charges_only=true", http.StatusBadRequest)
+	request(1, selected+"&charges_only=true", http.StatusForbidden)
 	for _, account := range []int{0, 1, 2, 1, 0} {
 		rows := request(account, personal, http.StatusOK)
 		require.Len(t, rows.Array(), 1)

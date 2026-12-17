@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,12 +25,14 @@ type retailUsageHour struct {
 	Payload  string
 }
 
-// 历史小计不按模型或分组拆缓存；这两个条件可以在最终合并后应用。
-// 同一账号的客户账单也不能复用包含采购数据的管理员小计。
+// 小时预计算覆盖全部模型和分组。只有直接按模型读取账号明细时才隔离模型，
+// 避免窄查询覆盖完整结果。客户账单不能复用包含采购数据的管理员小计。
 type usageHistoryKey struct {
 	db          *gorm.DB
 	user        string
 	chargesOnly bool
+	firstHour   int64
+	model       string
 }
 
 type usageHistorySnapshot struct {
@@ -189,10 +192,17 @@ func migrateRetailUsageHours(db *gorm.DB) error {
 	})
 }
 
-// usageHistoryRevision 读取截止整点之前的版本。按小时主键只扣除缓存范围之外的尾部，
-// 通常仅一行。以查询快照为准，不依赖写入时钟，避免整点前写、整点后提交导致漏账。
-func usageHistoryRevision(tx *gorm.DB, endHour int64) (int64, error) {
+// usageHistoryRevision 校验完整小时区间 [firstHour, endHour)，不依赖写入时钟。
+// 小时行只增不删且版本单调递增，区间内的补单、改属和清理都会改变版本和。
+func usageHistoryRevision(tx *gorm.DB, firstHour, endHour int64) (int64, error) {
 	var revision int64
+	if firstHour > 0 {
+		// 近几小时和自定义范围只按主键读取选中区间的版本，不加载汇总 JSON 或其他时段。
+		err := tx.Table("retail_usage_hours").Where("hour >= ? AND hour < ?", firstHour, endHour).
+			Select("COALESCE(SUM(revision), 0)").Row().Scan(&revision)
+		return revision, err
+	}
+	// 全部历史仍用版本总和减去尾部，通常只读当前小时一行。
 	err := tx.Table("retail_usage_history_state").Where("id = 1").
 		Select("revision - (SELECT COALESCE(SUM(revision), 0) FROM retail_usage_hours WHERE hour >= ?)", endHour).
 		Row().Scan(&revision)
@@ -234,39 +244,64 @@ func (totals usageTotals) cloneHistory() usageTotals {
 	return copyTotals
 }
 
-// readHistory 在同一个 SQLite 快照内校验历史版本、补齐跨过的整小时并读取当前小时。
-// 只在跨整点时额外校验旧前缀。不能拿新窗口的版本号验证旧缓存，否则每小时都得重算。
-func (totals usageTotals) readHistory(ctx context.Context, tx *gorm.DB, filter RetailUsageFilter) ([]retailUsageHour, error) {
-	key := usageHistoryKey{DB, filter.User, filter.ChargesOnly}
-	cached, found := usageHistory.MustGet(key)
-	end := filter.End / 3600
-	if !found || cached.endHour > end {
-		cached = usageHistorySnapshot{}
+// usePersonalHours 判断指定账号能否只读实扣小计。调用方必须在读取收据的同一快照内判断，
+// 且仍按原始查询口径隔离缓存；首笔采购入账会触发对应小时失效。
+func usePersonalHours(tx *gorm.DB, filter RetailUsageFilter) (bool, error) {
+	if filter.ChargesOnly {
+		return true, nil
 	}
-	revision, err := usageHistoryRevision(tx, end)
+	// 全站有独立汇总，旧客户端传来的历史用户名不能推断成当前账号 ID。
+	if id, err := strconv.Atoi(filter.User); err != nil || id <= 0 {
+		return false, nil
+	}
+	// 没有任何采购凭据时，经营数据的已核实笔数必为零，不需要逐笔核对。
+	hasCosts, err := hasUsageCosts(tx)
+	return !hasCosts, err
+}
+
+// readHistory 在同一读快照复用从首个完整小时开始的小计。结束整点向后移动时只追加增量，
+// 起点变化或结束时间缩短时重新计算；首尾两个零散区间始终按秒回查，不写入缓存。
+func (totals usageTotals) readHistory(ctx context.Context, tx *gorm.DB, filter RetailUsageFilter) ([]retailUsageHour, error) {
+	first, end := (filter.Start+3599)/3600, filter.End/3600
+	key := usageHistoryKey{db: DB, user: filter.User, chargesOnly: filter.ChargesOnly, firstHour: first}
+	cached, found := usageHistory.MustGet(key)
+	personal, err := usePersonalHours(tx, filter)
 	if err != nil {
 		return nil, err
 	}
+	revision, err := usageHistoryRevision(tx, first, end)
+	if err != nil {
+		return nil, err
+	}
+	fullHit := found && cached.endHour == end && cached.revision == revision
+	if filter.User != "" && !personal && filter.Model != "" && !fullHit {
+		// 已有完整结果时直接筛选。明细首查则把模型条件下推到 SQL，跳过无关收据及采购核算。
+		key.model = strings.ToLower(filter.Model)
+		cached, found = usageHistory.MustGet(key)
+	}
+	if !found || cached.endHour > end {
+		cached = usageHistorySnapshot{endHour: first}
+	}
 	previous := revision
-	if cached.endHour > 0 && cached.endHour < end {
-		previous, err = usageHistoryRevision(tx, cached.endHour)
+	if cached.endHour > first && cached.endHour < end {
+		// 追加前单独核验旧前缀，避免覆盖跨整点时迟到的历史补单。
+		previous, err = usageHistoryRevision(tx, first, cached.endHour)
 		if err != nil {
 			return nil, err
 		}
 	}
 	if cached.revision != previous {
-		cached = usageHistorySnapshot{}
+		cached = usageHistorySnapshot{endHour: first}
 	}
 	history := cached.totals.cloneHistory()
 	var updates []retailUsageHour
 	if cached.endHour < end {
-		// 全站小计不能拆分到个人。个人查询按登录 ID 取小时小计，管理员筛选用户还需从明细核对采购。
-		window := RetailUsageFilter{Start: cached.endHour * 3600, End: end * 3600, User: filter.User, ChargesOnly: filter.ChargesOnly}
+		window := RetailUsageFilter{Start: cached.endHour * 3600, End: end * 3600, User: filter.User, ChargesOnly: personal, Model: key.model}
 		if filter.User == "" {
 			if err := history.collectHours(ctx, tx, window, &updates); err != nil {
 				return nil, err
 			}
-		} else if filter.ChargesOnly {
+		} else if personal {
 			if err := history.collectPersonalHours(ctx, tx, window); err != nil {
 				return nil, err
 			}
@@ -279,30 +314,28 @@ func (totals usageTotals) readHistory(ctx context.Context, tx *gorm.DB, filter R
 		}
 	}
 	maps.Copy(totals, history)
-	if filter.End > end*3600 {
-		filter.Start, filter.Model = end*3600, ""
-		if err := totals.readReceipts(ctx, tx.Unscoped().Where("+logs.deleted_at IS NULL"), tx, filter, nil); err != nil {
+	// 两端可能在同一缓存键下逐秒移动。保留账号和经营口径，不把本次模型过滤带入完整汇总。
+	for _, edge := range [][2]int64{{filter.Start, first * 3600}, {end * 3600, filter.End}} {
+		if edge[0] >= edge[1] {
+			continue
+		}
+		window := RetailUsageFilter{Start: edge[0], End: edge[1], User: filter.User, ChargesOnly: personal, Model: filter.Model}
+		if err := totals.readReceipts(ctx, tx.Unscoped().Where("+logs.deleted_at IS NULL"), tx, window, nil); err != nil {
 			return nil, err
 		}
 	}
 	return updates, nil
 }
 
-// readHours 在同一快照读取已算小时与原始收据。两端不完整的小时只读取指定秒数，绝不回填。
+// readHours 仅处理包含完整小时的窗口，在同一快照读取小计与原始收据。
 func (totals usageTotals) readHours(ctx context.Context, filter RetailUsageFilter) error {
 	var updates []retailUsageHour
 	// SQLite 默认 _txlock=immediate 会让只读统计也排队等待写锁。此事务只读，
 	// 显式使用延迟读快照，回填一律留到事务结束后，避免阻塞消费结算。
 	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if filter.Start == 0 {
-			var err error
-			updates, err = totals.readHistory(ctx, tx, filter)
-			return err
-		}
-		if filter.ChargesOnly {
-			return totals.collectPersonalHours(ctx, tx, filter)
-		}
-		return totals.collectHours(ctx, tx, filter, &updates)
+		var err error
+		updates, err = totals.readHistory(ctx, tx, filter)
+		return err
 	}, &sql.TxOptions{ReadOnly: true})
 	if err != nil || len(updates) == 0 {
 		return err

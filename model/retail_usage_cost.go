@@ -72,13 +72,12 @@ func QueryRetailUsageCosts(ctx context.Context, filter RetailUsageFilter) ([]*Re
 		return nil, err
 	}
 	totals := make(usageTotals)
+	// 时间范围内至少包含一个完整小时才值得复用。版本表与账号归属触发器同时安装，
+	// 蓝绿交接遇到旧库时宁可读原始收据，也不能缓存无法感知账号变更的小计。
 	canReuse := DB == LOG_DB && common.UsingMainDatabase(common.DatabaseTypeSQLite) &&
-		common.IsRetailSite() && (filter.User == "" || filter.Start == 0 || filter.ChargesOnly) &&
-		(filter.Start+3599)/3600 < filter.End/3600 && DB.WithContext(ctx).Migrator().HasTable("retail_usage_hours")
-	if canReuse && filter.Start == 0 {
-		// 版本表和归属通知在同一事务内安装。蓝绿切换期间旧库尚未迁移时仍可读原始收据。
-		canReuse = DB.WithContext(ctx).Migrator().HasTable("retail_usage_history_state")
-	}
+		common.IsRetailSite() && (filter.Start+3599)/3600 < filter.End/3600 &&
+		DB.WithContext(ctx).Migrator().HasTable("retail_usage_hours") &&
+		DB.WithContext(ctx).Migrator().HasTable("retail_usage_history_state")
 	if canReuse {
 		err = totals.readHours(ctx, filter)
 	} else {
@@ -139,6 +138,14 @@ func (totals usageTotals) addReceipt(model string, other []byte) *RetailUsageCos
 	return row
 }
 
+// hasUsageCosts 仅探测一条采购凭据。按账号查经营数据时必须在同一读快照内判断，
+// 查询失败不能当作没有凭据，否则会错误地隐藏已核实的采购和利润。
+func hasUsageCosts(db *gorm.DB) (bool, error) {
+	var marker int
+	err := db.Model(&RetailCost{}).Select("1").Limit(1).Scan(&marker).Error
+	return marker != 0, err
+}
+
 // readReceipts 流式累加真实结算收据。需要预计算的小时独立存放，边界散单直接加入本次结果。
 func (totals usageTotals) readReceipts(ctx context.Context, logs, main *gorm.DB, filter RetailUsageFilter, pending map[int64]usageTotals) error {
 	query := logs.WithContext(ctx).Model(&Log{}).
@@ -146,9 +153,9 @@ func (totals usageTotals) readReceipts(ctx context.Context, logs, main *gorm.DB,
 	if filter.User != "" {
 		// 数字按用户 ID 精确查，用户名不作模糊匹配，避免混入相似账号的账单。
 		if id, parseErr := strconv.Atoi(filter.User); parseErr == nil && id > 0 {
-			if query.Dialector.Name() == "sqlite" && filter.End-filter.Start <= 3600 {
-				// SQLite 偏好 user_id 等值索引，导致刷新当前小时也回表查完个人历史。
-				// 仅在短窗口排除该索引，保留整数 ID 等值约束，改走已有时间索引。
+			if query.Dialector.Name() == "sqlite" && filter.End-filter.Start <= 24*3600 {
+				// SQLite 偏好 user_id 等值索引，导致 6/24 小时经营查询也回表查完个人历史。
+				// 日内窗口限制在时间索引内，长窗口保留用户索引，避免稀疏账号扫描全站历史。
 				query = query.Where("+logs.user_id = ?", id)
 			} else {
 				query = query.Where("user_id = ?", id)
@@ -163,14 +170,14 @@ func (totals usageTotals) readReceipts(ctx context.Context, logs, main *gorm.DB,
 		query = query.Where("instr(lower(model_name), ?) > 0 OR length(CAST(model_name AS BLOB)) <> length(model_name)", modelText)
 	}
 	// 客户查询不接触采购表；管理员也只需探测一条凭据，空表无需逐请求关联尝试。
-	var marker int
+	var hasCosts bool
 	if !filter.ChargesOnly {
-		check := main.WithContext(ctx).Model(&RetailCost{}).Select("1").Limit(1).Scan(&marker)
-		if check.Error != nil {
-			return check.Error
+		var err error
+		hasCosts, err = hasUsageCosts(main.WithContext(ctx))
+		if err != nil {
+			return err
 		}
 	}
-	hasCosts := marker != 0
 	split := hasCosts && DB != LOG_DB
 	switch {
 	case split:
