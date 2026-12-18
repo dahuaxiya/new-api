@@ -61,6 +61,11 @@ export default defineConfig(({ envMode }) => {
             env.rawPublicVars.VITE_UMAMI_WEBSITE_ID ||
             ''
         ),
+        'import.meta.env.VITE_BAIDU_TONGJI_ID': JSON.stringify(
+          process.env.VITE_BAIDU_TONGJI_ID ??
+            env.rawPublicVars.VITE_BAIDU_TONGJI_ID ??
+            ''
+        ),
       },
       entry: {
         index: './src/main.tsx',
