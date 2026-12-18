@@ -131,17 +131,29 @@ it('分组管理在管理后台内打开，切换后仍保留管理侧栏', asyn
   ).toBeVisible()
 })
 
-/** 访问统计只在管理员工作区出现，且通过安全的新标签页外链打开 Umami。 */
-it('管理员可以从侧栏安全打开网站访问统计报表', async () => {
-  await mountSidebar()
-  const link = screen.getByRole('link', { name: 'Website Analytics' })
+/** 两类管理员都可打开萝卜对应的报表，新标签页不得获取管理页面的引用或来源。 */
+it.each([10, 100])('管理员 %i 可打开两份统计报表', async (role) => {
+  vi.stubGlobal('location', new URL('https://luobo.world/users'))
+  await mountSidebar({ role })
+  const reports = {
+    'Website Analytics (Umami)':
+      'https://cloud.umami.is/analytics/us/websites/d0833c68-f65a-41de-8ad5-10a7c4f989f4',
+    'Baidu Analytics':
+      'https://tongji.baidu.com/main/overview/10000748572/overview/index?siteId=23793825',
+  }
+  for (const [name, url] of Object.entries(reports)) {
+    const link = screen.getByRole('link', { name })
+    expect(link).toHaveAttribute('href', url)
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+  }
+})
 
-  expect(link).toHaveAttribute(
-    'href',
-    'https://cloud.umami.is/analytics/us/websites/d0833c68-f65a-41de-8ad5-10a7c4f989f4'
-  )
-  expect(link).toHaveAttribute('target', '_blank')
-  expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+/** 其他部署共用这套前端，但不应引导管理员打开萝卜的百度报表。 */
+it('托管站管理员看不到萝卜的百度统计', async () => {
+  vi.stubGlobal('location', new URL('https://host.luobo.world/users'))
+  await mountSidebar()
+  expect(screen.queryByRole('link', { name: 'Baidu Analytics' })).toBeNull()
 })
 
 it('手机在桌面已折叠时仍能展开完整导航，选择菜单后关闭抽屉', async () => {
@@ -184,12 +196,17 @@ it('折叠后仍可键盘访问当前菜单并恢复展开状态', async () => {
   expect(expanded).toHaveAttribute('data-active')
 })
 
+/** 在正式域名验证角色隔离，避免因测试默认域名不匹配而误判权限正确。 */
 it('普通用户在管理地址也只看到用户菜单，样式调整不扩大管理权限', async () => {
+  vi.stubGlobal('location', new URL('https://luobo.world/users'))
   await mountSidebar({ role: 1 })
   expect(screen.getByRole('link', { name: 'Hosted accounts' })).toBeVisible()
   expect(screen.queryByRole('link', { name: 'Users' })).toBeNull()
   expect(screen.queryByRole('link', { name: 'Administration' })).toBeNull()
-  expect(screen.queryByRole('link', { name: 'Website Analytics' })).toBeNull()
+  expect(
+    screen.queryByRole('link', { name: 'Website Analytics (Umami)' })
+  ).toBeNull()
+  expect(screen.queryByRole('link', { name: 'Baidu Analytics' })).toBeNull()
 })
 
 /** 固定入口在普通用户工作区也可使用，子项导航沿用真实路由。 */

@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import {
   Activity,
   Box,
+  ChartColumn,
   ClipboardList,
   FileWarning,
   CreditCard,
@@ -33,6 +34,7 @@ import {
   Users,
 } from 'lucide-react'
 
+import { retailOrigin } from '@/lib/retail-search'
 import { ROLE } from '@/lib/roles'
 
 import type { SidebarView } from '../types'
@@ -65,11 +67,22 @@ export const ADMIN_VIEW: SidebarView = {
           icon: LayoutDashboard,
         },
         {
-          title: t('Website Analytics'),
+          title: t('Website Analytics (Umami)'),
           url: 'https://cloud.umami.is/analytics/us/websites/d0833c68-f65a-41de-8ad5-10a7c4f989f4',
           icon: Activity,
           external: true,
         },
+        // 仅萝卜正式站展示这个固定站点的报表。百度仍会校验登录账号的查看权限。
+        ...(location.origin === retailOrigin
+          ? [
+              {
+                title: t('Baidu Analytics'),
+                url: 'https://tongji.baidu.com/main/overview/10000748572/overview/index?siteId=23793825',
+                icon: ChartColumn,
+                external: true,
+              },
+            ]
+          : []),
         {
           title: t('Channels'),
           url: '/channels',
