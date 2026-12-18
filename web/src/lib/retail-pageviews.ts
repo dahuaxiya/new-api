@@ -1,6 +1,6 @@
-import { retailOrigin } from './retail-search'
+import { retailOrigin, retailPages } from './retail-search'
 
-// 两个站点 ID 都是公开标识；未配置的平台不加载脚本。
+// 站点 ID 均为公开标识；未配置的平台不加载脚本。
 export const retailWebsiteId = import.meta.env.VITE_UMAMI_WEBSITE_ID ?? ''
 const maxPendingViews = 16
 
@@ -17,21 +17,24 @@ type Tracker = {
 }
 
 /**
- * 为两个平台共用同一次路由解析结果，预加载和同路径的参数变化都不重复计算。
+ * 统计平台共用同一次路由解析结果，预加载和同路径的参数变化都不重复计算。
  *
  * @param websiteId Umami 的公开站点 UUID，缺失时不影响百度统计。
  * @param baiduId 百度统计代码中 hm.js? 后的公开标识，不是后台数字站点编号。
+ * @param googleId GA4 网站数据流的公开衡量 ID，只用于三个搜索落地页。
  * @return 在正式站且至少一个平台启用时返回路由记录函数，否则不订阅路由。
  */
 export function installRetailPageviews(
   websiteId: string,
-  baiduId: string = import.meta.env.VITE_BAIDU_TONGJI_ID ?? ''
+  baiduId: string = import.meta.env.VITE_BAIDU_TONGJI_ID ?? '',
+  googleId: string = import.meta.env.VITE_GA4_MEASUREMENT_ID ?? ''
 ): ((path: string, routeTemplate: string) => void) | undefined {
   if (location.origin !== retailOrigin || navigator.doNotTrack === '1') return
 
   const umami = installUmamiPageviews(websiteId)
   const baidu = createBaiduRecorder(baiduId)
-  if (!umami && !baidu) return
+  const google = createGoogleRecorder(googleId)
+  if (!umami && !baidu && !google) return
 
   let lastPath: string | undefined
   return (path, routeTemplate) => {
@@ -39,11 +42,12 @@ export function installRetailPageviews(
     lastPath = path
     umami?.(routeTemplate)
     baidu?.(routeTemplate)
+    google?.(path)
   }
 }
 
 /**
- * 两个平台只使用外站来源的协议和域名，同站回跳和直接访问不携带来源详情。
+ * 各平台只使用外站来源的协议和域名，同站回跳和直接访问不携带来源详情。
  * @return 可直接作为统计来源的站点地址，无法解析或协议不受支持时返回空串。
  */
 function externalReferrer(): string {
@@ -191,5 +195,92 @@ function installUmamiPageviews(
     pending.push({ url: routeTemplate, referrer: previous })
     previous = routeTemplate
     void flush()
+  }
+}
+
+/**
+ * 让 GA4 的增强型衡量只监听独立文档，不监听主应用的历史记录、表单和点击。
+ * @param id 已发布的 GA4 数据流标识，不能用 GTM 容器编号代替。
+ * @return 接收真实路径并按搜索页白名单过滤的函数，未启用时返回空。
+ */
+function createGoogleRecorder(
+  id: string
+): ((path: string) => void) | undefined {
+  if (!/^G-[A-Z0-9]{10}$/.test(id) || window.top !== window) return
+  let frame: HTMLIFrameElement | undefined
+  let previous = externalReferrer()
+  let last: string | undefined
+  let queue: IArguments[] = []
+  let loading = true
+
+  /** Google 的命令队列要求写入 arguments 对象，不能直接压入参数数组。 */
+  function gtag(..._args: unknown[]) {
+    queue.push(arguments)
+  }
+
+  return (path) => {
+    const page = retailPages.find(
+      (item) => item.path === (path.replace(/\/$/, '') || '/')
+    )
+    if (!page) {
+      // 离开公开页就销毁统计文档，避免控制台停留时间算到上一页。
+      frame?.remove()
+      frame = undefined
+      previous = ''
+      last = undefined
+      return
+    }
+    if (last === page.path) return
+    last = page.path
+    const fields = {
+      page_location: retailOrigin + page.path,
+      page_title: page.title,
+      page_referrer: previous,
+    }
+    previous = fields.page_location
+    if (!frame) {
+      // about:blank 和 srcdoc 会继承父页面的地址信息，使用无参数的独立静态入口。
+      const target = document.createElement('iframe')
+      frame = target
+      target.hidden = true
+      target.title = 'Google Analytics'
+      target.referrerPolicy = 'no-referrer'
+      target.src = '/retail-analytics.html'
+      loading = true
+      queue = []
+      gtag('js', new Date())
+      gtag('config', id, {
+        ...fields,
+        send_page_view: false,
+        allow_google_signals: false,
+        allow_ad_personalization_signals: false,
+      })
+      target.addEventListener(
+        'load',
+        () => {
+          const doc = target.contentDocument
+          // 旧页面的迟到回调或静态文件缺失时的 SPA 回退都不能启动第二个脚本。
+          if (target !== frame || !doc?.head || doc.querySelector('#root')) {
+            return
+          }
+          const client = target.contentWindow as Window & {
+            dataLayer: IArguments[]
+          }
+          client.dataLayer = queue
+          const tag = doc.createElement('script')
+          tag.async = true
+          tag.src = `https://www.googletagmanager.com/gtag/js?id=${id}`
+          tag.addEventListener('load', () => {
+            if (target === frame) loading = false
+          })
+          doc.head.appendChild(tag)
+        },
+        { once: true }
+      )
+      document.body.appendChild(target)
+    }
+    // 脚本被拦截时保留初始化指令，只缓存最近的浏览事件。
+    if (loading && queue.length >= maxPendingViews + 2) queue.splice(2, 1)
+    gtag('event', 'page_view', fields)
   }
 }

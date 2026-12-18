@@ -1,4 +1,6 @@
 // @vitest-environment-options {"url":"https://luobo.world/"}
+import { readFileSync } from 'node:fs'
+
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { installRetailPageviews } from '../retail-pageviews'
@@ -161,4 +163,74 @@ it('keeps reporting to Umami after Baidu fails to load', async () => {
     )
   })
   expect(client._hmt).toEqual([])
+})
+
+const googleId = 'G-012345ABCD'
+const googleFrame = 'iframe[src="/retail-analytics.html"]'
+
+/** 生产域名之外、请勿追踪或误填容器编号时，不创建 Google 文档。 */
+it('respects GA4 deployment and tracking boundaries', () => {
+  expect(installRetailPageviews('', '', 'GTM-012345ABCD')).toBeUndefined()
+  vi.stubGlobal('location', { origin: 'https://host.luobo.world' })
+  expect(installRetailPageviews('', '', googleId)).toBeUndefined()
+  vi.unstubAllGlobals()
+  vi.stubGlobal('navigator', { doNotTrack: '1' })
+  expect(installRetailPageviews('', '', googleId)).toBeUndefined()
+})
+
+/** 只允许固定的规范页面进入独立统计文档，离开后即使脚本迟到也不再启动。 */
+it('reports public GA4 pages once without callback or search parameters', () => {
+  vi.stubEnv('VITE_GA4_MEASUREMENT_ID', googleId)
+  vi.spyOn(document, 'referrer', 'get').mockReturnValue(
+    'https://search.example/q?secret'
+  )
+  const record = installRetailPageviews('', '')
+  history.replaceState(null, '', '/?secret#token')
+  record?.('/', '/')
+  record?.('/pricing/', '/pricing')
+  record?.('/pricing', '/pricing')
+  record?.('/docs', '/docs/')
+  const frame = document.querySelector<HTMLIFrameElement>(googleFrame)
+  if (!frame?.contentDocument) throw new Error('missing GA4 frame')
+  // jsdom 不会加载子文档资源，使用真实静态文件模拟浏览器解析完成。
+  frame.contentDocument.write(
+    readFileSync('public/retail-analytics.html', 'utf8')
+  )
+  expect(frame.referrerPolicy).toBe('no-referrer')
+  frame.dispatchEvent(new Event('load'))
+  expect(document.querySelector('script[src*="googletagmanager"]')).toBeNull()
+  expect(frame.contentDocument?.querySelector('script')?.src).toContain(
+    googleId
+  )
+  const client = frame.contentWindow as Window & { dataLayer: IArguments[] }
+  const events = client.dataLayer.map((args) => [...args])
+  expect(events[1][2]).toMatchObject({
+    send_page_view: false,
+    allow_google_signals: false,
+  })
+  expect(JSON.stringify(events)).not.toMatch(/secret|token/)
+  expect(events.slice(2).map((event) => event[2].page_location)).toEqual([
+    'https://luobo.world/',
+    'https://luobo.world/pricing',
+    'https://luobo.world/docs',
+  ])
+  expect(events[2][2].page_referrer).toBe('https://search.example')
+  for (const path of [
+    '/wallet',
+    '/keys',
+    '/sign-in',
+    '/usage-logs/common',
+    '/pricing/private',
+  ]) {
+    record?.(path, '/')
+    expect(document.querySelector(googleFrame)).toBeNull()
+  }
+  record?.('/docs', '/docs/')
+  const next = document.querySelector<HTMLIFrameElement>(googleFrame)
+  if (!next) throw new Error('missing second GA4 frame')
+  expect(next).not.toBe(frame)
+  const doc = next.contentDocument
+  record?.('/dashboard', '/dashboard')
+  next.dispatchEvent(new Event('load'))
+  expect(doc?.querySelector('script')).toBeNull()
 })
