@@ -479,12 +479,15 @@ func DeleteToken(c *gin.Context) {
 	})
 }
 
-// UpdateToken 保留未提供的托管目标；改选账号前校验归属并使令牌缓存失效。
+// UpdateToken 保留未提供的托管目标和模型映射；零售映射与密钥资料在同一事务内保存。
 // @param c 当前用户的编辑请求，零售调用组仅在响应时映射，不能用回传的 group 切组。
 func UpdateToken(c *gin.Context) {
 	userId := c.GetInt("id")
 	statusOnly := c.Query("status_only")
-	request := tokenRequest{}
+	var request struct {
+		tokenRequest
+		Mapping *model.RetailMappingUpdate `json:"retail_mapping_update"`
+	}
 	err := c.ShouldBindJSON(&request)
 	if err != nil {
 		common.ApiError(c, err)
@@ -578,8 +581,17 @@ func UpdateToken(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid spending limit")
 		return
 	}
+	// 创建时的分组参数不能与编辑映射混用，其他类型的 Key 不接受零售配置。
+	if request.Mapping != nil && (cleanToken.ServiceMode != model.TokenServiceRetail || request.RetailPolicy != nil || request.RetailProductID != nil) {
+		retailPricingManagementError(c, retailprice.ErrConfig)
+		return
+	}
 	if cleanToken.ServiceMode == model.TokenServiceRetail {
-		err = cleanToken.UpdateRetailSettings(request.RetailTotalQuota, statusOnly != "")
+		err = cleanToken.UpdateRetailSettings(request.RetailTotalQuota, statusOnly != "", request.Mapping)
+		if request.Mapping != nil && (err == model.ErrRetailPriceConflict || err == retailprice.ErrAccess || err == retailprice.ErrConfig || err == retailprice.ErrExpired) {
+			retailPricingManagementError(c, err)
+			return
+		}
 	} else {
 		err = cleanToken.Update()
 	}
@@ -609,6 +621,7 @@ func UpdateToken(c *gin.Context) {
 			{"group", previous.Group != cleanToken.Group},
 			{"cross_group_retry", previous.CrossGroupRetry != cleanToken.CrossGroupRetry},
 			{"auto_groups", previous.AutoGroups != cleanToken.AutoGroups},
+			{"model_mappings", request.Mapping != nil},
 		} {
 			if field.changed {
 				changedFields = append(changedFields, field.name)

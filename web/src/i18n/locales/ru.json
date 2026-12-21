@@ -4139,6 +4139,7 @@
     "Model List": "Список моделей",
     "Model management": "Управление моделями",
     "Model Mapping": "Сопоставление моделей",
+    "Switching groups will clear this key’s model mappings.": "При смене группы все сопоставления моделей этого ключа будут удалены.",
     "Model Mapping (JSON)": "Сопоставление моделей (JSON)",
     "Model Mapping must be a JSON object like": "Сопоставление моделей должно быть JSON-объектом, например",
     "Model mapping must be a JSON object with string values": "Сопоставление моделей должно быть JSON-объектом со строковыми значениями",

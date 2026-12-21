@@ -4154,6 +4154,7 @@
     "Model List": "模型列表",
     "Model management": "模型管理",
     "Model Mapping": "模型映射",
+    "Switching groups will clear this key’s model mappings.": "切換群組後，這把金鑰的模型映射將被清空。",
     "Model Mapping (JSON)": "模型映射 (JSON)",
     "Model Mapping must be a JSON object like": "模型映射必須是如下所示的 JSON 物件",
     "Model mapping must be a JSON object with string values": "模型映射必須是值為字串的 JSON 物件",

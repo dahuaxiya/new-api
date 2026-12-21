@@ -25,7 +25,7 @@ import {
   waitFor,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, assert, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
@@ -175,79 +175,21 @@ it('saves only the selected group and revision without customer budgets or price
   await waitFor(() => expect(close).toHaveBeenCalledWith(false))
 })
 
-/** 修改已有目标并添加旧客户端别名，重复来源和未填完的规则均不能保存。 */
-it('edits and adds exact mappings for the selected key', async () => {
-  const put = vi
-    .spyOn(api, 'put')
-    .mockResolvedValue({ data: { success: true } })
-  openPolicy(false, false, [{ source: 'old-client', target: 'gpt-4.1' }])
-  const target = await screen.findByLabelText('Target model')
-  expect(target).toHaveValue('gpt-4.1')
-  expect(screen.queryByRole('option', { name: 'image-only' })).toBeNull()
-  await userEvent.selectOptions(target, 'gpt-4.2')
-  await userEvent.click(screen.getByRole('button', { name: 'Add Mapping' }))
-  const save = screen.getByRole('button', { name: 'Save' })
-  expect(save).toBeDisabled()
-  const second = screen.getAllByLabelText('Request Model')[1]
-  const secondTarget = screen.getAllByLabelText('Target model')[1]
-  assert.isDefined(second)
-  assert.isDefined(secondTarget)
-  fireEvent.change(second, { target: { value: 'old-client' } })
-  await userEvent.selectOptions(secondTarget, 'gpt-4.1')
-  expect(screen.getByRole('alert')).toHaveTextContent(
-    'Duplicate source model mappings are not allowed'
-  )
-  expect(save).toBeDisabled()
-  fireEvent.change(second, { target: { value: 'gpt-4.1' } })
-  expect(save).toBeDisabled()
-  fireEvent.change(second, { target: { value: 'other-client' } })
-  expect(put).not.toHaveBeenCalled()
-  await userEvent.click(save)
-  await waitFor(() =>
-    expect(put).toHaveBeenCalledWith('/api/retail/keys/7/pricing', {
-      expected_revision: 4,
-      policy: {
-        product_id: 'standard',
-        group_current: true,
-        model_mappings: [
-          { source: 'old-client', target: 'gpt-4.2' },
-          { source: 'other-client', target: 'gpt-4.1' },
-        ],
-      },
-    })
-  )
-})
-
-/** 已下架的目标保留原名供核对，移除最后一行后恢复无映射的分组策略。 */
-it('allows removing a stale target without silently replacing it', async () => {
-  const put = vi
-    .spyOn(api, 'put')
-    .mockResolvedValue({ data: { success: true } })
-  openPolicy(false, false, [{ source: 'old-client', target: 'withdrawn' }])
-  expect(await screen.findByLabelText('Target model')).toHaveValue('withdrawn')
-  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
-  await userEvent.click(screen.getByRole('button', { name: 'Delete mapping' }))
-  await userEvent.click(screen.getByRole('button', { name: 'Save' }))
-  await waitFor(() =>
-    expect(put).toHaveBeenCalledWith('/api/retail/keys/7/pricing', {
-      expected_revision: 4,
-      product_id: 'standard',
-    })
-  )
-})
-
-/** 原分组的映射不能继承到新分组。 */
+/** 调用分组不再编辑映射。原组不能误清规则，换组则先明确提示再提交。 */
 it('clears saved mappings when switching call groups', async () => {
   const put = vi
     .spyOn(api, 'put')
     .mockResolvedValue({ data: { success: true } })
   openPolicy(false, true, [{ source: 'old-client', target: 'gpt-4.1' }])
-  expect(await screen.findByLabelText('Request Model')).toHaveValue(
-    'old-client'
-  )
+  expect(await screen.findByRole('button', { name: 'Save' })).toBeDisabled()
+  expect(screen.queryByText('Model Mapping')).toBeNull()
+  expect(screen.queryByRole('alert')).toBeNull()
   await userEvent.click(screen.getByRole('combobox', { name: 'Call group' }))
   await userEvent.click(await screen.findByRole('option', { name: /^Claude/ }))
-  expect(screen.queryByLabelText('Request Model')).toBeNull()
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    'Switching groups will clear this key’s model mappings.'
+  )
+  expect(put).not.toHaveBeenCalled()
   await userEvent.click(screen.getByRole('button', { name: 'Save' }))
   await waitFor(() =>
     expect(put).toHaveBeenCalledWith('/api/retail/keys/7/pricing', {

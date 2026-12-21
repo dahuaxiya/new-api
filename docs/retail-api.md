@@ -390,6 +390,10 @@ https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html
 
 中转站创建 Key 时填写名称、选择调用分组即可保存，不再要求模型单价上限、单次预算、每日预算或跟价确认。已有 Key 点击列表中的分组即可切换；费用按分组当前售价从余额扣除，后台毛利与上游倍率同步规则继续生效。
 
+普通零售 Key 的模型映射在「API 密钥 → 编辑 → 模型映射」配置，新建时也可在选组后添加。每把 Key 最多 20 条，按客户端模型名精确匹配一次，按目标模型计费。切换调用分组会清空原分组的映射，保存前会提示；仅编辑密钥名称或额度不改变映射。
+
+`PUT /api/token/` 仅在修改映射时附带 `retail_mapping_update: {expected_revision, model_mappings}`，其中 `model_mappings: []` 表示清空。服务端从已有策略读取当前分组，在同一事务中检查策略版本、归属和目标可用性，保存映射与密钥资料。任一项失败则全部回滚。托管、工作台和旧版限价策略不能通过该字段修改路由。授权边界参照 OWASP ASVS 5.0.0 8.2.1–8.2.3、8.3.1 及 Authentication、Session Management Cheat Sheets。
+
 `POST /api/token/` 使用 `retail_product_id`，服务端在同一事务内创建 Key 和 `group_current: true` 策略。`PUT /api/retail/keys/:id/pricing` 使用 `expected_revision` 与 `product_id` 切换分组。保存后不存储虚构的限额或用户同意；旧的显式策略会在用户保存分组时被替换。旧 API 客户端仍可提交显式 `retail_policy`，但不能与新分组字段混用。
 
 公开分组可供注册用户选择；私有产品权限、Key 归属、同源写入、版本冲突、钱包余额、既有 Key 额度及供应商有效期仍由服务端检查。切换调用分组不改变账号所属权限组，不修改工作台已有预算。钱包按已验证的输入与输出边界预留，结算后退回未用部分。

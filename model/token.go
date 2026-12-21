@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/retailprice"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/bytedance/gopkg/util/gopool"
 	"gorm.io/gorm"
@@ -330,10 +331,44 @@ func (token *Token) Update() (err error) {
 		"allow_user_quota_query", "hosting_seat_id", "service_mode").Updates(token).Error
 }
 
-// UpdateRetailSettings serializes the lifetime limit with usage and outstanding reservations.
-// A nil total keeps legacy remaining-quota semantics. A status change touches only status.
-func (token *Token) UpdateRetailSettings(total *int, statusOnly bool) error {
+// RetailMappingUpdate 只替换当前调用分组的映射。空数组明确清空，缺少列表不能视为删除。
+type RetailMappingUpdate struct {
+	ExpectedRevision int64                      `json:"expected_revision"`
+	ModelMappings    []retailprice.ModelMapping `json:"model_mappings"`
+}
+
+// UpdateRetailSettings 将密钥资料和可选映射一起保存。未提交映射时不读写策略，状态操作只改状态。
+// total 为累计额度，nil 沿用旧客户端的剩余额度语义；额度或策略校验失败时整笔回滚。
+func (token *Token) UpdateRetailSettings(total *int, statusOnly bool, mapping *RetailMappingUpdate) error {
+	var policy retailprice.KeyPolicy
+	if mapping != nil {
+		if statusOnly || mapping.ExpectedRevision <= 0 || mapping.ModelMappings == nil {
+			return retailprice.ErrConfig
+		}
+		// 只从服务端已保存的策略取得分组，不允许编辑映射时切组或覆盖旧版限价。
+		saved, revision, err := GetRetailKeyPolicy(token.UserId, token.Id)
+		if err != nil {
+			return err
+		}
+		if revision != mapping.ExpectedRevision {
+			return ErrRetailPriceConflict
+		}
+		if !saved.GroupCurrent {
+			return retailprice.ErrAccess
+		}
+		policy = saved
+		policy.ModelMappings = mapping.ModelMappings
+		if err := policy.Validate(); err != nil {
+			return err
+		}
+	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		if mapping != nil {
+			// 与预扣、结算保持统一锁顺序：先锁价表，再锁 Key。锁内重验版本，防止预读后发生切组。
+			if err := putRetailKeyPolicy(tx, token.UserId, token.Id, mapping.ExpectedRevision, policy); err != nil {
+				return err
+			}
+		}
 		var current Token
 		if err := lockForUpdate(tx).Where("id = ? AND user_id = ? AND service_mode = ?", token.Id, token.UserId, TokenServiceRetail).First(&current).Error; err != nil {
 			return err

@@ -21,6 +21,7 @@ import { z } from 'zod'
 import type {
   retailMappingPolicy,
   RetailKeyPolicy,
+  RetailModelMapping,
 } from '@/features/channels/retail-pricing-api'
 
 // ============================================================================
@@ -92,6 +93,10 @@ export interface SearchApiKeysParams {
 }
 
 export interface ApiKeyFormData {
+  retail_mapping_update?: {
+    expected_revision: number
+    model_mappings: RetailModelMapping[]
+  }
   retail_total_quota?: number
   retail_product_id?: string
   retail_policy?: RetailKeyPolicy | ReturnType<typeof retailMappingPolicy>

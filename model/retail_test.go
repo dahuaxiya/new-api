@@ -1359,11 +1359,11 @@ func TestRetailKeyLifetimeCap(t *testing.T) {
 			require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return applyRetailDelta(tx, user.Id, key.Id, 30, false) }))
 			key.UnlimitedQuota = false
 			cap := 100
-			require.NoError(t, key.UpdateRetailSettings(&cap, false))
+			require.NoError(t, key.UpdateRetailSettings(&cap, false, nil))
 			require.Equal(t, 70, key.RemainQuota)
 			require.ErrorIs(t, db.Transaction(func(tx *gorm.DB) error { return applyRetailDelta(tx, user.Id, key.Id, 71, false) }), ErrRetailQuota)
 			cap = 29
-			require.Error(t, key.UpdateRetailSettings(&cap, false))
+			require.Error(t, key.UpdateRetailSettings(&cap, false, nil))
 			require.NoError(t, db.First(&user, user.Id).Error)
 			require.Equal(t, 970, user.Quota)
 			require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return applyRetailDelta(tx, user.Id, key.Id, 70, false) }))
@@ -1373,11 +1373,11 @@ func TestRetailKeyLifetimeCap(t *testing.T) {
 			_, err = ValidateUserToken(key.Key)
 			require.NoError(t, err)
 			key.Status = common.TokenStatusDisabled
-			require.NoError(t, key.UpdateRetailSettings(nil, true))
+			require.NoError(t, key.UpdateRetailSettings(nil, true, nil))
 			require.Equal(t, 10, key.RemainQuota)
 			require.Equal(t, 90, key.UsedQuota)
 			key.UserId++
-			require.Error(t, key.UpdateRetailSettings(nil, true))
+			require.Error(t, key.UpdateRetailSettings(nil, true, nil))
 		})
 	}
 }

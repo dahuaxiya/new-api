@@ -4199,6 +4199,7 @@
     "Model List": "Model List",
     "Model management": "Model management",
     "Model Mapping": "Model Mapping",
+    "Switching groups will clear this key’s model mappings.": "Switching groups will clear this key’s model mappings.",
     "Model Mapping (JSON)": "Model Mapping (JSON)",
     "Model Mapping must be a JSON object like": "Model Mapping must be a JSON object like",
     "Model mapping must be a JSON object with string values": "Model mapping must be a JSON object with string values",

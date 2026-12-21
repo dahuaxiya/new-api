@@ -97,7 +97,7 @@ func TestRetailSupplyIsolation(t *testing.T) {
 	}
 }
 
-// TestRetailKeyModelMappings 从用户创建和编辑 Key 验证单次映射、双端授权、实际出站、结算及日志。
+// TestRetailKeyModelMappings 验证编辑资料与映射同时生效或回滚，以及映射后的授权、出站、结算和日志。
 func TestRetailKeyModelMappings(t *testing.T) {
 	t.Setenv("SITE_MODE", "retail")
 	user, token := setupResponsesWSRequestTest(t)
@@ -164,6 +164,10 @@ func TestRetailKeyModelMappings(t *testing.T) {
 		ctx.Set("id", user.Id)
 		AddToken(ctx)
 	})
+	engine.PUT("/api/token/", func(ctx *gin.Context) {
+		ctx.Set("id", user.Id)
+		UpdateToken(ctx)
+	})
 	engine.PUT("/keys/:id", func(ctx *gin.Context) {
 		ctx.Set("id", user.Id)
 		PutRetailKeyPricing(ctx)
@@ -222,6 +226,35 @@ func TestRetailKeyModelMappings(t *testing.T) {
 	require.NoError(t, model.DB.First(&second, "user_id = ? AND name = ?", user.Id, "codex").Error)
 	activeKey = second.Key
 	checkRelay("created-enabled", "/v1/responses", body, "gpt-6.2-sol")
+	// 编辑抽屉只发映射差量和版本，不回传分组。先验证改名，再验证同一次保存可改名并更新映射。
+	edit := fmt.Sprintf(`{"id":%d,"name":"renamed","expired_time":-1,"unlimited_quota":true}`, second.Id)
+	require.True(t, gjson.Get(send("PUT", "/api/token/", "", edit).Body.String(), "success").Bool())
+	secondPath := "/keys/" + strconv.Itoa(second.Id)
+	unchanged := send("GET", secondPath, "", "").Body.String()
+	require.EqualValues(t, 1, gjson.Get(unchanged, "data.revision").Int())
+	require.Equal(t, "gpt-6.2-sol", gjson.Get(unchanged, "data.policy.model_mappings.0.target").Str)
+	change := fmt.Sprintf(`{"id":%d,"name":"mapped","expired_time":-1,"unlimited_quota":true,"retail_mapping_update":{"expected_revision":1,"model_mappings":[{"source":"gpt-6.2-astra","target":"gpt-6.3-astra"}]}}`, second.Id)
+	updated := send("PUT", "/api/token/", "", change)
+	require.True(t, gjson.Get(updated.Body.String(), "success").Bool(), updated.Body.String())
+	require.Equal(t, "mapped", gjson.Get(updated.Body.String(), "data.name").Str)
+	checkRelay("edit-enabled", "/v1/responses", body, target)
+	// 版本冲突、无效目标、缺少规则和低于已用额度的上限都不能写入一半。
+	require.NoError(t, model.DB.Model(&second).Update("used_quota", 10).Error)
+	clearRules := fmt.Sprintf(`{"id":%d,"name":"cleared","expired_time":-1,"unlimited_quota":true,"retail_mapping_update":{"expected_revision":2,"model_mappings":[]}}`, second.Id)
+	for _, rejected := range []string{
+		strings.Replace(clearRules, `"expected_revision":2`, `"expected_revision":1`, 1),
+		strings.Replace(clearRules, `[]`, `[{"source":"legacy","target":"withdrawn"}]`, 1),
+		strings.Replace(clearRules, `,"model_mappings":[]`, "", 1),
+		strings.Replace(clearRules, `"unlimited_quota":true`, `"unlimited_quota":false,"retail_total_quota":1`, 1),
+	} {
+		response := send("PUT", "/api/token/", "", rejected)
+		require.Equal(t, "false", gjson.Get(response.Body.String(), "success").Raw)
+	}
+	require.NoError(t, model.DB.First(&second, second.Id).Error)
+	require.Equal(t, "mapped", second.Name)
+	require.Equal(t, target, gjson.Get(send("GET", secondPath, "", "").Body.String(), "data.policy.model_mappings.0.target").Str)
+	require.True(t, gjson.Get(send("PUT", "/api/token/", "", clearRules).Body.String(), "success").Bool())
+	checkRelay("edit-cleared", "/v1/responses", body, source)
 	activeKey = token.Key
 	checkRelay("still-disabled", "/v1/responses", body, source)
 	for _, rules := range [][]retailprice.ModelMapping{

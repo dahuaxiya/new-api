@@ -618,20 +618,21 @@ export function retailMappingPolicy(
   } as const
 }
 
-/** 分组和全部映射使用同一版本保存。空列表使用原分组协议，清除已有映射。 */
+/** 仅在确认切组时替换整份策略，不能用来保存当前分组的映射。
+ * @param id 当前用户的密钥 ID。
+ * @param revision 打开分组弹窗时读取的版本，防止覆盖并发编辑。
+ * @param productId 新的调用分组，原分组的映射不随组迁移。
+ */
 export async function putRetailKeyGroup(
   id: number,
   revision: number,
-  productId: string,
-  mappings: RetailModelMapping[] = []
+  productId: string
 ): Promise<void> {
   requireServerSuccess(
     (
       await api.put(`/api/retail/keys/${id}/pricing`, {
         expected_revision: revision,
-        ...(mappings.length
-          ? { policy: retailMappingPolicy(productId, mappings) }
-          : { product_id: productId }),
+        product_id: productId,
       })
     ).data
   )

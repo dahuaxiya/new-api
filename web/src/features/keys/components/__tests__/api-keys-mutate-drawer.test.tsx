@@ -17,7 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, assert, describe, expect, test, vi } from 'vitest'
+
+import { apiKeySchema, type ApiKey } from '../../types'
 
 const { createInstance } = await import('i18next')
 const { I18nextProvider, initReactI18next } = await import('react-i18next')
@@ -137,6 +139,18 @@ function installApiFixtures(
                       },
                     ],
                   },
+                  {
+                    id: 'next-model',
+                    kind: 'text',
+                    sale_factor: id === 'normal' ? '0.125' : '1',
+                    tiers: [],
+                  },
+                  {
+                    id: 'image-only',
+                    kind: 'image',
+                    sale_factor: id === 'normal' ? '0.125' : '1',
+                    tiers: [],
+                  },
                 ],
               })),
             },
@@ -168,8 +182,10 @@ function installApiFixtures(
   }
 }
 
-async function renderCreateDrawer(
-  siteMode: 'hosting' | 'retail' = 'hosting'
+/** 通过真实表单等待初始化完成，传入行数据时进入编辑模式。 */
+async function renderDrawer(
+  siteMode: 'hosting' | 'retail' = 'hosting',
+  currentRow?: ApiKey
 ): Promise<void> {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -211,7 +227,11 @@ async function renderCreateDrawer(
     <QueryClientProvider client={queryClient}>
       <I18nextProvider i18n={i18n}>
         <ApiKeysProvider>
-          <ApiKeysMutateDrawer open onOpenChange={() => undefined} />
+          <ApiKeysMutateDrawer
+            open
+            onOpenChange={() => undefined}
+            currentRow={currentRow}
+          />
         </ApiKeysProvider>
       </I18nextProvider>
     </QueryClientProvider>
@@ -282,6 +302,7 @@ function selectComboboxOption(
 }
 
 afterEach(() => {
+  vi.restoreAllMocks()
   apiClient.get = originalGet
   apiClient.post = originalPost
   useAuthStore.getState().auth.reset()
@@ -296,7 +317,7 @@ describe('API keys mutate drawer Auto group integration', () => {
   test('inherits the root Auto order and sends an empty override for every batch-created key', async () => {
     const createdPayloads: Array<Record<string, unknown>> = []
     installApiFixtures(createdPayloads)
-    await renderCreateDrawer()
+    await renderDrawer()
 
     const groupTrigger = getControlByLabel('Group')
     expect(groupTrigger.textContent?.includes('auto')).toBe(true)
@@ -329,7 +350,7 @@ describe('API keys mutate drawer Auto group integration', () => {
   test('preserves an unsaved custom order and mode after Auto to ordinary to Auto changes', async () => {
     const createdPayloads: Array<Record<string, unknown>> = []
     installApiFixtures(createdPayloads)
-    await renderCreateDrawer()
+    await renderDrawer()
 
     const autoOrderControl = getControlByLabel('Auto group order')
     const addGroupTrigger = autoOrderControl.querySelector<HTMLButtonElement>(
@@ -372,7 +393,7 @@ describe('API keys mutate drawer user quota query switch', () => {
   test('sends false for a new key after the switch, which starts on, is turned off', async () => {
     const createdPayloads: Array<Record<string, unknown>> = []
     installApiFixtures(createdPayloads)
-    await renderCreateDrawer()
+    await renderDrawer()
 
     fireEvent.click(findButton('Advanced Settings', true))
     const quotaQuerySwitch = await screen.findByRole('switch', {
@@ -396,7 +417,7 @@ test('multiple hosted accounts require an explicit target and submit only the ch
     .getState()
     .auth.setUser({ id: 88, username: 'seat-owner', role: 1 })
   installApiFixtures(payloads, true)
-  await renderCreateDrawer()
+  await renderDrawer()
   const selector = await screen.findByLabelText('Hosted account for this key')
   expect(screen.queryByText('Auto group order')).not.toBeInTheDocument()
   changeInput(getControlByLabel('Name'), 'Claude client')
@@ -419,7 +440,7 @@ test('multiple hosted accounts require an explicit target and submit only the ch
 test('retail creation needs only a name and shared call group', async () => {
   const payloads: Array<Record<string, unknown>> = []
   installApiFixtures(payloads, true, 'retail')
-  await renderCreateDrawer('retail')
+  await renderDrawer('retail')
   expect(screen.queryByLabelText('Hosted account for this key')).toBeNull()
   expect(screen.queryByText('Quota Settings')).toBeNull()
   fireEvent.change(screen.getByLabelText('Name'), {
@@ -466,7 +487,7 @@ test('retail creation needs only a name and shared call group', async () => {
 test('creates the key and its custom model mapping together', async () => {
   const payloads: Array<Record<string, unknown>> = []
   installApiFixtures(payloads, false, 'retail')
-  await renderCreateDrawer('retail')
+  await renderDrawer('retail')
   changeInput(getControlByLabel('Name'), 'Codex')
   const group = await screen.findByLabelText('Call group')
   fireEvent.change(group, { target: { value: 'normal' } })
@@ -493,11 +514,154 @@ test('creates the key and its custom model mapping together', async () => {
   expect(payloads[0]?.retail_product_id).toBeUndefined()
 })
 
+/** 配置编辑抽屉的 HTTP 边界，模拟已保存的策略、下架目标或查询失败。 */
+async function openRetailEdit(target = 'retail-model') {
+  installApiFixtures([], false, 'retail')
+  const row = apiKeySchema.parse({
+    id: 7,
+    name: 'Codex',
+    key: 'demo****1234',
+    service_mode: 'retail',
+    status: 1,
+    remain_quota: 0,
+    used_quota: 0,
+    unlimited_quota: true,
+    expired_time: -1,
+    created_time: 0,
+    accessed_time: 0,
+    model_limits_enabled: false,
+  })
+  const fixtureGet = apiClient.get
+  apiClient.get = async (url) => {
+    if (url === '/api/token/7') return { data: { success: true, data: row } }
+    if (url === '/api/retail/keys/7/pricing') {
+      if (target === 'failure') return { data: { success: false } }
+      return {
+        data: {
+          success: true,
+          data: {
+            revision: 4,
+            policy: {
+              group_current: true,
+              product_id: 'normal',
+              model_mappings: target ? [{ source: 'old-client', target }] : [],
+            },
+          },
+        },
+      }
+    }
+    return fixtureGet(url)
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  await renderDrawer('retail', row)
+  return put
+}
+
+/** 修改已有规则并新增别名，重复、同名和不完整的规则不能保存，后台刷新不能替换草稿版本。 */
+test('saves key details and mappings together against the edited revision', async () => {
+  const put = await openRetailEdit()
+  const target = await screen.findByLabelText('Target model')
+  expect(target).toHaveValue('retail-model')
+  expect(screen.queryByRole('option', { name: 'image-only' })).toBeNull()
+  changeInput(getControlByLabel('Name'), 'Renamed')
+  fireEvent.change(target, { target: { value: 'next-model' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Add Mapping' }))
+  const save = screen.getByRole('button', { name: 'Save changes' })
+  expect(save).toBeDisabled()
+  const second = screen.getAllByLabelText('Request Model')[1]
+  const secondTarget = screen.getAllByLabelText('Target model')[1]
+  assert.isDefined(second)
+  assert.isDefined(secondTarget)
+  fireEvent.change(second, { target: { value: 'old-client' } })
+  fireEvent.change(secondTarget, { target: { value: 'retail-model' } })
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    'Duplicate source model mappings are not allowed'
+  )
+  expect(save).toBeDisabled()
+  fireEvent.change(second, { target: { value: 'retail-model' } })
+  expect(save).toBeDisabled()
+  fireEvent.change(second, { target: { value: 'other-client' } })
+  renderedDrawer?.queryClient.setQueriesData(
+    { queryKey: ['retail-key-pricing'] },
+    { revision: 5, policy: { product_id: 'pro', group_current: true } }
+  )
+  expect(put).not.toHaveBeenCalled()
+  fireEvent.click(save)
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  expect(put).toHaveBeenCalledWith(
+    '/api/token/',
+    expect.objectContaining({
+      id: 7,
+      name: 'Renamed',
+      retail_mapping_update: {
+        expected_revision: 4,
+        model_mappings: [
+          { source: 'old-client', target: 'next-model' },
+          { source: 'other-client', target: 'retail-model' },
+        ],
+      },
+    })
+  )
+})
+
+/** 已下架的目标保留原名，删除最后一条才发送空数组。 */
+test('clears the final mapping only on explicit deletion', async () => {
+  const put = await openRetailEdit('withdrawn')
+  expect(await screen.findByLabelText('Target model')).toHaveValue('withdrawn')
+  fireEvent.click(screen.getByRole('button', { name: 'Delete mapping' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/token/',
+      expect.objectContaining({
+        retail_mapping_update: { expected_revision: 4, model_mappings: [] },
+      })
+    )
+  )
+})
+
+/** 只改名称不重写策略，即便目录已下架目标或策略读取失败也一样。 */
+test.each(['withdrawn', 'failure'])(
+  'leaves the policy alone on a name-only edit (%s)',
+  async (target) => {
+    const put = await openRetailEdit(target)
+    if (target === 'failure') {
+      await screen.findByText('Unable to load retail pricing')
+      expect(screen.queryByText('Add Mapping')).toBeNull()
+    } else {
+      await screen.findByLabelText('Target model')
+    }
+    changeInput(getControlByLabel('Name'), 'Name only')
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put.mock.calls[0]?.[1]).not.toHaveProperty('retail_mapping_update')
+  }
+)
+
+/** 空白策略可添加首条映射，提交冲突后保留输入并等待用户处理。 */
+test('preserves a new mapping when saving fails', async () => {
+  const put = await openRetailEdit('')
+  put.mockResolvedValue({ data: { success: false, message: 'Conflict' } })
+  fireEvent.click(await screen.findByRole('button', { name: 'Add Mapping' }))
+  fireEvent.change(screen.getByLabelText('Request Model'), {
+    target: { value: 'old-client' },
+  })
+  fireEvent.change(screen.getByLabelText('Target model'), {
+    target: { value: 'next-model' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  expect(screen.getByLabelText('Target model')).toHaveValue('next-model')
+  expect(screen.getByLabelText('Request Model')).toHaveValue('old-client')
+})
+
 /** A retail cap is stored in wallet units and is independent for each key. */
 test('creates a retail key with a lifetime yuan limit', async () => {
   const payloads: Array<Record<string, unknown>> = []
   installApiFixtures(payloads, false, 'retail')
-  await renderCreateDrawer('retail')
+  await renderDrawer('retail')
   changeInput(getControlByLabel('Name'), 'capped')
   fireEvent.change(await screen.findByLabelText('Call group'), {
     target: { value: 'normal' },
@@ -529,7 +693,7 @@ test.each(['empty', 'failure'])(
         },
       }
     }
-    await renderCreateDrawer('retail')
+    await renderDrawer('retail')
     await screen.findByText(
       scenario === 'empty'
         ? 'No call groups are available. Contact the administrator.'

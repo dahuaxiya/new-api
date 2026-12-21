@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, KeyRound, Settings2, WalletCards } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useForm, type SubmitErrorHandler } from 'react-hook-form'
@@ -68,6 +68,7 @@ import { Textarea } from '@/components/ui/textarea'
 import {
   retailMappingPolicy,
   getRetailCatalog,
+  getRetailKeyPolicy,
   retailGroupLabel,
 } from '@/features/channels/retail-pricing-api'
 import { getHosting, type HostingSelf } from '@/features/gpt-hosting/api'
@@ -114,7 +115,10 @@ type ApiKeyMutateDrawerProps = {
   currentRow?: ApiKey
 }
 
-/** 新建时可为所选零售分组添加模型映射，已有 Key 的路由只在调用分组弹窗修改。 */
+/** 新建时选择分组，编辑时只替换已绑定分组的映射，均与密钥资料一起保存。
+ * @param props 抽屉开关和当前行；不传当前行时使用新建流程。
+ * @return 共用的密钥表单，托管和旧限价密钥不提供映射编辑。
+ */
 export function ApiKeysMutateDrawer({
   open,
   onOpenChange,
@@ -124,6 +128,7 @@ export function ApiKeysMutateDrawer({
   const isUpdate = !!currentRow
   const currentRowId = currentRow?.id
   const { triggerRefresh } = useApiKeys()
+  const queryClient = useQueryClient()
   const { status, loading: statusLoading } = useStatus()
   const retailSite = status?.site_mode === 'retail'
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -135,6 +140,16 @@ export function ApiKeysMutateDrawer({
 
   const viewer = useAuthStore((state) => state.auth.user?.id)
   const sid = useAuthStore((state) => state.auth.session?.sid)
+  const identity = `${viewer}:${sid}`
+  const [mappingBase, setMappingBase] =
+    useState<Awaited<ReturnType<typeof getRetailKeyPolicy>>>()
+  const pricing = useQuery({
+    queryKey: ['retail-key-pricing', identity, currentRowId, 'policy'],
+    queryFn: ({ signal }) => getRetailKeyPolicy(currentRowId ?? 0, signal),
+    enabled: open && currentRow?.service_mode === 'retail',
+    retry: false,
+    meta: { errorToast: false },
+  })
   const hosting = useQuery({
     queryKey: ['gpt-hosting', 'key-choices', viewer, sid],
     queryFn: ({ signal }) => getHosting<HostingSelf>('self', signal),
@@ -175,7 +190,7 @@ export function ApiKeysMutateDrawer({
     isFetched: apiKeyFetched,
     isFetching: apiKeyFetching,
   } = useQuery({
-    queryKey: ['api-key', currentRowId],
+    queryKey: ['api-key', identity, currentRowId],
     queryFn: async () =>
       requireServerSuccess(await getApiKey(currentRowId ?? 0)),
     enabled: open && isUpdate && currentRowId !== undefined,
@@ -237,10 +252,14 @@ export function ApiKeysMutateDrawer({
     defaultValues: getApiKeyFormDefaultValues(defaultUseAutoGroup),
   })
 
-  // Load existing data when updating
+  const formTarget = currentRow
+    ? `update:${identity}:${currentRow.id}`
+    : 'create'
+  // 同一把 Key 的后台刷新不应覆盖用户正在编辑的内容；换行或重新打开时丢弃草稿。
   useEffect(() => {
     if (!open) {
       setInitializedTarget(null)
+      setMappingBase(undefined)
       return
     }
     if (
@@ -254,8 +273,8 @@ export function ApiKeysMutateDrawer({
     if (isUpdate && (!apiKeyFetched || apiKeyFetching)) return
     if (!isUpdate && statusLoading) return
 
-    const target = isUpdate && currentRow ? `update:${currentRow.id}` : 'create'
-    if (initializedTarget === target) return
+    if (initializedTarget === formTarget) return
+    setMappingBase(undefined)
     if (isUpdate && currentRow) {
       if (apiKeyData?.success && apiKeyData.data) {
         form.reset(
@@ -265,7 +284,7 @@ export function ApiKeysMutateDrawer({
             maxAutoGroups
           )
         )
-        setInitializedTarget(target)
+        setInitializedTarget(formTarget)
       }
     } else {
       form.reset({
@@ -274,7 +293,7 @@ export function ApiKeysMutateDrawer({
         ),
         service_mode: retailSite ? 'retail' : '',
       })
-      setInitializedTarget(target)
+      setInitializedTarget(formTarget)
     }
   }, [
     open,
@@ -295,27 +314,48 @@ export function ApiKeysMutateDrawer({
     availableAutoGroupNames,
     maxAutoGroups,
     initializedTarget,
+    formTarget,
   ])
 
-  const formTarget =
-    isUpdate && currentRow ? `update:${currentRow.id}` : 'create'
   const isFormInitialized = initializedTarget === formTarget
   const selectedGroup = form.watch('group')
   const retailMode = form.watch('service_mode') === 'retail'
-  const productId = form.watch('call_product_id')
+  const saved = isUpdate ? (mappingBase ?? pricing.data) : undefined
+  const selectedGroupId = form.watch('call_product_id')
+  const productId = isUpdate ? saved?.policy.product_id : selectedGroupId
   const catalog = useQuery({
     queryKey: ['retail-catalog', viewer, sid],
     queryFn: ({ signal }) => getRetailCatalog(signal),
-    enabled: open && retailMode && !isUpdate,
+    enabled: open && retailMode && (!isUpdate || !!saved?.policy.group_current),
     retry: false,
+    meta: { errorToast: false },
   })
   const models = retailMode ? modes.data?.data?.models || [] : hostedModels
-  const draft = retailMappingDraft(
-    catalog.data?.products.find((product) => product.id === productId),
-    form.watch('model_mappings') ?? [],
-    t
-  )
-  const invalidMappings = !isUpdate && retailMode && !draft.valid
+  const product = catalog.data?.products.find((item) => item.id === productId)
+  const originalRules = saved?.policy.model_mappings ?? []
+  const rules = form.watch('model_mappings') ?? originalRules
+  const draft = retailMappingDraft(product, rules, t)
+  // 仅编辑名称、额度或把草稿改回原样时，不重写策略；已下架的目标也不应阻塞这些修改。
+  const mappingsChanged =
+    isUpdate &&
+    (rules.length !== originalRules.length ||
+      rules.some(
+        (rule, index) =>
+          rule.source !== originalRules[index]?.source ||
+          rule.target !== originalRules[index]?.target
+      ))
+  const invalidMappings =
+    retailMode &&
+    ((!isUpdate && !draft.valid) ||
+      (mappingsChanged &&
+        (!mappingBase || !draft.valid || !product || catalog.isError)))
+  const showMappings =
+    !isUpdate || (isFormInitialized && saved?.policy.group_current)
+  const showCatalogError = showMappings && catalog.isError
+  const showPolicyError = isUpdate && !mappingBase && pricing.isError
+  const showPricingLoader =
+    (isUpdate && !mappingBase && pricing.isPending) ||
+    (showMappings && catalog.isPending)
 
   // Correct group after groups load: if the form value is not in available groups, fall back
   useEffect(() => {
@@ -335,9 +375,11 @@ export function ApiKeysMutateDrawer({
     }
   }, [groups, form, selectedGroup])
 
-  /** 创建时一次保存分组和自定义映射，托管 Key 不提交任何零售策略。 */
+  /** 只在用户修改映射时提交初次编辑的版本和完整规则，空列表明确删除全部映射。
+   * @param data 通过表单校验的密钥资料；已有密钥不得通过编辑接口切组。
+   */
   const onSubmit = async (data: ApiKeyFormValues) => {
-    if (invalidMappings) return
+    if (!isFormInitialized || isSubmitting || invalidMappings) return
     setIsSubmitting(true)
     try {
       if (
@@ -382,11 +424,28 @@ export function ApiKeysMutateDrawer({
       }
 
       if (isUpdate && currentRow) {
+        if (
+          retailMode &&
+          mappingsChanged &&
+          mappingBase &&
+          data.model_mappings
+        ) {
+          basePayload.retail_mapping_update = {
+            expected_revision: mappingBase.revision,
+            model_mappings: data.model_mappings,
+          }
+        }
         const result = await updateApiKey({
           ...basePayload,
           id: currentRow.id,
         })
         if (result.success) {
+          if (basePayload.retail_mapping_update) {
+            // 列表摘要和分组弹窗分别缓存了同一策略，必须一起失效。
+            void queryClient.invalidateQueries({
+              queryKey: ['retail-key-pricing', identity, currentRow.id],
+            })
+          }
           toast.success(t(SUCCESS_MESSAGES.API_KEY_UPDATED))
           onOpenChange(false)
           triggerRefresh()
@@ -575,63 +634,79 @@ export function ApiKeysMutateDrawer({
                 </p>
               )}
               {retailMode && !isUpdate && (
-                <>
-                  <FormField
-                    control={form.control}
-                    name='call_product_id'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Call group')}</FormLabel>
-                        <FormControl>
-                          <NativeSelect
-                            value={field.value || ''}
-                            onChange={(event) => {
-                              form.setValue('model_mappings', [])
-                              field.onChange(event)
-                            }}
-                            disabled={!catalog.data || catalog.isError}
-                          >
-                            <NativeSelectOption value=''>
-                              {t('Select a call group')}
+                <FormField
+                  control={form.control}
+                  name='call_product_id'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Call group')}</FormLabel>
+                      <FormControl>
+                        <NativeSelect
+                          value={field.value || ''}
+                          onChange={(event) => {
+                            form.setValue('model_mappings', [])
+                            field.onChange(event)
+                          }}
+                          disabled={!catalog.data || catalog.isError}
+                        >
+                          <NativeSelectOption value=''>
+                            {t('Select a call group')}
+                          </NativeSelectOption>
+                          {catalog.data?.products.map((product) => (
+                            <NativeSelectOption
+                              key={product.id}
+                              value={product.id}
+                            >
+                              {retailGroupLabel(product)}
                             </NativeSelectOption>
-                            {catalog.data?.products.map((product) => (
-                              <NativeSelectOption
-                                key={product.id}
-                                value={product.id}
-                              >
-                                {retailGroupLabel(product)}
-                              </NativeSelectOption>
-                            ))}
-                          </NativeSelect>
-                        </FormControl>
-                        <FormDescription>
-                          {t(
-                            'Choose the model route for this key. Your account group stays unchanged.'
-                          )}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                  <RetailModelMappings
-                    draft={draft}
-                    disabled={isSubmitting || catalog.isError}
-                    onChange={(mappings) =>
-                      form.setValue('model_mappings', mappings, {
-                        shouldDirty: true,
-                      })
-                    }
-                  />
-                  {catalog.isPending && (
-                    <LoadingState inline message={t('Loading...')} />
+                          ))}
+                        </NativeSelect>
+                      </FormControl>
+                      <FormDescription>
+                        {t(
+                          'Choose the model route for this key. Your account group stays unchanged.'
+                        )}
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
                   )}
-                  {catalog.isError && (
+                />
+              )}
+              {retailMode && isFormInitialized && (
+                <>
+                  {isUpdate && showMappings && product && (
+                    <p className='text-muted-foreground text-sm'>
+                      {t('Call group')}: {retailGroupLabel(product)}
+                    </p>
+                  )}
+                  {(showPolicyError || showCatalogError) && (
                     <ErrorState
                       title={t('Unable to load retail pricing')}
-                      onRetry={() => void catalog.refetch()}
+                      onRetry={() => {
+                        if (showPolicyError) void pricing.refetch()
+                        if (showCatalogError) void catalog.refetch()
+                      }}
                     />
                   )}
-                  {catalog.data?.products.length === 0 && (
+                  {showPricingLoader && (
+                    <LoadingState inline message={t('Loading...')} />
+                  )}
+                  {showMappings && !showPolicyError && !showPricingLoader && (
+                    <RetailModelMappings
+                      draft={draft}
+                      disabled={isSubmitting || catalog.isError}
+                      onChange={(mappings) => {
+                        // 首次动手时固定分组和版本，后台重新拉取不能让旧草稿覆盖其他窗口的修改。
+                        if (isUpdate && !mappingBase) {
+                          setMappingBase(pricing.data)
+                        }
+                        form.setValue('model_mappings', mappings, {
+                          shouldDirty: true,
+                        })
+                      }}
+                    />
+                  )}
+                  {showMappings && catalog.data?.products.length === 0 && (
                     <p role='status'>
                       {t(
                         'No call groups are available. Contact the administrator.'
