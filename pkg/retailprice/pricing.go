@@ -300,11 +300,19 @@ func productModelTypePriority(product Product, official map[string]string) int {
 	return rank
 }
 
+// ModelMapping 的来源是客户端实际发送的名称，目标是当前分组的公开销售模型。
+type ModelMapping struct {
+	Source string `json:"source"`
+	Target string `json:"target"`
+}
+
 // KeyPolicy selects a call group; legacy explicit limits remain readable for existing clients.
 type KeyPolicy struct {
 	// GroupCurrent uses the site's current group prices with no customer-entered
 	// price ceilings or budgets. Wallet and token quota enforcement remain mandatory.
 	GroupCurrent bool `json:"group_current,omitempty"`
+	// 保留用户编辑的顺序，并在保存时识别同一来源的重复配置。
+	ModelMappings []ModelMapping `json:"model_mappings,omitempty"`
 	// StudioCurrent is restricted to session-only studio identities by the model layer.
 	// It follows current prices while retaining positive per-request and daily budgets.
 	StudioCurrent  bool              `json:"studio_current,omitempty"`
@@ -331,6 +339,9 @@ type Quote struct {
 	VideoModel string `json:"video_model,omitempty"`
 	// SaleFactor carries the quoted customer multiplier into optional tool fees without rounding it again.
 	SaleFactor decimal.Decimal `json:"-"`
+	// 预扣时核对映射的版本和目标，结算只使用冻结的实际模型及其价格。
+	MappingRevision int64  `json:"-"`
+	MappingSource   string `json:"-"`
 	// GroupMultiplier is the group rate before margin and fees; tool prices use SaleFactor instead.
 	GroupMultiplier string `json:"group_multiplier,omitempty"`
 	// ClientOutputLimit distinguishes an explicit request from a model or budget bound on new quotes.
@@ -614,16 +625,40 @@ func (b Book) Validate(now int64) error {
 	return nil
 }
 
-// Validate separates simple current-group pricing from legacy explicit spending policies.
-// Mixed modes are rejected rather than silently ignoring a caller-supplied limit.
+// MappedModel 只匹配客户端原名一次。即使目标也是另一条规则的来源，也不递归解析。
+// 未配置或不使用分组现价时返回空串，调用方保持原请求。
+func (policy KeyPolicy) MappedModel(source string) string {
+	if policy.GroupCurrent {
+		for _, mapping := range policy.ModelMappings {
+			if mapping.Source == source {
+				return mapping.Target
+			}
+		}
+	}
+	return ""
+}
+
+// Validate 仅允许普通分组现价策略携带映射，防止旧策略的限价或预算被忽略。
 func (p KeyPolicy) Validate() error {
 	if p.GroupCurrent {
 		if !idPattern.MatchString(p.ProductID) || p.StudioCurrent || p.AcceptFloating || len(p.Caps) != 0 || p.MaxRequestCNY != "" || p.DailyBudgetCNY != "" {
 			return ErrConfig
 		}
+		if len(p.ModelMappings) > 20 {
+			return ErrConfig
+		}
+		// 来源可为已下架的旧名称，仍须符合模型名格式。目标的实时可售性由保存事务校验。
+		sources := make(map[string]bool, len(p.ModelMappings))
+		for _, mapping := range p.ModelMappings {
+			if !idPattern.MatchString(mapping.Source) || !idPattern.MatchString(mapping.Target) ||
+				mapping.Source == mapping.Target || sources[mapping.Source] {
+				return ErrConfig
+			}
+			sources[mapping.Source] = true
+		}
 		return nil
 	}
-	if !idPattern.MatchString(p.ProductID) || !p.AcceptFloating || (!p.StudioCurrent && len(p.Caps) == 0) || len(p.Caps) > 500 {
+	if len(p.ModelMappings) != 0 || !idPattern.MatchString(p.ProductID) || !p.AcceptFloating || (!p.StudioCurrent && len(p.Caps) == 0) || len(p.Caps) > 500 {
 		return ErrConfig
 	}
 	for name, cap := range p.Caps {

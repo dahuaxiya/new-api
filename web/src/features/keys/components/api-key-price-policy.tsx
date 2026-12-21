@@ -52,7 +52,9 @@ import {
 import { handleServerError } from '@/lib/handle-server-error'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { retailMappingDraft } from '../lib/api-key-form'
 import { RetailFactorBadge, RetailGroupIcon } from './retail-key-group-cell'
+import { RetailModelMappings } from './retail-model-mappings'
 
 /** Load an owner's price policy and catalog only while the key dialog is open. */
 export function ApiKeyPricePolicy(props: {
@@ -288,7 +290,7 @@ function GroupChoiceLabel({
   )
 }
 
-/** Change a key's group with optimistic concurrency; no customer price or budget values are synthesized.
+/** 按 Key 和策略版本编辑调用分组与模型映射，不为客户合成价格或预算。
  * @param props Owner-scoped key, visible catalog, saved revision and completion callback.
  * @return A group selector and save action.
  */
@@ -302,12 +304,26 @@ function CallGroupEditor(props: {
   const [productId, setProductId] = useState(
     props.saved.policy.product_id || ''
   )
+  const [mappings, setMappings] = useState(
+    props.saved.policy.model_mappings ?? []
+  )
   const selectedProduct = props.catalog.products.find(
     (item) => item.id === productId
   )
+  const draft = retailMappingDraft(selectedProduct, mappings, t)
+  // 旧版限价策略含预算。避免用户只修改映射就把当前分组的限价改为随行定价。
+  const hasSavedLimits =
+    props.saved.policy.accept_floating &&
+    !props.saved.policy.group_current &&
+    props.saved.policy.product_id === productId
   const mutation = useMutation({
     mutationFn: (selected: string) =>
-      putRetailKeyGroup(props.tokenId, props.saved.revision, selected),
+      putRetailKeyGroup(
+        props.tokenId,
+        props.saved.revision,
+        selected,
+        mappings
+      ),
     onSuccess: (_, selected) => {
       toast.success(t('Saved successfully'))
       props.onSaved(selected)
@@ -321,6 +337,7 @@ function CallGroupEditor(props: {
         event.preventDefault()
         if (
           !mutation.isPending &&
+          draft.valid &&
           props.catalog.products.some((product) => product.id === productId)
         ) {
           mutation.mutate(productId)
@@ -332,7 +349,17 @@ function CallGroupEditor(props: {
         <Select
           value={selectedProduct?.id ?? null}
           disabled={mutation.isPending}
-          onValueChange={(id) => setProductId(id ?? '')}
+          onValueChange={(id) => {
+            // 切回原分组恢复已保存的规则，跨组则不沿用其他组的模型和价格。
+            if (id !== productId) {
+              setMappings(
+                id === props.saved.policy.product_id
+                  ? (props.saved.policy.model_mappings ?? [])
+                  : []
+              )
+            }
+            setProductId(id ?? '')
+          }}
         >
           <SelectTrigger id='key-call-group' className='max-w-full min-w-48'>
             <SelectValue placeholder={t('Select a call group')}>
@@ -368,6 +395,13 @@ function CallGroupEditor(props: {
           </SelectContent>
         </Select>
       </div>
+      {!hasSavedLimits && (
+        <RetailModelMappings
+          draft={draft}
+          disabled={mutation.isPending}
+          onChange={setMappings}
+        />
+      )}
       {props.catalog.products.length === 0 && (
         <p role='status'>
           {t('No call groups are available. Contact the administrator.')}
@@ -377,6 +411,7 @@ function CallGroupEditor(props: {
         type='submit'
         disabled={
           mutation.isPending ||
+          !draft.valid ||
           !props.catalog.products.some((product) => product.id === productId)
         }
       >

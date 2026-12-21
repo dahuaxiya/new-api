@@ -19,6 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 import { z } from 'zod'
 
+import type {
+  RetailCatalog,
+  RetailModelMapping,
+} from '@/features/channels/retail-pricing-api'
 import { getCurrencyDisplay } from '@/lib/currency'
 import { parseQuotaFromDollars, quotaUnitsToDollars } from '@/lib/format'
 
@@ -28,6 +32,39 @@ import type { ApiKey, ApiKeyFormData } from '../types'
 // ============================================================================
 // Form Schema
 // ============================================================================
+
+export const maxMappings = 20
+
+/** 新建和编辑共用同一份可选目录及提交条件。原名可以是旧客户端使用的别名，目标必须在组内可售。 */
+export function retailMappingDraft(
+  product: RetailCatalog['products'][number] | undefined,
+  rules: RetailModelMapping[],
+  t: TFunction
+) {
+  const models = (product?.models ?? [])
+    .filter((model) => !model.kind || model.kind === 'text')
+    .map((model) => model.id)
+  const sources = new Set<string>()
+  const errors = rules.map(({ source, target }) => {
+    if (source && !/^[A-Za-z0-9_.:/-]{1,100}$/.test(source)) {
+      return t('Invalid model mapping format')
+    }
+    if (source && sources.has(source)) {
+      return t('Duplicate source model mappings are not allowed')
+    }
+    sources.add(source)
+    if (target && !models.includes(target)) return t('Model unavailable')
+    if (target && target === source) {
+      return t('Choose a different target model.')
+    }
+    return ''
+  })
+  // 空行是尚未完成的编辑，不能静默丢弃后保存，否则可能覆盖原有规则。
+  const valid =
+    rules.length <= maxMappings &&
+    rules.every((rule, index) => rule.source && rule.target && !errors[index])
+  return { models, rules, errors, valid }
+}
 
 /** Validate basic key settings; retail product permissions and spending limits are checked at the atomic save boundary.
  * @param t Current locale translator for field errors.
@@ -42,6 +79,10 @@ export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
     .object({
       name: z.string().min(1, t('Please enter a name')),
       call_product_id: z.string().optional(),
+      // 编辑中允许未填完的行。新建和改组使用同一套目录校验，避免两处允许的模型不同。
+      model_mappings: z
+        .array(z.object({ source: z.string(), target: z.string() }))
+        .optional(),
       remain_quota_dollars: z.number().optional(),
       expired_time: z.date().optional(),
       unlimited_quota: z.boolean(),
@@ -209,14 +250,18 @@ export function transformApiKeyToFormDefaults(
     .slice(0, Math.max(0, maxAutoGroups))
   const autoGroupsMode = storedAutoGroups.length > 0 ? 'custom' : 'inherit'
 
-  return {
-    name: apiKey.name,
-    remain_quota_dollars: apiKey.unlimited_quota
-      ? 0
-      : apiKey.service_mode === 'retail'
+  // 零售 Key 编辑的是累计额度，恢复表单时要包括已消耗和预扣的额度。
+  let quotaAmount = 0
+  if (!apiKey.unlimited_quota) {
+    quotaAmount =
+      apiKey.service_mode === 'retail'
         ? (apiKey.remain_quota + apiKey.used_quota) /
           getCurrencyDisplay().config.quotaPerUnit
-        : quotaUnitsToDollars(apiKey.remain_quota),
+        : quotaUnitsToDollars(apiKey.remain_quota)
+  }
+  return {
+    name: apiKey.name,
+    remain_quota_dollars: quotaAmount,
     expired_time:
       apiKey.expired_time > 0
         ? new Date(apiKey.expired_time * 1000)

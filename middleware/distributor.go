@@ -31,7 +31,7 @@ type ModelRequest struct {
 	Group string `json:"group,omitempty"`
 }
 
-// Distribute 核验请求模型及路由约束后选渠道；商业供货不接受依赖原上游账号的会话状态。
+// Distribute 核验请求模型并应用当前 Key 的映射后选渠道；HTTP 和 WebSocket 每轮共用同一入口。
 func Distribute() func(c *gin.Context) {
 	return func(c *gin.Context) {
 		// 所有调用每次读取当前权益和绑定。历史用户没有名额时继续走原有路径。
@@ -58,6 +58,9 @@ func Distribute() func(c *gin.Context) {
 			return
 		}
 		if c.GetBool("retail_request") {
+			if !prepareRetailModelMapping(c, modelRequest) {
+				return
+			}
 			// 工具参数是用户定义的 JSON Schema。同名属性不会让上游读取会话，
 			// 只检查协议真正用作服务端引用的位置，并告知客户端应重放完整输入。
 			var body struct {
@@ -194,6 +197,41 @@ func Distribute() func(c *gin.Context) {
 			service.RecordChannelAffinity(c, channel.Id)
 		}
 	}
+}
+
+// prepareRetailModelMapping 在选路之前按当前 Key 的规则替换文本请求的模型，返回 false 表示已拒绝请求。
+func prepareRetailModelMapping(ctx *gin.Context, request *ModelRequest) bool {
+	switch ctx.Request.URL.Path {
+	case "/v1/responses", "/v1/chat/completions", "/v1/messages":
+	default:
+		return true
+	}
+	policy, revision, err := model.GetRetailKeyPolicy(ctx.GetInt("id"), ctx.GetInt("token_id"))
+	if err != nil {
+		abortWithOpenAiMessage(ctx, http.StatusServiceUnavailable, i18n.T(ctx, i18n.MsgRetailUnavailable))
+		return false
+	}
+	target := policy.MappedModel(request.Model)
+	if target == "" {
+		return true
+	}
+	// 手动指定渠道也要验证两端。目标被禁用时拒绝请求，避免悄悄改用另一个价格的模型。
+	if common.GetContextKeyBool(ctx, constant.ContextKeyTokenModelLimitEnabled) {
+		value, _ := common.GetContextKey(ctx, constant.ContextKeyTokenModelLimit)
+		allowed, _ := value.(map[string]bool)
+		for _, name := range []string{request.Model, target} {
+			if !TokenModelLimitAllows(allowed, name) {
+				abortWithOpenAiMessage(ctx, http.StatusForbidden, i18n.T(ctx, i18n.MsgDistributorTokenModelForbidden, map[string]any{"Model": name}))
+				return false
+			}
+		}
+	}
+	if err := service.MapRetailModelBody(ctx, request.Model, target, revision); err != nil {
+		abortWithOpenAiMessage(ctx, http.StatusBadRequest, i18n.T(ctx, i18n.MsgRetailInvalidRequest))
+		return false
+	}
+	request.Model = target
+	return true
 }
 
 // noAvailableChannelMessage explains a 503 for a task-plugin-claimed model.

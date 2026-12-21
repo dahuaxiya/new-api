@@ -97,6 +97,187 @@ func TestRetailSupplyIsolation(t *testing.T) {
 	}
 }
 
+// TestRetailKeyModelMappings 从用户创建和编辑 Key 验证单次映射、双端授权、实际出站、结算及日志。
+func TestRetailKeyModelMappings(t *testing.T) {
+	t.Setenv("SITE_MODE", "retail")
+	user, token := setupResponsesWSRequestTest(t)
+	oldBatch, oldLogs, oldCount := common.BatchUpdateEnabled, common.LogConsumeEnabled, constant.CountToken
+	common.BatchUpdateEnabled, common.LogConsumeEnabled, constant.CountToken = false, true, false
+	oldGroups := ratio_setting.GroupRatio2JSONString()
+	t.Cleanup(func() {
+		common.BatchUpdateEnabled, common.LogConsumeEnabled, constant.CountToken = oldBatch, oldLogs, oldCount
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(oldGroups))
+	})
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"retail":1}`))
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.GPTHostingBinding{}, &model.RetailCharge{}, &model.RetailAttempt{}, &model.RetailPriceState{}, &model.RetailPriceVersion{}, &model.RetailKeyPricePolicy{}, &model.RetailPriceBudget{}, &model.Model{}, &model.Option{}))
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
+	require.NoError(t, model.DB.Model(user).Update("quota", 100000).Error)
+	require.NoError(t, model.DB.Model(token).Updates(map[string]any{"remain_quota": 100000, "service_mode": "retail"}).Error)
+
+	var hits atomic.Int32
+	var received atomic.Value
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		body, err := io.ReadAll(request.Body)
+		if err != nil {
+			http.Error(writer, "read failed", 400)
+			return
+		}
+		received.Store(string(body))
+		index := hits.Add(1)
+		name := gjson.GetBytes(body, "model").Str
+		writer.Header().Set("Content-Type", "application/json")
+		if request.URL.Path == "/v1/chat/completions" {
+			fmt.Fprintf(writer, `{"id":"chat-1","object":"chat.completion","model":%q,"choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`, name)
+			return
+		}
+		fmt.Fprintf(writer, `{"id":"resp-%d","model":%q,"status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}`, index, name)
+	}))
+	t.Cleanup(upstream.Close)
+	channel := model.Channel{Id: 101, Name: "astra-test", Key: "test-only", Status: 1, Type: 1, Group: "retail", Models: "gpt-6.2-astra,gpt-6.3-astra,gpt-6.2-sol", BaseURL: &upstream.URL, Priority: common.GetPointer(int64(10))}
+	require.NoError(t, model.DB.Create(&channel).Error)
+	config := filepath.Join(t.TempDir(), "retail.json")
+	require.NoError(t, os.WriteFile(config, []byte(`{"enabled":true,"group":"retail","supplies":[{"channel_id":101,"kind":"reseller"}]}`), 0600))
+	t.Setenv("RETAIL_RELAY_CONFIG", config)
+	raw, err := os.ReadFile("../pkg/retailprice/testdata/book.json")
+	require.NoError(t, err)
+	var book retailprice.Book
+	require.NoError(t, common.Unmarshal(raw, &book))
+	now := time.Now().Unix()
+	book.Rates[0].VerifiedAt, book.Rates[0].ValidUntil = now, now+3600
+	base := book.Models[0]
+	book.Models = nil
+	route := &book.Products[0].Routes[0]
+	route.Models = map[string]string{}
+	for name := range strings.SplitSeq(channel.Models, ",") {
+		require.NoError(t, model.DB.Create(&model.Ability{ChannelId: channel.Id, Model: name, Group: channel.Group, Enabled: true, Priority: channel.Priority}).Error)
+		base.ID, base.OfficialModel, base.VerifiedAt, base.ValidUntil = name, name, now, now+86400
+		book.Models = append(book.Models, base)
+		route.Models[name] = name
+	}
+	version, err := model.PublishRetailPriceBook(0, book, nil, user.Id)
+	require.NoError(t, err)
+	policy := retailprice.KeyPolicy{ProductID: "standard", GroupCurrent: true}
+	require.NoError(t, model.PutRetailKeyPolicy(user.Id, token.Id, 0, policy))
+	engine := gin.New()
+	engine.Use(middleware.BodyStorageCleanup())
+	engine.POST("/api/token/", func(ctx *gin.Context) {
+		ctx.Set("id", user.Id)
+		AddToken(ctx)
+	})
+	engine.PUT("/keys/:id", func(ctx *gin.Context) {
+		ctx.Set("id", user.Id)
+		PutRetailKeyPricing(ctx)
+	})
+	engine.GET("/keys/:id", func(ctx *gin.Context) {
+		ctx.Set("id", user.Id)
+		GetRetailKeyPricing(ctx)
+	})
+	for path, format := range map[string]types.RelayFormat{"/v1/responses": types.RelayFormatOpenAIResponses, "/v1/chat/completions": types.RelayFormatOpenAI} {
+		engine.POST(path, middleware.TokenAuth(), middleware.Distribute(), func(ctx *gin.Context) {
+			ctx.Set(common.RequestIdKey, ctx.GetHeader("X-Test-ID"))
+			Relay(ctx, format)
+		})
+	}
+	// 只模拟管理端的登录身份，推理请求从 Bearer 鉴权一直经过实际结算。
+	activeKey := token.Key
+	send := func(method, path, id, body string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, path, strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-Test-ID", id)
+		request.Header.Set("Authorization", "Bearer sk-"+activeKey)
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, request)
+		return recorder
+	}
+	const source, target = "gpt-6.2-astra", "gpt-6.3-astra"
+	const body = `{"model":"gpt-6.2-astra","input":"gpt-6.2-astra","max_output_tokens":20}`
+	checkRelay := func(id, path, payload, want string) string {
+		t.Helper()
+		before := hits.Load()
+		response := send("POST", path, id, payload)
+		require.Equal(t, 200, response.Code, response.Body.String())
+		require.Equal(t, before+1, hits.Load())
+		require.Equal(t, want, gjson.Get(received.Load().(string), "model").Str)
+		var charge model.RetailCharge
+		require.NoError(t, model.DB.First(&charge, "id = ?", id).Error)
+		require.Equal(t, "settled", charge.Status)
+		require.Equal(t, want, gjson.Get(charge.PriceSnapshot, "model.id").Str)
+		var log model.Log
+		require.NoError(t, model.LOG_DB.Where("request_id = ? AND type = ?", id, model.LogTypeConsume).First(&log).Error)
+		require.Equal(t, want, log.ModelName)
+		requested := gjson.Get(payload, "model").Str
+		if requested != want {
+			require.Equal(t, requested, gjson.Get(log.Other, "response_model.requested_model").Str)
+			require.Equal(t, want, gjson.Get(log.Other, "response_model.upstream_model").Str)
+		} else {
+			require.False(t, gjson.Get(log.Other, "response_model").Exists())
+		}
+		return charge.PriceSnapshot
+	}
+	checkRelay("default", "/v1/responses", body, source)
+	// 同一用户的另一把 Key 创建时就有映射，不能影响原 Key 或改变分组默认值。
+	created := send("POST", "/api/token/", "", `{"name":"codex","service_mode":"retail","expired_time":-1,"unlimited_quota":true,"retail_policy":{"group_current":true,"product_id":"standard","model_mappings":[{"source":"gpt-6.2-astra","target":"gpt-6.2-sol"}]}}`)
+	require.True(t, gjson.Get(created.Body.String(), "success").Bool(), created.Body.String())
+	var second model.Token
+	require.NoError(t, model.DB.First(&second, "user_id = ? AND name = ?", user.Id, "codex").Error)
+	activeKey = second.Key
+	checkRelay("created-enabled", "/v1/responses", body, "gpt-6.2-sol")
+	activeKey = token.Key
+	checkRelay("still-disabled", "/v1/responses", body, source)
+	for _, rules := range [][]retailprice.ModelMapping{
+		{{Source: source, Target: source}},
+		{{Source: source, Target: target}, {Source: source, Target: "gpt-6.2-sol"}},
+		{{Source: "gpt-*", Target: target}},
+		{{Source: source, Target: "unavailable"}},
+		{{Source: source}},
+		{{Target: target}},
+	} {
+		policy.ModelMappings = rules
+		require.Error(t, model.PutRetailKeyPolicy(user.Id, token.Id, 1, policy))
+	}
+	policy.ModelMappings = []retailprice.ModelMapping{{Source: source, Target: target}, {Source: "legacy-client", Target: source}}
+	require.Error(t, model.PutRetailKeyPolicy(user.Id+1, token.Id, 1, policy))
+	keyPath := "/keys/" + strconv.Itoa(token.Id)
+	saved := send("PUT", keyPath, "", `{"expected_revision":1,"policy":{"group_current":true,"product_id":"standard","model_mappings":[{"source":"gpt-6.2-astra","target":"gpt-6.3-astra"},{"source":"legacy-client","target":"gpt-6.2-astra"}]}}`)
+	require.True(t, gjson.Get(saved.Body.String(), "success").Bool(), saved.Body.String())
+	readback := send("GET", keyPath, "", "")
+	require.JSONEq(t, `[{"source":"gpt-6.2-astra","target":"gpt-6.3-astra"},{"source":"legacy-client","target":"gpt-6.2-astra"}]`, gjson.Get(readback.Body.String(), "data.policy.model_mappings").Raw)
+	require.ErrorIs(t, model.PutRetailKeyPolicy(user.Id, token.Id, 1, policy), model.ErrRetailPriceConflict)
+	checkRelay("mapped", "/v1/responses", body, target)
+	require.Equal(t, source, gjson.Get(received.Load().(string), "input").Str)
+	checkRelay("chat", "/v1/chat/completions", `{"model":"gpt-6.2-astra","messages":[{"role":"user","content":"hi"}]}`, target)
+	checkRelay("single-hop", "/v1/responses", strings.Replace(body, source, "legacy-client", 1), source)
+	checkRelay("other-model", "/v1/responses", strings.Replace(body, source, "gpt-6.2-sol", 1), "gpt-6.2-sol")
+	before := hits.Load()
+	require.NoError(t, model.DB.Model(token).Updates(map[string]any{"model_limits_enabled": true, "model_limits": source}).Error)
+	require.Equal(t, 403, send("POST", "/v1/responses", "only-source", body).Code)
+	require.NoError(t, model.DB.Model(token).Update("model_limits", target).Error)
+	require.Equal(t, 403, send("POST", "/v1/responses", "only-target", body).Code)
+	require.NoError(t, model.DB.Model(token).Update("model_limits_enabled", false).Error)
+	require.Equal(t, 400, send("POST", "/v1/responses", "duplicate", `{"model":"gpt-6.2-astra","model":"gpt-6.2-astra","input":"hi"}`).Code)
+	require.Equal(t, 400, send("POST", "/v1/responses", "ambiguous", `{"model":"gpt-6.2-astra","Model":"gpt-6.2-sol","input":"hi"}`).Code)
+	require.Equal(t, before, hits.Load())
+	// 拆开选路与预扣，模拟在两者之间删除全部映射。直接指定目标的普通调用不受影响。
+	pending, err := model.RetailQuoteWithInput(user.Id, token.Id, target, 20, 10, []int{channel.Id})
+	require.NoError(t, err)
+	pending.MappingSource, pending.MappingRevision = source, 2
+	cleared := send("PUT", keyPath, "", `{"expected_revision":2,"product_id":"standard"}`)
+	require.True(t, gjson.Get(cleared.Body.String(), "success").Bool(), cleared.Body.String())
+	_, err = model.ReservePricedRetailCharge("cancelled-mapping", user.Id, token.Id, pending)
+	require.ErrorIs(t, err, model.ErrRetailPriceConflict)
+	checkRelay("disabled", "/v1/responses", body, source)
+	// 两端单价不同也能配置，映射与直调目标冻结同一份价格。
+	book.Models[1].Tiers = append([]retailprice.Tier(nil), base.Tiers...)
+	book.Models[1].Tiers[0].Prices.Input = "15"
+	_, err = model.PublishRetailPriceBook(version, book, nil, user.Id)
+	require.NoError(t, err)
+	require.NoError(t, model.PutRetailKeyPolicy(user.Id, token.Id, 3, policy))
+	direct := checkRelay("direct", "/v1/responses", strings.Replace(body, source, target, 1), target)
+	mapped := checkRelay("price-changed", "/v1/responses", body, target)
+	require.Equal(t, "15", gjson.Get(mapped, "model.tiers.0.prices.input").Str)
+	require.Equal(t, gjson.Get(direct, "sale").Raw, gjson.Get(mapped, "sale").Raw)
+}
+
 // TestRetailHTTPRelay 从客户 Key 走真实鉴权、选路、HTTP 上游和结算，覆盖三种同步协议及缺失用量。
 // 图片用例同时核对映射后的模型和原图，防止只放开入站却在出站丢图。
 func TestRetailHTTPRelay(t *testing.T) {

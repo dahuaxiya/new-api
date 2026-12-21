@@ -418,8 +418,11 @@ export type RetailCatalog = {
     }>
   }>
 }
+export type RetailModelMapping = { source: string; target: string }
+
 export type RetailKeyPolicy = {
   group_current?: boolean
+  model_mappings?: RetailModelMapping[]
   studio_current?: boolean
   product_id: string
   accept_floating: boolean
@@ -599,17 +602,36 @@ export async function putRetailKeyPolicy(
   )
 }
 
-/** Save only the selected call group; the server owns current-price billing and validates ownership and revision. */
+/** 新建和编辑 Key 共用同一份分组现价策略，旧限价策略单独保存。
+ * @param productId 用户为本 Key 选择的调用分组。
+ * @param mappings 当前分组下已校验的完整映射列表。
+ * @return 附带映射的分组策略。
+ */
+export function retailMappingPolicy(
+  productId: string,
+  mappings: RetailModelMapping[]
+) {
+  return {
+    product_id: productId,
+    group_current: true,
+    model_mappings: mappings,
+  } as const
+}
+
+/** 分组和全部映射使用同一版本保存。空列表使用原分组协议，清除已有映射。 */
 export async function putRetailKeyGroup(
   id: number,
   revision: number,
-  productId: string
+  productId: string,
+  mappings: RetailModelMapping[] = []
 ): Promise<void> {
   requireServerSuccess(
     (
       await api.put(`/api/retail/keys/${id}/pricing`, {
         expected_revision: revision,
-        product_id: productId,
+        ...(mappings.length
+          ? { policy: retailMappingPolicy(productId, mappings) }
+          : { product_id: productId }),
       })
     ).data
   )

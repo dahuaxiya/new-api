@@ -583,7 +583,7 @@ function RetailGroupRowFixture(props: { id?: number }) {
   )
 }
 
-/** A retail key shows its saved shared route and opens its own price policy, never inherited account membership. */
+/** 列表显示本 Key 的调用分组和已保存映射，点击后编辑对应 Key 的策略。 */
 it('displays the saved retail call group and opens its policy', async () => {
   vi.spyOn(api, 'get').mockImplementation(async (url) => ({
     data: {
@@ -594,7 +594,16 @@ it('displays the saved retail call group and opens its policy', async () => {
             version: 1,
             products: [{ id: 'normal', name: 'gpt-normal', models: [] }],
           }
-        : { revision: 1, policy: { product_id: 'normal' } },
+        : {
+            revision: 1,
+            policy: {
+              product_id: 'normal',
+              model_mappings: [
+                { source: 'client-old', target: 'current' },
+                { source: 'client-other', target: 'current' },
+              ],
+            },
+          },
     },
   }))
   const client = new QueryClient({
@@ -610,7 +619,13 @@ it('displays the saved retail call group and opens its policy', async () => {
       </QueryClientProvider>
     </I18nextProvider>
   )
-  fireEvent.click(await screen.findByRole('button', { name: /^gpt-normal/ }))
+  const group = await screen.findByRole('button', { name: /^gpt-normal/ })
+  expect(group).toHaveTextContent('2 model mapping(s)')
+  expect(within(group).getByText('2 model mapping(s)')).toHaveAttribute(
+    'title',
+    'client-old → current\nclient-other → current'
+  )
+  fireEvent.click(group)
   expect(screen.getByLabelText('dialog selection')).toHaveTextContent(
     'price-limits:7'
   )

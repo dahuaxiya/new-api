@@ -41,6 +41,7 @@ test('retail service labels load from the actual Chinese translation namespace',
   await translated.init({ lng: 'zh', resources: { zh: locale.default } })
   expect(translated.t('API service')).toBe('API 服务')
   expect(translated.t('Pay as you go API')).toBe('余额计费 API')
+  expect(translated.t('Target model')).toBe('目标模型')
 })
 
 type ApiMethod = (url: string, data?: unknown) => Promise<{ data: unknown }>
@@ -236,7 +237,9 @@ function findButton(text: string, required = true): HTMLButtonElement | null {
   return button ?? null
 }
 
-function getControlByLabel(labelText: 'Name' | 'Quantity' | 'Lifetime spending limit (CNY)'): HTMLInputElement
+function getControlByLabel(
+  labelText: 'Name' | 'Quantity' | 'Lifetime spending limit (CNY)'
+): HTMLInputElement
 function getControlByLabel(labelText: 'Group'): HTMLButtonElement
 function getControlByLabel(labelText: 'Auto group order'): HTMLElement
 function getControlByLabel(labelText: string): HTMLElement {
@@ -457,6 +460,37 @@ test('retail creation needs only a name and shared call group', async () => {
     expect(payload.retail_policy).toBeUndefined()
     expect(payload.hosting_seat_id).toBeUndefined()
   }
+})
+
+/** 新建默认没有映射，换组清空未提交的规则，保存时按用户填写的原名提交。 */
+test('creates the key and its custom model mapping together', async () => {
+  const payloads: Array<Record<string, unknown>> = []
+  installApiFixtures(payloads, false, 'retail')
+  await renderCreateDrawer('retail')
+  changeInput(getControlByLabel('Name'), 'Codex')
+  const group = await screen.findByLabelText('Call group')
+  fireEvent.change(group, { target: { value: 'normal' } })
+  expect(screen.queryByLabelText('Request Model')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Add Mapping' }))
+  expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+  fireEvent.change(group, { target: { value: 'pro' } })
+  expect(screen.queryByLabelText('Request Model')).toBeNull()
+  fireEvent.change(group, { target: { value: 'normal' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Add Mapping' }))
+  fireEvent.change(screen.getByLabelText('Request Model'), {
+    target: { value: 'old-client' },
+  })
+  fireEvent.change(screen.getByLabelText('Target model'), {
+    target: { value: 'retail-model' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(payloads).toHaveLength(1))
+  expect(payloads[0]?.retail_policy).toEqual({
+    product_id: 'normal',
+    group_current: true,
+    model_mappings: [{ source: 'old-client', target: 'retail-model' }],
+  })
+  expect(payloads[0]?.retail_product_id).toBeUndefined()
 })
 
 /** A retail cap is stored in wallet units and is independent for each key. */

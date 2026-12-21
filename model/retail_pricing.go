@@ -440,8 +440,7 @@ func InsertRetailTokenWithPolicy(token *Token, policy retailprice.KeyPolicy) err
 	})
 }
 
-// putRetailKeyPolicy shares authorization and optimistic revision checks between creation and updates.
-// The caller must own the transaction and validate the policy before entering this persistence boundary.
+// putRetailKeyPolicy 在创建或更新 Key 的事务内复核归属、版本和映射目标。调用方已校验策略格式。
 func putRetailKeyPolicy(tx *gorm.DB, userID, tokenID int, expected int64, policy retailprice.KeyPolicy) error {
 	state, err := lockRetailPriceState(tx)
 	if err != nil {
@@ -462,11 +461,11 @@ func putRetailKeyPolicy(tx *gorm.DB, userID, tokenID int, expected int64, policy
 	if policy.StudioCurrent && token.ServiceMode != TokenServiceStudio || policy.GroupCurrent && token.ServiceMode != TokenServiceRetail {
 		return retailprice.ErrAccess
 	}
-	allowedProduct := false
+	var product *retailprice.Product
 	allowedModels := map[string]bool{}
 	for _, p := range book.Products {
 		if p.ID == policy.ProductID && p.AllowsGroup(user.Group) {
-			allowedProduct = true
+			product = &p
 			for _, r := range p.Routes {
 				for name := range r.Models {
 					allowedModels[name] = true
@@ -474,7 +473,7 @@ func putRetailKeyPolicy(tx *gorm.DB, userID, tokenID int, expected int64, policy
 			}
 		}
 	}
-	if !allowedProduct {
+	if product == nil {
 		return retailprice.ErrAccess
 	}
 	for name := range policy.Caps {
@@ -490,12 +489,54 @@ func putRetailKeyPolicy(tx *gorm.DB, userID, tokenID int, expected int64, policy
 	if row.Revision != expected {
 		return ErrRetailPriceConflict
 	}
+	if len(policy.ModelMappings) > 0 {
+		if err := validateRetailMappingTargets(tx, book, state.Version, user.Group, *product, policy); err != nil {
+			return err
+		}
+	}
 	payload, err := common.Marshal(policy)
 	if err != nil {
 		return err
 	}
 	row = RetailKeyPricePolicy{TokenID: tokenID, UserID: userID, Revision: expected + 1, Payload: string(payload)}
 	return tx.Save(&row).Error
+}
+
+// validateRetailMappingTargets 按与用户目录相同的供货和报价条件验证目标，防止保存跨组或已下架的模型。
+func validateRetailMappingTargets(db *gorm.DB, book retailprice.Book, version int64, group string, product retailprice.Product, policy retailprice.KeyPolicy) error {
+	if !book.Enabled {
+		return retailprice.ErrExpired
+	}
+	if err := checkRetailRateAccess(db, &book); err != nil {
+		return err
+	}
+	cfg, err := retail_setting.Load()
+	if err != nil {
+		return err
+	}
+	ids, err := retailSupplyIDsIn(db, cfg.Group)
+	if err != nil {
+		return err
+	}
+	// 多个旧名称可以指向同一目标。批量查询供货，每个目标只报价一次。
+	names := make([]string, 0, len(policy.ModelMappings))
+	for _, mapping := range policy.ModelMappings {
+		if !slices.Contains(names, mapping.Target) {
+			names = append(names, mapping.Target)
+		}
+	}
+	targets, err := retailCatalogTargetsIn(db, cfg.Group, ids, names...)
+	if err != nil {
+		return err
+	}
+	now := time.Now().Unix()
+	for _, name := range names {
+		quote, err := book.MakeQuote(version, group, policy, name, 1, targets.Eligible(product, name), now)
+		if err != nil || quote == nil || (quote.Model.Kind != "" && quote.Model.Kind != "text") {
+			return retailprice.ErrAccess
+		}
+	}
+	return nil
 }
 
 // RetailQuote constructs a customer quote from a fresh book and verified public supply candidates.
@@ -599,6 +640,7 @@ func ReservePricedRetailCharge(id string, userID, tokenID int, quote *retailpric
 
 // ReservePricedRetailChargeWithTrust 原子验证报价、准入和预扣；信任额度仅适用于
 // 无付费工具的分组文本。allowTrust 由调用方决定，异步和其他强制预扣请求必须传 false。
+// 映射请求在此事务内复核 Key 当前选择，已预留的请求仍按冻结报价结算。
 func ReservePricedRetailChargeWithTrust(id string, userID, tokenID int, quote *retailprice.Quote, allowTrust bool) (int, error) {
 	amount, err := retailprice.Amount(quote.ReservedCNY)
 	if err != nil {
@@ -627,6 +669,11 @@ func ReservePricedRetailChargeWithTrust(id string, userID, tokenID int, quote *r
 		var policy retailprice.KeyPolicy
 		if common.UnmarshalJsonStr(row.Payload, &policy) != nil {
 			return retailprice.ErrConfig
+		}
+		// 策略更新和预扣共用价表锁。选路后若发生改组、改映射或撤销，旧请求不能按新策略扣款。
+		if quote.MappingSource != "" && (row.Revision != quote.MappingRevision || policy.ProductID != quote.ProductID ||
+			policy.MappedModel(quote.MappingSource) != quote.Model.ID) {
+			return ErrRetailPriceConflict
 		}
 		var user User
 		if err := tx.Select("id", "group", "status").First(&user, userID).Error; err != nil || user.Status != common.UserStatusEnabled {

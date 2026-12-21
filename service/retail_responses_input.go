@@ -16,6 +16,58 @@ import (
 	"github.com/tidwall/sjson"
 )
 
+const (
+	retailMappingSourceKey   = "retail_mapping_source"
+	retailMappingRevisionKey = "retail_mapping_revision"
+)
+
+// MapRetailModelBody 只替换顶层 model，保留用户消息、工具参数和未知的客户端扩展。
+// 调用方从已鉴权的 Key 策略取得目标和版本；保留原名供日志和预扣事务复核。
+func MapRetailModelBody(ctx *gin.Context, source, target string, revision int64) error {
+	storage, err := common.GetBodyStorage(ctx)
+	if err != nil {
+		return err
+	}
+	if storage.Size() > retailBodyLimit(ctx.Request.URL.Path) {
+		return retailFieldError{"body_too_large", "body"}
+	}
+	raw, err := storage.Bytes()
+	if err != nil {
+		return err
+	}
+	body := gjson.ParseBytes(raw)
+	if !gjson.ValidBytes(raw) || !body.IsObject() {
+		return retailFieldError{"invalid_model", "model"}
+	}
+	// Go 的结构体解码忽略字段大小写，透传渠道则区分 model 与 Model，不能让两者命中不同值。
+	// 这里只替换顶层字段；深层重复键由后续零售验参统一拦截，避免再次遍历整段对话和工具定义。
+	found := false
+	body.ForEach(func(key, value gjson.Result) bool {
+		if !strings.EqualFold(key.Str, "model") {
+			return true
+		}
+		if found || key.Str != "model" || value.Type != gjson.String || value.Str != source {
+			found = false
+			return false
+		}
+		found = true
+		return true
+	})
+	if !found {
+		return retailFieldError{"invalid_model", "model"}
+	}
+	raw, err = sjson.SetBytes(raw, "model", target)
+	if err != nil {
+		return err
+	}
+	if err := replaceRetailBody(ctx, raw); err != nil {
+		return err
+	}
+	ctx.Set(retailMappingSourceKey, source)
+	ctx.Set(retailMappingRevisionKey, revision)
+	return nil
+}
+
 // PrepareRetailResponsesInput 在报价前统一处理客户端和本地保存的 Responses 历史。
 // input 和 declaredTools 来自同一次请求解码；只有显式 Lite 的首项目录可替代本轮顶层工具。
 func PrepareRetailResponsesInput(c *gin.Context, input, declaredTools common.RawMessage) error {
@@ -196,20 +248,28 @@ func PrepareRetailResponsesInput(c *gin.Context, input, declaredTools common.Raw
 	if int64(len(raw)) > limit {
 		return retailFieldError{"body_too_large", "body"}
 	}
-	replacement, err := common.CreateBodyStorage(raw)
-	if err != nil {
+	if err := replaceRetailBody(c, raw); err != nil {
 		return err
 	}
-	// 替换成功后才关闭旧存储，重试以及按原始字节透传的渠道都走新缓存。
-	common.CleanupBodyStorage(c)
-	c.Set(common.KeyBodyStorage, replacement)
-	c.Request.Body = io.NopCloser(replacement)
-	c.Request.ContentLength = int64(len(raw))
 	if lite {
 		// 正文已是标准 Responses。转发 Lite 头会让上游再次尝试从 input 寻找工具目录。
 		c.Request.Header.Del(retailCodexLiteHeader)
 		c.Set("retail_codex_lite", true)
 	}
+	return nil
+}
+
+// replaceRetailBody 同步请求和可重读缓存，使 DTO、报价与直接透传读取相同的正文。
+func replaceRetailBody(ctx *gin.Context, raw []byte) error {
+	replacement, err := common.CreateBodyStorage(raw)
+	if err != nil {
+		return err
+	}
+	// 新存储可用后才能关闭旧存储，创建失败时由原请求的清理中间件回收。
+	common.CleanupBodyStorage(ctx)
+	ctx.Set(common.KeyBodyStorage, replacement)
+	ctx.Request.Body = io.NopCloser(replacement)
+	ctx.Request.ContentLength = int64(len(raw))
 	return nil
 }
 

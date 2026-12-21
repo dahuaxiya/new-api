@@ -66,6 +66,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import {
+  retailMappingPolicy,
   getRetailCatalog,
   retailGroupLabel,
 } from '@/features/channels/retail-pricing-api'
@@ -97,6 +98,7 @@ import {
   transformFormDataToPayload,
   transformApiKeyToFormDefaults,
 } from '../lib'
+import { retailMappingDraft } from '../lib/api-key-form'
 import type { ApiKey } from '../types'
 import {
   ApiKeyGroupCombobox,
@@ -104,6 +106,7 @@ import {
 } from './api-key-group-combobox'
 import { useApiKeys } from './api-keys-provider'
 import { AutoGroupOrderEditor } from './auto-group-order-editor'
+import { RetailModelMappings } from './retail-model-mappings'
 
 type ApiKeyMutateDrawerProps = {
   open: boolean
@@ -111,7 +114,7 @@ type ApiKeyMutateDrawerProps = {
   currentRow?: ApiKey
 }
 
-/** 根据站点固定 Key 的业务类型，编辑只修改限额和访问约束，不跨站转换计费。 */
+/** 新建时可为所选零售分组添加模型映射，已有 Key 的路由只在调用分组弹窗修改。 */
 export function ApiKeysMutateDrawer({
   open,
   onOpenChange,
@@ -299,6 +302,7 @@ export function ApiKeysMutateDrawer({
   const isFormInitialized = initializedTarget === formTarget
   const selectedGroup = form.watch('group')
   const retailMode = form.watch('service_mode') === 'retail'
+  const productId = form.watch('call_product_id')
   const catalog = useQuery({
     queryKey: ['retail-catalog', viewer, sid],
     queryFn: ({ signal }) => getRetailCatalog(signal),
@@ -306,6 +310,12 @@ export function ApiKeysMutateDrawer({
     retry: false,
   })
   const models = retailMode ? modes.data?.data?.models || [] : hostedModels
+  const draft = retailMappingDraft(
+    catalog.data?.products.find((product) => product.id === productId),
+    form.watch('model_mappings') ?? [],
+    t
+  )
+  const invalidMappings = !isUpdate && retailMode && !draft.valid
 
   // Correct group after groups load: if the form value is not in available groups, fall back
   useEffect(() => {
@@ -325,8 +335,9 @@ export function ApiKeysMutateDrawer({
     }
   }, [groups, form, selectedGroup])
 
-  /** 创建时原子保存调用分组；托管 Key 只提交指定账号，隐藏的 Auto 值不能影响账号路由。 */
+  /** 创建时一次保存分组和自定义映射，托管 Key 不提交任何零售策略。 */
   const onSubmit = async (data: ApiKeyFormValues) => {
+    if (invalidMappings) return
     setIsSubmitting(true)
     try {
       if (
@@ -352,9 +363,15 @@ export function ApiKeysMutateDrawer({
       }
       const basePayload = transformFormDataToPayload(data)
       if (!isUpdate && data.service_mode === 'retail') {
-        // The server stores group pricing atomically with the key. Customers do
-        // not have to supply model prices, budgets or floating-price consent.
-        basePayload.retail_product_id = data.call_product_id
+        // 两种创建参数互斥，未添加映射的 Key 继续使用原来的分组字段。
+        if (data.model_mappings?.length && data.call_product_id) {
+          basePayload.retail_policy = retailMappingPolicy(
+            data.call_product_id,
+            data.model_mappings
+          )
+        } else {
+          basePayload.retail_product_id = data.call_product_id
+        }
       }
       if (data.service_mode !== 'retail' && seats.length) {
         basePayload.hosting_seat_id =
@@ -442,6 +459,7 @@ export function ApiKeysMutateDrawer({
   const { meta: currencyMeta } = getCurrencyDisplay()
   const currencyLabel = retailMode ? 'CNY' : getCurrencyLabel()
   const tokensOnly = !retailMode && currencyMeta.kind === 'tokens'
+  const standardQuotaStep = tokensOnly ? 1 : 0.01
   const quotaLabel = retailMode
     ? t('Lifetime spending limit (CNY)')
     : t('Quota ({{currency}})', { currency: currencyLabel })
@@ -567,7 +585,10 @@ export function ApiKeysMutateDrawer({
                         <FormControl>
                           <NativeSelect
                             value={field.value || ''}
-                            onChange={field.onChange}
+                            onChange={(event) => {
+                              form.setValue('model_mappings', [])
+                              field.onChange(event)
+                            }}
                             disabled={!catalog.data || catalog.isError}
                           >
                             <NativeSelectOption value=''>
@@ -591,6 +612,15 @@ export function ApiKeysMutateDrawer({
                         <FormMessage />
                       </FormItem>
                     )}
+                  />
+                  <RetailModelMappings
+                    draft={draft}
+                    disabled={isSubmitting || catalog.isError}
+                    onChange={(mappings) =>
+                      form.setValue('model_mappings', mappings, {
+                        shouldDirty: true,
+                      })
+                    }
                   />
                   {catalog.isPending && (
                     <LoadingState inline message={t('Loading...')} />
@@ -869,7 +899,7 @@ export function ApiKeysMutateDrawer({
                           {...field}
                           type='number'
                           min={0}
-                          step={retailMode ? 'any' : tokensOnly ? 1 : 0.01}
+                          step={retailMode ? 'any' : standardQuotaStep}
                           placeholder={quotaPlaceholder}
                           onChange={(e) =>
                             field.onChange(
@@ -1036,7 +1066,7 @@ export function ApiKeysMutateDrawer({
           <Button
             type='button'
             onClick={form.handleSubmit(onSubmit, onInvalid)}
-            disabled={!isFormInitialized || isSubmitting}
+            disabled={!isFormInitialized || isSubmitting || invalidMappings}
             className='w-full sm:w-auto'
           >
             {isSubmitting ? t('Saving...') : t('Save changes')}

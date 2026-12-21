@@ -29,6 +29,7 @@ import (
 )
 
 // PrepareRetailPricing 在旧计费流程预扣前为零售请求创建人民币报价和预留。
+// 映射后按目标模型的价格、工具费和容量校验，原名仅用于复核用户选择。
 // 只有从未发布过的价表才允许回退到旧计费，已发布价表暂停后继续拦截。
 // Chat 看图能力按本次报价的实际模型判断，不能从用户提交的别名推断。
 // 返回值依次表示是否接管请求计费和是否因价格、线路或请求参数而拒绝。
@@ -37,12 +38,13 @@ func PrepareRetailPricing(c *gin.Context, info *relaycommon.RelayInfo) (bool, *t
 		return false, nil
 	}
 	book, version, err := model.GetRetailPriceBook()
+	source := c.GetString(retailMappingSourceKey)
 	c.Set("retail_diagnostic_price_version", version)
 	if err != nil {
 		return true, retailRejection(c, "pricing", "price_book_load", err)
 	}
 	if !book.Enabled {
-		if version > 0 || info.RelayFormat == types.RelayFormatGemini || c.GetString("retail_responses_utility") != "" || c.Request.URL.Path == "/v1/images/generations" || c.Request.URL.Path == "/v1/images/edits" {
+		if source != "" || version > 0 || info.RelayFormat == types.RelayFormatGemini || c.GetString("retail_responses_utility") != "" || c.Request.URL.Path == "/v1/images/generations" || c.Request.URL.Path == "/v1/images/edits" {
 			return true, retailRejection(c, "pricing", "price_book_disabled", retailprice.ErrExpired)
 		}
 		return false, nil
@@ -229,6 +231,9 @@ func PrepareRetailPricing(c *gin.Context, info *relaycommon.RelayInfo) (bool, *t
 	if err != nil || quote == nil {
 		return true, retailQuoteRejection(c, "input_quote", err, outputField, output)
 	}
+	// 只有最终报价进入预扣事务，必须在这里绑定本次选路读取的策略版本。
+	quote.MappingSource = source
+	quote.MappingRevision = c.GetInt64(retailMappingRevisionKey)
 	quote.ClientOutputLimit = clientLimit
 	if imageRequest != (quote.Model.Kind == "image") {
 		return true, retailRejection(c, "pricing", "quoted_model_kind_changed", retailprice.ErrConfig)

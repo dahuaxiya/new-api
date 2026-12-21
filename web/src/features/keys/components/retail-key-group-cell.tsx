@@ -63,7 +63,7 @@ function groupProvider(
     : null
 }
 
-/** 在同一个按钮中横排分组名和售价倍率，点击任一处都能编辑调用分组。
+/** 在同一个按钮中展示分组名和售价倍率，映射摘要另起一行，避免窄列挤掉分组名。
  * @param props 当前列表行的密钥，用于读取并编辑它已保存的路由。
  * @return 保留键盘焦点和按下反馈的分组按钮。
  */
@@ -86,6 +86,7 @@ export function RetailKeyGroupCell(props: { apiKey: ApiKey }) {
     meta: { errorToast: false },
   })
   const id = policy.data?.policy.product_id
+  const mappings = policy.data?.policy.model_mappings ?? []
   const catalog = useQuery({
     queryKey: ['retail-catalog', viewer, sid],
     queryFn: ({ signal }) => getRetailCatalog(signal),
@@ -139,8 +140,20 @@ export function RetailKeyGroupCell(props: { apiKey: ApiKey }) {
         }}
       >
         {product && <RetailGroupIcon product={product} />}
-        <span className='truncate' title={label}>
-          {label}
+        <span className='flex min-w-0 flex-col items-start'>
+          <span className='max-w-full truncate' title={label}>
+            {label}
+          </span>
+          {mappings.length > 0 && (
+            <span
+              className='text-muted-foreground text-[11px] leading-none'
+              title={mappings
+                .map((rule) => `${rule.source} → ${rule.target}`)
+                .join('\n')}
+            >
+              {t('{{count}} model mapping(s)', { count: mappings.length })}
+            </span>
+          )}
         </span>
         {(factor || missingFactor) && <RetailFactorBadge factor={factor} />}
         <HugeiconsIcon

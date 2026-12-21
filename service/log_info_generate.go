@@ -131,7 +131,7 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	}
 
 	AppendRelayLogAdminInfo(ctx, relayInfo, other)
-	AppendResponseModelLogInfo(relayInfo, other)
+	AppendResponseModelLogInfo(ctx, relayInfo, other)
 	appendRequestPath(ctx, relayInfo, other)
 	appendRequestConversionChain(relayInfo, other)
 	appendFinalRequestFormat(relayInfo, other)
@@ -141,11 +141,29 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	return other
 }
 
-func AppendResponseModelLogInfo(relayInfo *relaycommon.RelayInfo, other *model.LogOther) {
-	if relayInfo == nil || relayInfo.ResponseModel == nil || other == nil {
+// AppendResponseModelLogInfo 把请求、上游和返回模型分开记录，不改变实际计费模型或供应商原始观测。
+func AppendResponseModelLogInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, other *model.LogOther) {
+	if relayInfo == nil || other == nil {
 		return
 	}
 	observation := relayInfo.ResponseModel
+	if ctx != nil {
+		if source := ctx.GetString(retailMappingSourceKey); source != "" {
+			// 已有日志详情使用 response_model 展示三者。上游未声明返回型号时留空，不伪造结果。
+			mapping := relaycommon.ResponseModel{RequestedModel: source, UpstreamModel: relayInfo.OriginModelName}
+			if observation != nil {
+				mapping.ReturnedModel = observation.ReturnedModel
+			}
+			if upstream := relayInfo.GetUpstreamModelName(); upstream != "" {
+				mapping.UpstreamModel = upstream
+			}
+			other.SetPublic("response_model", mapping)
+			return
+		}
+	}
+	if observation == nil {
+		return
+	}
 	if observation.ReturnedModel == observation.RequestedModel &&
 		(observation.UpstreamModel == "" || observation.UpstreamModel == observation.RequestedModel) &&
 		(relayInfo.ChannelMeta == nil || !relayInfo.IsModelMapped) {

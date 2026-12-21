@@ -18,7 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
-import type { RetailKeyPolicy } from '@/features/channels/retail-pricing-api'
+import type {
+  retailMappingPolicy,
+  RetailKeyPolicy,
+} from '@/features/channels/retail-pricing-api'
 
 // ============================================================================
 // API Key Schema & Types
@@ -91,7 +94,7 @@ export interface SearchApiKeysParams {
 export interface ApiKeyFormData {
   retail_total_quota?: number
   retail_product_id?: string
-  retail_policy?: RetailKeyPolicy
+  retail_policy?: RetailKeyPolicy | ReturnType<typeof retailMappingPolicy>
   hosting_seat_id?: string
   service_mode?: '' | 'hosting' | 'retail'
   name: string
