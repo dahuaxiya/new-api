@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Test all listed text models": "提供中のテキストモデルを一括テスト",
+    "Withdraw unavailable models": "利用できないモデルの提供を停止",
+    "Tests completed: {{done}} / {{total}}": "テスト完了：{{done}} / {{total}}",
+    "Bulk withdrawal only includes models reported missing or unsupported. Empty replies and other failures require review.": "一括停止の対象は、存在しないか未対応と報告されたモデルのみです。空の応答やその他のエラーは個別に確認してください。",
     "All models withdrawn": "すべてのモデルが公開停止中です",
     "Empty reply": "空の応答",
     "Relist models": "再公開",

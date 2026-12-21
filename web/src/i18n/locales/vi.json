@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Test all listed text models": "Kiểm thử tất cả mô hình văn bản đang bán",
+    "Withdraw unavailable models": "Ngừng bán các mô hình không khả dụng",
+    "Tests completed: {{done}} / {{total}}": "Đã kiểm thử: {{done}} / {{total}}",
+    "Bulk withdrawal only includes models reported missing or unsupported. Empty replies and other failures require review.": "Chỉ ngừng bán hàng loạt các mô hình được báo là không tồn tại hoặc không được hỗ trợ. Hãy kiểm tra phản hồi trống và các lỗi khác.",
     "All models withdrawn": "Đã gỡ tất cả mô hình",
     "Empty reply": "Phản hồi trống",
     "Relist models": "Đăng lại",

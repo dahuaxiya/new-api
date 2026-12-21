@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Test all listed text models": "一鍵測試在售文字模型",
+    "Withdraw unavailable models": "下架失效模型",
+    "Tests completed: {{done}} / {{total}}": "已測 {{done}} / {{total}}",
+    "Bulk withdrawal only includes models reported missing or unsupported. Empty replies and other failures require review.": "批次下架僅包含明確回傳「模型不存在」或「不支援該模型」的型號。空白回覆及其他失敗請人工確認。",
     "All models withdrawn": "所有模型已下架",
     "Empty reply": "回覆為空",
     "Relist models": "重新上架",

@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Test all listed text models": "Tester tous les modèles de texte en vente",
+    "Withdraw unavailable models": "Retirer les modèles indisponibles",
+    "Tests completed: {{done}} / {{total}}": "Tests terminés : {{done}} / {{total}}",
+    "Bulk withdrawal only includes models reported missing or unsupported. Empty replies and other failures require review.": "Seuls les modèles signalés comme inexistants ou non pris en charge peuvent être retirés en lot. Vérifiez les réponses vides et les autres échecs.",
     "All models withdrawn": "Tous les modèles sont retirés",
     "Empty reply": "Réponse vide",
     "Relist models": "Remettre en vente",

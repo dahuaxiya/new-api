@@ -823,8 +823,8 @@ it('withdraws only matching listed models across primary and backup routes after
   )
 })
 
-/** 批量测试只发已上架的文本模型；失败不重试，空回复也不能算成功。 */
-it('tests listed text models once each and separates empty replies from errors and success', async () => {
+/** 一键测试忽略搜索与勾选，只有明确失效的型号能进入批量下架确认。 */
+it('tests the entire group without selection and only withdraws confirmed unavailable models', async () => {
   const input = structuredClone(book)
   const group = input.products[0]
   group.withdrawn_models = ['off']
@@ -832,9 +832,12 @@ it('tests listed text models once each and separates empty replies from errors a
     a: 'alias',
     b: 'b',
     c: 'c',
+    d: 'd',
+    e: 'e',
     off: 'off',
     image: 'image',
   }
+  group.routes[1].models = { a: 'backup-alias' }
   input.models = Object.keys(group.routes[0].models).map((id) => ({
     id,
     kind: id === 'image' ? 'image' : 'text',
@@ -846,32 +849,64 @@ it('tests listed text models once each and separates empty replies from errors a
     official_model: id,
     tiers: [],
   }))
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
   const post = vi
     .spyOn(api, 'post')
-    .mockRejectedValueOnce(new Error('Unavailable'))
+    .mockRejectedValueOnce({
+      response: {
+        status: 404,
+        data: { error: { code: 'model_not_found', message: 'No such model' } },
+      },
+    })
     .mockResolvedValueOnce({
       data: { choices: [{ message: { content: ' ' } }] },
     })
     .mockResolvedValueOnce({
       data: { choices: [{ message: { content: 'OK' } }] },
     })
+    .mockRejectedValueOnce({
+      response: {
+        status: 429,
+        data: {
+          error: { code: 'rate_limit_exceeded', message: 'Rate limited' },
+        },
+      },
+    })
+    .mockResolvedValueOnce({
+      data: {
+        error: { code: 'insufficient_quota', message: 'Insufficient quota' },
+      },
+    })
   renderDirectory(<PublishedGroupDirectory {...props} book={input} />)
   fireEvent.click(
     screen.getByRole('button', { name: 'Model management · claude-normal' })
   )
   const dialog = within(await screen.findByRole('dialog'))
+  expect(
+    dialog.getByRole('button', { name: 'Withdraw unavailable models' })
+  ).toBeDisabled()
+  fireEvent.change(dialog.getByRole('searchbox'), {
+    target: { value: 'backup-alias' },
+  })
   fireEvent.click(
-    dialog.getByRole('checkbox', { name: 'Select all (filtered)' })
+    dialog.getByRole('button', { name: 'Test all listed text models' })
   )
-  fireEvent.click(dialog.getByRole('button', { name: 'Test selected models' }))
   const review = within(await screen.findByRole('alertdialog'))
-  expect(review.getAllByRole('listitem')).toHaveLength(3)
+  expect(
+    review.getAllByRole('listitem').map((item) => item.textContent)
+  ).toEqual(['a', 'b', 'c', 'd', 'e'])
   expect(post).not.toHaveBeenCalled()
   fireEvent.click(review.getByRole('button', { name: 'Confirm' }))
-  expect(await dialog.findByText('Success')).toBeVisible()
+  fireEvent.change(dialog.getByRole('searchbox'), { target: { value: '' } })
+  expect(await dialog.findByText('Tests completed: 5 / 5')).toBeVisible()
+  expect(dialog.getByText('Success')).toBeVisible()
   expect(dialog.getByText('Empty reply')).toBeVisible()
-  expect(dialog.getByText('Unavailable')).toBeVisible()
-  expect(post).toHaveBeenCalledTimes(3)
+  expect(dialog.getByText('Rate limited')).toBeVisible()
+  expect(dialog.getByText('Insufficient quota')).toBeVisible()
+  expect(dialog.getByText('No such model')).toBeVisible()
+  expect(post).toHaveBeenCalledTimes(5)
   expect(post).toHaveBeenNthCalledWith(
     1,
     '/api/retail/studio/chat/completions',
@@ -880,5 +915,26 @@ it('tests listed text models once each and separates empty replies from errors a
       singleUseAuthorization: true,
       headers: { 'X-Retail-Product': 'one' },
     })
+  )
+  expect(put).not.toHaveBeenCalled()
+  fireEvent.click(
+    dialog.getByRole('button', { name: 'Withdraw unavailable models (1)' })
+  )
+  const withdrawal = within(await screen.findByRole('alertdialog'))
+  expect(
+    withdrawal.getAllByRole('listitem').map((item) => item.textContent)
+  ).toEqual(['a · No such model'])
+  expect(put).not.toHaveBeenCalled()
+  fireEvent.click(withdrawal.getByRole('button', { name: 'Confirm' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/retail/admin/pricing/model-listing',
+      {
+        expected_version: 1,
+        product_id: 'one',
+        models: ['a'],
+        withdrawn: true,
+      }
+    )
   )
 })

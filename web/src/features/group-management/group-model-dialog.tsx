@@ -33,6 +33,7 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
+import { classifyModelTestError } from './model-test-result'
 import type { QuoteCoverage } from './quote-coverage'
 
 type Props = {
@@ -41,9 +42,9 @@ type Props = {
   version: number
   coverage?: QuoteCoverage
 }
-type Action = 'withdraw' | 'relist' | 'test'
+type Action = 'withdraw' | 'relist' | 'test' | 'testAll' | 'withdrawUnavailable'
 type Result = {
-  status: 'running' | 'success' | 'empty' | 'failed'
+  status: 'running' | 'success' | 'empty' | 'unavailable' | 'failed'
   error?: string
 }
 
@@ -86,6 +87,7 @@ function ModelList({ product, prices, version, coverage }: Props) {
   const [selected, setSelected] = useState<string[]>([])
   const [review, setReview] = useState<{ action: Action; ids: string[] }>()
   const [results, setResults] = useState(new Map<string, Result>())
+  const [testTotal, setTestTotal] = useState(0)
   const [testing, setTesting] = useState(false)
   const stopped = useRef(false)
   useEffect(
@@ -126,32 +128,50 @@ function ModelList({ product, prices, version, coverage }: Props) {
     }
   }
   const query = search.trim().toLowerCase()
-  const rows = [...routes.keys()]
-    .sort()
-    .filter((id) =>
-      [id, ...(routes.get(id) ?? [])].some((text) =>
-        text.toLowerCase().includes(query)
-      )
+  const modelIds = [...routes.keys()].sort()
+  const rows = modelIds.filter((id) =>
+    [id, ...(routes.get(id) ?? [])].some((text) =>
+      text.toLowerCase().includes(query)
     )
+  )
   const listed = selected.filter((id) => !off.has(id))
   const hidden = selected.filter((id) => off.has(id))
   const testable = listed.filter((id) => limits.get(id))
+  // “全部”始终指当前分组，不随搜索框或勾选变化；同一公开名只调用一次。
+  const allTestable = modelIds.filter((id) => !off.has(id) && limits.get(id))
+  // 空回复可能来自截断或输出限制，只提供给管理员判断，不纳入失效下架。
+  const unavailable = allTestable.filter(
+    (id) => results.get(id)?.status === 'unavailable'
+  )
+  const completed = [...results.values()].filter(
+    (result) => result.status !== 'running'
+  ).length
   const labels = {
     withdraw: t('Withdraw models'),
     relist: t('Relist models'),
     test: t('Test selected models'),
+    testAll: t('Test all listed text models'),
+    withdrawUnavailable: t('Withdraw unavailable models'),
   }
   const status = {
     running: t('Testing...'),
     success: t('Success'),
     empty: t('Empty reply'),
+    unavailable: t('Model unavailable'),
     failed: t('Test failed'),
   }
 
-  /** 逐个发出一次付费请求。停止或关闭时只取消尚未提交的项目，不重放结果未知的请求。 */
+  /**
+   * 逐个发出一次付费请求。停止或关闭时只取消尚未提交的项目，不重放结果未知的请求。
+   * @param ids 用户在付费确认中核对过的公开模型名。
+   * @return 队列结束或停止后完成，不因单个型号失败中断整轮。
+   */
   async function test(ids: string[]) {
     stopped.current = false
     setTesting(true)
+    setTestTotal(ids.length)
+    // 每次测试是独立的一轮。先清掉旧结果，停止后未执行的型号不能沿用历史失败下架。
+    setResults(new Map())
     for (const id of ids) {
       const limit = limits.get(id)
       if (stopped.current || !limit) break
@@ -161,7 +181,10 @@ function ModelList({ product, prices, version, coverage }: Props) {
         const ok = await testGroupTextModel(product.id, id, limit)
         result = { status: ok ? 'success' : 'empty' }
       } catch (error) {
-        result = { status: 'failed', error: getServerErrorMessage(error) }
+        result = {
+          status: classifyModelTestError(error),
+          error: getServerErrorMessage(error),
+        }
       }
       setResults((last) => new Map(last).set(id, result))
     }
@@ -172,7 +195,7 @@ function ModelList({ product, prices, version, coverage }: Props) {
   function confirm() {
     if (!review || busy) return
     setReview(undefined)
-    if (review.action === 'test') {
+    if (review.action === 'test' || review.action === 'testAll') {
       void test(review.ids)
       return
     }
@@ -180,7 +203,8 @@ function ModelList({ product, prices, version, coverage }: Props) {
       expected_version: version,
       product_id: product.id,
       models: review.ids,
-      withdrawn: review.action === 'withdraw',
+      withdrawn:
+        review.action === 'withdraw' || review.action === 'withdrawUnavailable',
     })
   }
   return (
@@ -203,6 +227,40 @@ function ModelList({ product, prices, version, coverage }: Props) {
           {formatNumber(rows.length, locale)}
         </span>
       </div>
+      <div className='flex flex-wrap items-center gap-2'>
+        <Button
+          size='sm'
+          disabled={busy || !allTestable.length}
+          onClick={() => setReview({ action: 'testAll', ids: allTestable })}
+        >
+          {labels.testAll}
+        </Button>
+        <Button
+          size='sm'
+          variant='destructive'
+          disabled={busy || !unavailable.length}
+          onClick={() =>
+            setReview({ action: 'withdrawUnavailable', ids: unavailable })
+          }
+        >
+          {labels.withdrawUnavailable}
+          {unavailable.length > 0 &&
+            ` (${formatNumber(unavailable.length, locale)})`}
+        </Button>
+        {testTotal > 0 && (
+          <span className='text-muted-foreground text-xs' role='status'>
+            {t('Tests completed: {{done}} / {{total}}', {
+              done: formatNumber(completed, locale),
+              total: formatNumber(testTotal, locale),
+            })}
+          </span>
+        )}
+      </div>
+      <p className='text-muted-foreground text-xs'>
+        {t(
+          'Bulk withdrawal only includes models reported missing or unsupported. Empty replies and other failures require review.'
+        )}
+      </p>
       <div className='flex flex-wrap items-center gap-2'>
         <Button
           size='sm'
@@ -358,12 +416,15 @@ function ModelList({ product, prices, version, coverage }: Props) {
             if (!next) setReview(undefined)
           }}
           title={`${labels[review.action]} · ${product.name}`}
-          destructive={review.action === 'withdraw'}
+          destructive={
+            review.action === 'withdraw' ||
+            review.action === 'withdrawUnavailable'
+          }
           handleConfirm={confirm}
           confirmText={t('Confirm')}
           desc={
             <>
-              {review.action === 'test'
+              {review.action === 'test' || review.action === 'testAll'
                 ? t(
                     'Studio will send up to {{total}} requests, billed to your current account. No automatic retries.',
                     { total: formatNumber(review.ids.length, locale) }
@@ -373,7 +434,15 @@ function ModelList({ product, prices, version, coverage }: Props) {
                   )}
               <ul className='mt-2 max-h-[40dvh] overflow-auto wrap-anywhere'>
                 {review.ids.map((id) => (
-                  <li key={id}>{id}</li>
+                  <li key={id}>
+                    {id}
+                    {review.action === 'withdrawUnavailable' && (
+                      <span className='text-muted-foreground'>
+                        {' · '}
+                        {results.get(id)?.error || status.unavailable}
+                      </span>
+                    )}
+                  </li>
                 ))}
               </ul>
             </>

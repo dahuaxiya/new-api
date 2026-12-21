@@ -20,6 +20,7 @@ import { z } from 'zod'
 
 import { api } from '@/lib/api'
 import {
+  createServerError,
   getServerErrorMessage,
   requireServerSuccess,
 } from '@/lib/server-error-message'
@@ -518,13 +519,21 @@ export async function saveModelListing(input: {
   requireServerSuccess(response.data)
 }
 
-/** 用当前管理员的 Studio 会话测试一次文本调用。已计费的请求不得在认证刷新时自动重放。 */
+/**
+ * 用当前管理员的 Studio 会话测试一次文本调用，已计费的请求不得自动重放。
+ * @param productId 当前分组公开标识，服务端据此验证调用权限和报价。
+ * @param model 分组公开模型名，不能使用供应商别名绕过分组约束。
+ * @param maxOutput 已配置的最大输出限制，实际探测上限不超过 512。
+ * @return 有非空文本才为 true；空回复为 false，业务失败保留错误来源并抛出。
+ */
 export async function testGroupTextModel(
   productId: string,
   model: string,
   maxOutput: number
 ): Promise<boolean> {
   const response = await api.post<{
+    error?: unknown
+    success?: boolean
     choices?: { message?: { content?: unknown } }[]
   }>(
     '/api/retail/studio/chat/completions',
@@ -541,6 +550,9 @@ export async function testGroupTextModel(
       headers: { 'X-Retail-Product': productId },
     }
   )
+  // 一些兼容网关用 HTTP 200 包裹错误。余额/限流错误不能被误记为空回复后批量下架。
+  requireServerSuccess(response.data)
+  if (response.data?.error) throw createServerError(response.data)
   // 部分上游即使中途中断也会返回 200，必须有实际可见的文字。
   const content = response.data?.choices?.[0]?.message?.content
   return typeof content === 'string' && content.trim().length > 0

@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Test all listed text models": "Проверить все доступные текстовые модели",
+    "Withdraw unavailable models": "Снять недоступные модели с продажи",
+    "Tests completed: {{done}} / {{total}}": "Завершено проверок: {{done}} / {{total}}",
+    "Bulk withdrawal only includes models reported missing or unsupported. Empty replies and other failures require review.": "Массовое снятие с продажи включает только модели, помеченные как отсутствующие или неподдерживаемые. Пустые ответы и другие ошибки нужно проверить вручную.",
     "All models withdrawn": "Все модели сняты с продажи",
     "Empty reply": "Пустой ответ",
     "Relist models": "Вернуть в продажу",

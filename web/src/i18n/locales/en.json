@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Test all listed text models": "Test all listed text models",
+    "Withdraw unavailable models": "Withdraw unavailable models",
+    "Tests completed: {{done}} / {{total}}": "Tests completed: {{done}} / {{total}}",
+    "Bulk withdrawal only includes models reported missing or unsupported. Empty replies and other failures require review.": "Bulk withdrawal only includes models reported missing or unsupported. Empty replies and other failures require review.",
     "All models withdrawn": "All models withdrawn",
     "Empty reply": "Empty reply",
     "Relist models": "Relist models",
