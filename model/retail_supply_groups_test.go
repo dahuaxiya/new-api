@@ -712,6 +712,7 @@ func TestRetailAnthropicSiteConsent(t *testing.T) {
 	}
 }
 
+// TestRetailGroupLaunchDatabases 验证分组预览、换线和重新定价不破坏已有的授权与销售限制。
 func TestRetailGroupLaunchDatabases(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
@@ -848,12 +849,16 @@ func TestRetailGroupLaunchDatabases(t *testing.T) {
 			feed.Groups[1].Multiplier = "0.5"
 			version, err = SyncRetailGroupRates(ctx, version, feed, false)
 			require.NoError(t, err)
+			version, err = SaveRetailModelListing(ctx, version, 1, product.ID, []string{price.ID}, true)
+			require.NoError(t, err)
 			edit := RetailGroupLaunch{Version: version, ProductID: product.ID, Site: site.Id,
 				Channel: product.RateSourceChannelID, Group: product.BindingGroup, Upstream: "b",
 				Margin: &margin, PricingOnly: true, Routes: in.Routes}
 			review, err := LaunchRetailGroup(ctx, edit, 1)
 			require.NoError(t, err)
-			require.Equal(t, []int{pool.Id}, review.Rows[0].Channels)
+			require.NotEmpty(t, review.Review)
+			require.Equal(t, "model_withdrawn", review.Rows[0].Reason)
+			require.Empty(t, review.Rows[0].Tiers)
 			edit.Review = review.Review
 			_, err = LaunchRetailGroup(ctx, edit, 1)
 			require.NoError(t, err)
@@ -863,6 +868,11 @@ func TestRetailGroupLaunchDatabases(t *testing.T) {
 			require.Equal(t, product.RateSourceChannelID, final.Products[1].RateSourceChannelID)
 			require.Len(t, final.Products[1].Routes, 1)
 			require.Equal(t, pool.Id, final.Products[1].Routes[0].ChannelID)
+			require.True(t, final.Products[1].ModelWithdrawn(price.ID))
+			_, version, err = GetRetailPriceBook()
+			require.NoError(t, err)
+			_, err = SaveRetailModelListing(ctx, version, 1, product.ID, []string{price.ID}, false)
+			require.NoError(t, err)
 			// 同一采购分组由两个本站组复用，第二个直接继承已核验采购费率；显式写入低价必须失败。
 			final, version, err = GetRetailPriceBook()
 			require.NoError(t, err)

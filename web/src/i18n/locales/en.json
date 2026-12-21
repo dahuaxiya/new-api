@@ -1,5 +1,12 @@
 {
   "translation": {
+    "All models withdrawn": "All models withdrawn",
+    "Empty reply": "Empty reply",
+    "Relist models": "Relist models",
+    "Studio will send up to {{total}} requests, billed to your current account. No automatic retries.": "Studio will send up to {{total}} requests, billed to your current account. No automatic retries.",
+    "Tests use listed text models only.": "Tests use listed text models only.",
+    "Withdraw models": "Withdraw models",
+    "Withdrawals only affect this group. Model sync cannot relist withdrawn models.": "Withdrawals only affect this group. Model sync cannot relist withdrawn models.",
     "Usage costs": "Usage costs",
     "Last hour": "Last hour",
     "Last 6 hours": "Last 6 hours",

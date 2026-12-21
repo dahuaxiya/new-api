@@ -172,6 +172,27 @@ func retailDisplayIDs(book retailprice.Book) []string {
 	return ids
 }
 
+// PutRetailModelListing 仅允许 root 显式指定上下架方向，避免缺字段时默认重新开售。
+func PutRetailModelListing(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
+	var input struct {
+		ExpectedVersion int64    `json:"expected_version"`
+		ProductID       string   `json:"product_id"`
+		Models          []string `json:"models"`
+		Withdrawn       *bool    `json:"withdrawn"`
+	}
+	if !common.IsRetailSite() || c.ShouldBindJSON(&input) != nil || input.Withdrawn == nil {
+		retailPricingManagementError(c, retailprice.ErrConfig)
+		return
+	}
+	version, err := model.SaveRetailModelListing(c.Request.Context(), input.ExpectedVersion, c.GetInt("id"), input.ProductID, input.Models, *input.Withdrawn)
+	if err != nil {
+		retailPricingManagementError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"version": version}})
+}
+
 // PutRetailGroupOrder 按管理员打开排序面板时的版本保存，忽略请求中无关的定价和路由字段。
 func PutRetailGroupOrder(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)

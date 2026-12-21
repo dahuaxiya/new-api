@@ -276,7 +276,10 @@ func projectRetailAvailability(book retailprice.Book, channels []model.RetailBin
 			if group == "" {
 				continue
 			}
-			for _, name := range route.Models {
+			for public, name := range route.Models {
+				if product.ModelWithdrawn(public) {
+					continue
+				}
 				series, present := snapshot.groups[group][name]
 				if !present {
 					continue

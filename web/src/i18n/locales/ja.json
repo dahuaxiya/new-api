@@ -1,5 +1,13 @@
 {
   "translation": {
+    "All models withdrawn": "すべてのモデルが公開停止中です",
+    "Empty reply": "空の応答",
+    "Relist models": "再公開",
+    "Studio will send up to {{total}} requests, billed to your current account. No automatic retries.": "Studio から最大 {{total}} 件のリクエストを送信し、現在のアカウントに課金します。自動再試行は行いません。",
+    "Tests use listed text models only.": "公開中のテキストモデルのみテストします。",
+    "Withdraw models": "公開停止",
+    "Withdrawals only affect this group. Model sync cannot relist withdrawn models.": "公開停止はこのグループにのみ適用されます。自動同期で再公開されることはありません。",
+    "Withdrawn": "公開停止中",
     "Usage costs": "実際の利用料金",
     "Last hour": "過去 1 時間",
     "Last 6 hours": "過去 6 時間",

@@ -442,6 +442,13 @@ func launchRetailGroupIn(db *gorm.DB, ctx context.Context, in RetailGroupLaunch,
 					return err
 				}
 			}
+			// 整组型号暂时下架时也要能更换故障线路。只在校验副本中检查潜在供货能力，
+			// 不能改写待保存的下架名单，也不能将这些模型作为已上架报价展示。
+			routeCheck := *book
+			if productIndex >= 0 && product != nil && len(product.WithdrawnModels) > 0 {
+				routeCheck.Products = slices.Clone(book.Products)
+				routeCheck.Products[productIndex].WithdrawnModels = nil
+			}
 			eligibleChannels := map[int]bool{}
 			count := 0
 			for _, name := range slices.Sorted(maps.Keys(names)) {
@@ -452,7 +459,7 @@ func launchRetailGroupIn(db *gorm.DB, ctx context.Context, in RetailGroupLaunch,
 						out.Rows = append(out.Rows, row)
 						continue
 					}
-					q, video, err := book.MakeCatalogQuote(in.Version, in.Group, retailprice.KeyPolicy{GroupCurrent: true, ProductID: product.ID}, book.Models[officialIndex], targets.Eligible(*product, name), now)
+					q, video, err := routeCheck.MakeCatalogQuote(in.Version, in.Group, retailprice.KeyPolicy{GroupCurrent: true, ProductID: product.ID}, book.Models[officialIndex], targets.Eligible(*product, name), now)
 					if err == nil {
 						row.Reason, row.Tiers, row.Video, row.Channels = "", q.Sale, video, q.Channels
 						// Preview creates a provisional channel ID. Use the same placeholder in the
@@ -467,6 +474,9 @@ func launchRetailGroupIn(db *gorm.DB, ctx context.Context, in RetailGroupLaunch,
 							}
 						}
 						count++
+					}
+					if product.ModelWithdrawn(name) {
+						row = RetailLaunchRow{Model: name, Reason: "model_withdrawn"}
 					}
 				}
 				if row.Reason == "" && len(row.Tiers) == 0 && row.Video == nil {

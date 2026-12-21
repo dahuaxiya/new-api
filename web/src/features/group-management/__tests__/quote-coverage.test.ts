@@ -98,6 +98,19 @@ it('counts a backup quote once and distinguishes expired and paused models', () 
   )
 })
 
+/** 所有模型手动下架时，保留管理入口但不计为线路异常。 */
+it('excludes withdrawn models from missing quotes even when none are listed', () => {
+  const { state, catalog } = example()
+  state.book.products[0].withdrawn_models = ['image', 'old', 'text']
+  catalog.products[0].models = []
+  expect(quoteCoverage(state, catalog)?.get('p')).toEqual({
+    allWithdrawn: true,
+    total: 0,
+    quoted: 0,
+    missing: [],
+  })
+})
+
 /** 价表和目录不一致时禁止输出虚假的零报价数。 */
 it('does not report outages on missing, stale or disabled catalogs', () => {
   const { state, catalog } = example()

@@ -173,6 +173,7 @@ type Product struct {
 	FollowSaleMultiplier string   `json:"follow_sale_multiplier,omitempty"`
 	FixedSaleMultiplier  string   `json:"fixed_sale_multiplier,omitempty"` // 留空沿用已有定价规则，采购倍率仍逐线路校验。
 	Withdrawn            bool     `json:"withdrawn,omitempty"`             // 只控制该商品的新请求，不改变共享线路或账号分组。
+	WithdrawnModels      []string `json:"withdrawn_models,omitempty"`      // 按公开模型名独立下架；供货消失后仍保留，避免下次同步重新开售。
 	RateSourceKeyID      int      `json:"rate_source_key_id,omitempty"`
 	RateSourceChannelID  int      `json:"rate_source_channel_id,omitempty"` // 旧组为 0，继续按原有报价规则。
 	MarginBPS            *int     `json:"margin_bps,omitempty"`             // Nil products inherit the site margin, including every historical product.
@@ -188,6 +189,11 @@ type Product struct {
 // Missing public on historical books retains their explicit account-group restrictions.
 func (p Product) AllowsGroup(group string) bool {
 	return !p.Withdrawn && (p.Public || slices.Contains(p.UserGroups, group))
+}
+
+// ModelWithdrawn 按公开名判断手动下架，所有备用线路共用该决定，不影响同一上游的其他别名。
+func (p Product) ModelWithdrawn(name string) bool {
+	return slices.Contains(p.WithdrawnModels, name)
 }
 
 // RegisteredGroups returns the upstream identity independently of any customer route.
@@ -816,7 +822,8 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 			official = &b.Models[i]
 		}
 	}
-	if product == nil || official == nil || !product.AllowsGroup(group) {
+	// 目录与新请求统一在选路前检查；已预留请求继续用冻结的报价结算。
+	if product == nil || official == nil || !product.AllowsGroup(group) || product.ModelWithdrawn(modelName) {
 		return nil, ErrAccess
 	}
 	if (official.Kind == "video") != (video != nil) {

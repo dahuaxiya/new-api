@@ -562,6 +562,7 @@ function LaunchForm({
     }
   }
   const reasons: Record<string, string> = {
+    model_withdrawn: 'Withdrawn',
     official_price_missing_or_expired:
       'Official price is unverified or expired',
     model_mapping_conflict:
@@ -1542,7 +1543,10 @@ function InventoryLaunchForm({
               .filter((row) => row.reason)
               .map((row) => (
                 <p key={row.model} className='text-muted-foreground text-sm'>
-                  {row.model} · {t('Unavailable')}
+                  {row.model} ·{' '}
+                  {row.reason === 'model_withdrawn'
+                    ? t('Withdrawn')
+                    : t('Unavailable')}
                 </p>
               ))}
           </div>

@@ -472,6 +472,13 @@ func TestRetailModelSync(t *testing.T) {
 	require.Equal(t, []int{1, 2}, quoteCart())
 	book.ApplyModelList(a, []string{image}, nil, now)
 	require.Equal(t, []int{2}, quoteCart())
+	// 手动下架覆盖整个分组；恢复手动开关不会重新启用上游已暂停的线路。
+	book.Products[0].WithdrawnModels = []string{text}
+	book.ApplyModelList(b, names, nil, now)
+	_, err := book.MakeQuote(2, "default", key, text, 1, []int{1, 2}, now)
+	require.ErrorIs(t, err, retailprice.ErrAccess)
+	book.Products[0].WithdrawnModels = nil
+	require.Equal(t, []int{2}, quoteCart())
 	book.ApplyModelList(a, names, nil, now)
 	require.Equal(t, []int{1, 2}, quoteCart())
 	require.Empty(t, book.ModelSync[a.SyncID()].Paused)

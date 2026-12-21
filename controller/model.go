@@ -234,9 +234,8 @@ func getModelListGroups(c *gin.Context) (modelListGroups, error) {
 	}, nil
 }
 
-// ListModels 返回当前凭据可用的模型。零售文本模型的输出上限来自该凭据实际可用的报价。
-// modelType 选择目录格式。托管不可用时拒绝发现，避免回退至旧组。
-func ListModels(c *gin.Context, modelType int) {
+// visibleModels 按凭据和分组报价生成目录。指定名称时只为该模型询价；失败时已写入错误响应。
+func visibleModels(c *gin.Context, exact string) ([]dto.OpenAIModels, bool) {
 	acceptUnsetRatioModel := operation_setting.SelfUseModeEnabled
 	if !acceptUnsetRatioModel {
 		userId := c.GetInt("id")
@@ -256,13 +255,13 @@ func ListModels(c *gin.Context, modelType int) {
 				"message": "GPT hosting is inactive or expired",
 				"type":    "permission_error", "code": "hosting_unavailable",
 			}})
-			return
+			return nil, false
 		}
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
 			"message": "get user group failed",
 		})
-		return
+		return nil, false
 	}
 	ownerGroups := groups.ownerGroups
 	modelLimitEnable := common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled)
@@ -284,10 +283,13 @@ func ListModels(c *gin.Context, modelType int) {
 		retailIDs, err = model.RetailSupplyIDs(groups.userGroup)
 		if err != nil {
 			c.JSON(503, gin.H{"error": gin.H{"message": i18n.T(c, i18n.MsgRetailSupplyUnavailable)}})
-			return
+			return nil, false
 		}
 	}
 	for _, modelName := range models {
+		if exact != "" && exact != modelName {
+			continue
+		}
 		guardedPrice := false
 		if c.GetBool("retail_request") {
 			quote, err := model.RetailQuote(c.GetInt("id"), c.GetInt("token_id"), modelName, 1, retailIDs)
@@ -337,7 +339,15 @@ func ListModels(c *gin.Context, modelType int) {
 		entry.MaxOutputTokens = retailMaxOutput[modelName]
 		userOpenAiModels = append(userOpenAiModels, entry)
 	}
+	return userOpenAiModels, true
+}
 
+// ListModels 按客户端协议返回当前凭据可用的模型，托管不可用时不能回退至旧组。
+func ListModels(c *gin.Context, modelType int) {
+	userOpenAiModels, ok := visibleModels(c, "")
+	if !ok {
+		return
+	}
 	switch modelType {
 	case constant.ChannelTypeAnthropic:
 		useranthropicModels := make([]dto.AnthropicModel, len(userOpenAiModels))
@@ -412,9 +422,21 @@ func EnabledListModels(c *gin.Context) {
 	})
 }
 
+// RetrieveModel 对零售请求沿用列表的分组、模型权限和报价检查，防止静态模型信息与实际可用目录不一致。
 func RetrieveModel(c *gin.Context, modelType int) {
 	modelId := c.Param("model")
-	if aiModel, ok := openAIModelsMap[modelId]; ok {
+	aiModel, ok := openAIModelsMap[modelId]
+	if c.GetBool("retail_request") {
+		entries, success := visibleModels(c, modelId)
+		if !success {
+			return
+		}
+		ok = len(entries) == 1 && entries[0].Id == modelId
+		if ok {
+			aiModel = entries[0]
+		}
+	}
+	if ok {
 		switch modelType {
 		case constant.ChannelTypeAnthropic:
 			c.JSON(200, dto.AnthropicModel{

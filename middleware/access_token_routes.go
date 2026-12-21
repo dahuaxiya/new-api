@@ -83,6 +83,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/retail/admin/pricing/official-sync":       accessTokenSessionRule,
 	"PUT /api/retail/admin/pricing/official-threshold":   accessTokenSessionRule,
 	"PUT /api/retail/admin/pricing/model-price":          accessTokenSessionRule,
+	"PUT /api/retail/admin/pricing/model-listing":        accessTokenSessionRule,
 	"POST /api/retail/admin/supplies/groups":             accessTokenSessionRule,
 	"POST /api/retail/admin/pricing/preview":             accessTokenSessionRule,
 	"POST /api/retail/admin/pricing/rates":               accessTokenSessionRule,

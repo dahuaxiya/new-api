@@ -79,6 +79,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
+import { GroupModelDialog } from './group-model-dialog'
 import { GroupOrderHandle } from './group-order-handle'
 import { RenameGroupButton } from './linked-group-names'
 import type { QuoteCoverage, ReviewHandler } from './quote-coverage'
@@ -273,6 +274,13 @@ function QuoteDetails(props: {
     check: t('Check routes and purchase rates'),
   }
   const label = `${t('Quotable')} ${formatNumber(quoted, locale)} / ${formatNumber(total, locale)}`
+  if (props.coverage.allWithdrawn) {
+    return (
+      <small className='text-muted-foreground block'>
+        {t('All models withdrawn')}
+      </small>
+    )
+  }
   if (!total) {
     return (
       <small className='text-destructive block'>
@@ -449,6 +457,7 @@ function DisableImpact(props: {
  */
 function ProductRows(props: {
   group: GroupRow
+  prices?: RetailPriceBook['models']
   coverage?: QuoteCoverage
   offers?: RetailCatalog['products'][number]['models']
   onReview?: DirectoryProps['onReview']
@@ -679,6 +688,17 @@ function ProductRows(props: {
             <TableCell className='gm-action' rowSpan={lines.length}>
               {product.public &&
                 product.binding_group &&
+                !product.withdrawn &&
+                props.version !== undefined && (
+                  <GroupModelDialog
+                    product={product}
+                    version={props.version}
+                    prices={props.prices ?? []}
+                    coverage={props.coverage}
+                  />
+                )}
+              {product.public &&
+                product.binding_group &&
                 !product.withdrawn && (
                   <Button
                     variant='ghost'
@@ -888,13 +908,15 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
       id: 'issues',
       label: t('Issues only'),
       ids: rows
-        .filter(([, r]) => !r.total || r.missing.length)
+        .filter(([, r]) => !r.allWithdrawn && (!r.total || r.missing.length))
         .map(([id]) => id),
     },
     {
       id: 'empty',
       label: t('No public quotes'),
-      ids: rows.filter(([, r]) => !r.quoted).map(([id]) => id),
+      ids: rows
+        .filter(([, r]) => !r.allWithdrawn && !r.quoted)
+        .map(([id]) => id),
     },
     {
       id: 'expired',
@@ -1259,6 +1281,7 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
                 <ProductRows
                   key={group.product.id}
                   group={group}
+                  prices={props.book?.models}
                   offers={
                     props.offers?.find((p) => p.id === group.product.id)?.models
                   }

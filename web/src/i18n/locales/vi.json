@@ -1,5 +1,13 @@
 {
   "translation": {
+    "All models withdrawn": "Đã gỡ tất cả mô hình",
+    "Empty reply": "Phản hồi trống",
+    "Relist models": "Đăng lại",
+    "Studio will send up to {{total}} requests, billed to your current account. No automatic retries.": "Studio sẽ gửi tối đa {{total}} yêu cầu và tính phí vào tài khoản hiện tại. Không tự động thử lại.",
+    "Tests use listed text models only.": "Chỉ kiểm tra mô hình văn bản đang được đăng.",
+    "Withdraw models": "Gỡ mô hình",
+    "Withdrawals only affect this group. Model sync cannot relist withdrawn models.": "Việc gỡ chỉ áp dụng cho nhóm này. Đồng bộ tự động sẽ không đăng lại mô hình đã gỡ.",
+    "Withdrawn": "Đã gỡ",
     "Usage costs": "Chi phí sử dụng",
     "Last hour": "1 giờ qua",
     "Last 6 hours": "6 giờ qua",

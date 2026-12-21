@@ -1,5 +1,13 @@
 {
   "translation": {
+    "All models withdrawn": "Tous les modèles sont retirés",
+    "Empty reply": "Réponse vide",
+    "Relist models": "Remettre en vente",
+    "Studio will send up to {{total}} requests, billed to your current account. No automatic retries.": "Studio enverra au maximum {{total}} requêtes facturées au compte actuel, sans nouvel essai automatique.",
+    "Tests use listed text models only.": "Seuls les modèles de texte en vente sont testés.",
+    "Withdraw models": "Retirer de la vente",
+    "Withdrawals only affect this group. Model sync cannot relist withdrawn models.": "Le retrait ne concerne que ce groupe. La synchronisation ne remettra pas les modèles retirés en vente.",
+    "Withdrawn": "Retiré de la vente",
     "Usage costs": "Coûts d’utilisation",
     "Last hour": "Dernière heure",
     "Last 6 hours": "6 dernières heures",

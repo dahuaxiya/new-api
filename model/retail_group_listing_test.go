@@ -9,8 +9,78 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/retailprice"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// TestRetailModelListingDatabases 验证单组批量下架的原子性、旧编辑器兼容、跨组隔离和独立恢复。
+func TestRetailModelListingDatabases(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := useVM2APIEnrollmentDatabase(t, dialect)
+			require.NoError(t, migrateDB())
+			config := filepath.Join(t.TempDir(), "retail.json")
+			require.NoError(t, os.WriteFile(config, []byte(`{"enabled":true,"group":"retail","supplies":[{"channel_id":101,"kind":"reseller"}]}`), 0600))
+			t.Setenv("RETAIL_RELAY_CONFIG", config)
+			raw, err := os.ReadFile("../pkg/retailprice/testdata/book.json")
+			require.NoError(t, err)
+			var book retailprice.Book
+			require.NoError(t, common.Unmarshal(raw, &book))
+			now := time.Now().Unix()
+			book.Models[0].VerifiedAt, book.Models[0].ValidUntil = now, now+86400
+			book.Rates[0].VerifiedAt, book.Rates[0].ValidUntil = now, now+3600
+			alias := book.Models[0]
+			alias.ID = "alias"
+			book.Models = append(book.Models, alias)
+			p := &book.Products[0]
+			p.Public, p.BindingGroup, p.UserGroups = true, "standard", nil
+			p.Routes[0].Models[alias.ID] = "gpt-4o"
+			second := *p
+			second.ID, second.BindingGroup = "second", "second"
+			book.Products = append(book.Products, second)
+			v, err := PublishRetailPriceBook(0, book, nil, 1)
+			require.NoError(t, err)
+			ctx := context.Background()
+			for _, ids := range [][]string{nil, {"alias", "unknown"}, {"alias", "alias"}} {
+				_, err = SaveRetailModelListing(ctx, v, 1, "standard", ids, true)
+				require.ErrorIs(t, err, retailprice.ErrConfig)
+			}
+			names := []string{"gpt-4o", "alias"}
+			next, err := SaveRetailModelListing(ctx, v, 1, "standard", names, true)
+			require.NoError(t, err)
+			require.Equal(t, v+1, next)
+			_, err = SaveRetailModelListing(ctx, v, 1, "standard", names, false)
+			require.ErrorIs(t, err, ErrRetailPriceConflict)
+			same, err := SaveRetailModelListing(ctx, next, 1, "standard", names, true)
+			require.NoError(t, err)
+			require.Equal(t, next, same)
+			// 旧编辑器缺少新字段，也不能通过整表导入撤销手动下架。
+			next, err = PublishRetailPriceBook(next, book, nil, 1)
+			require.NoError(t, err)
+			current, _, err := GetRetailPriceBook()
+			require.NoError(t, err)
+			assert.Equal(t, book.Models, current.Models)
+			assert.Equal(t, book.Products[0].Routes, current.Products[0].Routes)
+			standard := retailprice.KeyPolicy{GroupCurrent: true, ProductID: "standard"}
+			for _, id := range names {
+				_, err = current.MakeQuote(next, "default", standard, id, 1, []int{101}, now)
+				assert.ErrorIs(t, err, retailprice.ErrAccess)
+				_, err = current.MakeQuote(next, "default", retailprice.KeyPolicy{GroupCurrent: true, ProductID: "second"}, id, 1, []int{101}, now)
+				assert.NoError(t, err)
+			}
+			_, err = SaveRetailModelListing(ctx, next, 1, "standard", []string{"alias"}, false)
+			require.NoError(t, err)
+			current, next, err = GetRetailPriceBook()
+			require.NoError(t, err)
+			_, err = current.MakeQuote(next, "default", standard, "alias", 1, []int{101}, now)
+			assert.NoError(t, err)
+			assert.True(t, current.Products[0].ModelWithdrawn("gpt-4o"))
+			var original RetailPriceVersion
+			require.NoError(t, db.First(&original, "version = ?", v).Error)
+			assert.NotContains(t, original.Payload, "withdrawn_models")
+		})
+	}
+}
 
 // TestRetailGroupListingDatabases verifies versioned withdrawal, live Key counts and restoration without deleting history.
 func TestRetailGroupListingDatabases(t *testing.T) {

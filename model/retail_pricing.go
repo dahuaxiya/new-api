@@ -82,6 +82,57 @@ func SaveRetailModelTokenLimits(ctx context.Context, name string, expected int64
 	if name == "" || expected <= 0 || actorID <= 0 || input < 0 || output < 1 || output > 1000000 {
 		return 0, retailprice.ErrConfig
 	}
+	return editRetailAdmission(ctx, expected, actorID, func(book *retailprice.Book) (bool, error) {
+		i := slices.IndexFunc(book.Models, func(m retailprice.Model) bool { return m.ID == name })
+		if i < 0 || (book.Models[i].Kind != "" && book.Models[i].Kind != "text") {
+			return false, retailprice.ErrConfig
+		}
+		m := &book.Models[i]
+		if m.MaxInput == input && m.MaxOutput == output {
+			return false, nil
+		}
+		m.MaxInput, m.MaxOutput = input, output
+		return true, nil
+	})
+}
+
+// SaveRetailModelListing 在指定公开分组内批量调整模型准入。整批使用同一版本，任何无效选择都不落库。
+func SaveRetailModelListing(ctx context.Context, expected int64, actorID int, productID string, names []string, withdrawn bool) (int64, error) {
+	if expected <= 0 || actorID <= 0 || productID == "" || len(names) == 0 || len(names) > 500 {
+		return 0, retailprice.ErrConfig
+	}
+	return editRetailAdmission(ctx, expected, actorID, func(book *retailprice.Book) (bool, error) {
+		i := slices.IndexFunc(book.Products, func(p retailprice.Product) bool { return p.ID == productID })
+		if i < 0 || !book.Products[i].Public || book.Products[i].BindingGroup == "" || book.Products[i].Withdrawn {
+			return false, retailprice.ErrConfig
+		}
+		p := &book.Products[i]
+		seen := make(map[string]bool, len(names))
+		changed := false
+		for _, name := range names {
+			// 只允许操作路由中实际存在的公开名；不能按上游名误伤共享该映射的别名。
+			if seen[name] || !slices.ContainsFunc(p.Routes, func(r retailprice.Route) bool { return r.Models[name] != "" }) {
+				return false, retailprice.ErrConfig
+			}
+			seen[name] = true
+			if withdrawn == p.ModelWithdrawn(name) {
+				continue
+			}
+			changed = true
+			if withdrawn {
+				p.WithdrawnModels = append(p.WithdrawnModels, name)
+			} else {
+				// 只解除手动下架；上游缺失、过期和禁用线路继续由报价规则判定。
+				p.WithdrawnModels = slices.DeleteFunc(p.WithdrawnModels, func(id string) bool { return id == name })
+			}
+		}
+		slices.Sort(p.WithdrawnModels)
+		return changed, nil
+	})
+}
+
+// editRetailAdmission 在准入锁内修改当前快照，不依赖供货方可用，也不触发重新定价。无变化时保留版本。
+func editRetailAdmission(ctx context.Context, expected int64, actorID int, edit func(*retailprice.Book) (bool, error)) (int64, error) {
 	var version int64
 	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		state, err := lockRetailPriceState(tx)
@@ -95,16 +146,11 @@ func SaveRetailModelTokenLimits(ctx context.Context, name string, expected int64
 		if common.UnmarshalJsonStr(state.Payload, &book) != nil {
 			return retailprice.ErrConfig
 		}
-		i := slices.IndexFunc(book.Models, func(m retailprice.Model) bool { return m.ID == name })
-		if i < 0 || (book.Models[i].Kind != "" && book.Models[i].Kind != "text") {
-			return retailprice.ErrConfig
-		}
-		m := &book.Models[i]
 		version = state.Version
-		if m.MaxInput == input && m.MaxOutput == output {
-			return nil
+		changed, err := edit(&book)
+		if err != nil || !changed {
+			return err
 		}
-		m.MaxInput, m.MaxOutput = input, output
 		now := time.Now().Unix()
 		if err := book.Validate(now); err != nil {
 			return err
@@ -177,6 +223,7 @@ func PublishRetailPriceBook(expected int64, book retailprice.Book, ratesOnly []r
 			// 旧版整表编辑器可能不认识上下架字段；它不能意外恢复已下架分组。
 			for i := range book.Products {
 				book.Products[i].Withdrawn = false
+				book.Products[i].WithdrawnModels = nil
 				// 通用导入不是分组定价入口，旧版导出缺少该字段也必须保留已保存的倍率。
 				book.Products[i].FixedSaleMultiplier = ""
 				book.Products[i].FollowSaleMultiplier = ""
@@ -189,12 +236,13 @@ func PublishRetailPriceBook(expected int64, book retailprice.Book, ratesOnly []r
 				}
 			}
 			for _, prior := range current.Products {
-				if prior.Withdrawn {
+				if prior.Withdrawn || len(prior.WithdrawnModels) > 0 {
 					index := slices.IndexFunc(book.Products, func(p retailprice.Product) bool { return p.ID == prior.ID })
 					if index < 0 {
 						return retailprice.ErrConfig
 					}
-					book.Products[index].Withdrawn = true
+					book.Products[index].Withdrawn = prior.Withdrawn
+					book.Products[index].WithdrawnModels = prior.WithdrawnModels
 				}
 			}
 			// 排序独立保存，旧版价表编辑器和重新生成的草稿都不能重置管理员的排列。

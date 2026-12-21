@@ -1810,6 +1810,85 @@ func TestRetailModelTokenLimits(t *testing.T) {
 	require.NoError(t, err, "clearing the override restores the price-book input boundary")
 }
 
+// TestRetailModelListing 验证 root 和来源限制，以及零售 Key、模型详情和公开目录的即时一致性。
+func TestRetailModelListing(t *testing.T) {
+	user, identity := setupSecurityEnrollmentTest(t)
+	t.Setenv("SITE_MODE", "retail")
+	secure, cached := common.SessionCookieSecure, common.MemoryCacheEnabled
+	common.SessionCookieSecure, common.MemoryCacheEnabled = true, false
+	t.Cleanup(func() { common.SessionCookieSecure, common.MemoryCacheEnabled = secure, cached })
+	require.NoError(t, model.DB.AutoMigrate(&model.Model{}, &model.Token{}, &model.Channel{}, &model.Ability{}, &model.GPTHostingBinding{}, &model.RetailPriceState{}, &model.RetailPriceVersion{}, &model.RetailKeyPricePolicy{}))
+	config := filepath.Join(t.TempDir(), "retail.json")
+	require.NoError(t, os.WriteFile(config, []byte(`{"enabled":true,"group":"default","supplies":[{"channel_id":101,"kind":"reseller"}]}`), 0600))
+	t.Setenv("RETAIL_RELAY_CONFIG", config)
+	require.NoError(t, model.DB.Create(&model.Channel{Id: 101, Name: "synthetic", Type: 1, Status: 1, Group: "default", Models: "gpt-4o", Key: "test-only"}).Error)
+	require.NoError(t, model.DB.Create(&model.Ability{ChannelId: 101, Model: "gpt-4o", Group: "default", Enabled: true}).Error)
+	raw, err := os.ReadFile("../pkg/retailprice/testdata/book.json")
+	require.NoError(t, err)
+	var book retailprice.Book
+	require.NoError(t, common.Unmarshal(raw, &book))
+	now := time.Now().Unix()
+	book.Models[0].VerifiedAt, book.Models[0].ValidUntil = now, now+86400
+	book.Rates[0].VerifiedAt, book.Rates[0].ValidUntil = now, now+3600
+	book.Products[0].Public, book.Products[0].BindingGroup, book.Products[0].UserGroups = true, "standard", nil
+	_, err = model.PublishRetailPriceBook(0, book, nil, user.Id)
+	require.NoError(t, err)
+	token := model.Token{UserId: user.Id, Key: strings.Repeat("k", 48), Name: "owner", ServiceMode: model.TokenServiceRetail, Status: common.TokenStatusEnabled, ExpiredTime: -1}
+	require.NoError(t, model.DB.Create(&token).Error)
+	require.NoError(t, model.PutRetailKeyPolicy(user.Id, token.Id, 0, retailprice.KeyPolicy{ProductID: "standard", GroupCurrent: true}))
+	access, _, err := service.IssueAccessToken(identity)
+	require.NoError(t, err)
+	engine := gin.New()
+	const path = "/api/retail/admin/pricing/model-listing"
+	engine.PUT(path, middleware.RootAuth(), middleware.SessionCookieOriginGuard(), PutRetailModelListing)
+	update := func(origin string, withdrawn any, version int) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := common.Marshal(gin.H{"expected_version": version, "product_id": "standard", "models": []string{"gpt-4o"}, "withdrawn": withdrawn})
+		require.NoError(t, err)
+		r := httptest.NewRequest(http.MethodPut, "https://example.com"+path, bytes.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+access)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", origin)
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, r)
+		return w
+	}
+	const origin = "https://example.com"
+	require.Equal(t, http.StatusForbidden, update(origin, true, 1).Code)
+	require.NoError(t, model.DB.Model(user).Update("role", common.RoleRootUser).Error)
+	require.NoError(t, model.PublishUserAuthCache(user.Id))
+	require.Equal(t, http.StatusForbidden, update("https://other.example", true, 1).Code)
+	require.False(t, gjson.Get(update(origin, nil, 1).Body.String(), "success").Bool())
+	for i, withdrawn := range []bool{true, false} {
+		resp := update(origin, withdrawn, i+1)
+		require.True(t, gjson.Get(resp.Body.String(), "success").Bool(), resp.Body.String())
+		for _, endpoint := range []string{"/v1/models", "/v1/models/gpt-4o", "/api/retail/public/catalog"} {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodGet, endpoint, nil)
+			c.Set("retail_request", true)
+			c.Set("id", user.Id)
+			c.Set("token_id", token.Id)
+			field := "data.0.id"
+			switch endpoint {
+			case "/v1/models":
+				ListModels(c, constant.ChannelTypeOpenAI)
+			case "/v1/models/gpt-4o":
+				c.Params = gin.Params{{Key: "model", Value: "gpt-4o"}}
+				RetrieveModel(c, constant.ChannelTypeOpenAI)
+				field = "id"
+				if withdrawn {
+					require.Equal(t, "model_not_found", gjson.Get(w.Body.String(), "error.code").Str)
+				}
+			default:
+				GetPublicRetailCatalog(c)
+				field = "data.products.0.models.0.id"
+			}
+			require.Equal(t, !withdrawn, gjson.Get(w.Body.String(), field).Str == "gpt-4o", "%s: %s", endpoint, w.Body.String())
+		}
+	}
+}
+
 // TestRetailPricingManagement uses real login sessions to exercise root access, ownership, CSRF and version conflicts.
 func TestRetailPricingManagement(t *testing.T) {
 	user, identity := setupSecurityEnrollmentTest(t)
@@ -2635,6 +2714,23 @@ func TestRetailStudioDirectRequests(t *testing.T) {
 	require.Equal(t, 403, w.Code)
 	_, err = model.RetailStudioToken(user.Id, false)
 	require.Error(t, err, "untrusted requests cannot create wallet identities")
+	// 通过管理接口下架后，即便旧 Studio 页面仍保留该模型，也不能产生供应商调用或预扣。
+	changeListing := func(version int64, withdrawn bool) {
+		t.Helper()
+		body, err := common.Marshal(gin.H{"expected_version": version, "product_id": "standard", "models": []string{"gpt-4o"}, "withdrawn": withdrawn})
+		require.NoError(t, err)
+		resp := httptest.NewRecorder()
+		admin, _ := gin.CreateTestContext(resp)
+		admin.Set("id", user.Id)
+		admin.Request = httptest.NewRequest(http.MethodPut, "/api/retail/admin/pricing/model-listing", bytes.NewReader(body))
+		PutRetailModelListing(admin)
+		require.True(t, gjson.Get(resp.Body.String(), "success").Bool(), resp.Body.String())
+	}
+	changeListing(1, true)
+	w = send("/chat/completions", "standard", "https://example.com", chat)
+	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	require.Zero(t, hits.Load())
+	changeListing(2, false)
 	w = send("/chat/completions", "standard", "https://example.com", chat)
 	require.Equal(t, 200, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), "synthetic OK")

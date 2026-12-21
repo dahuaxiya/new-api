@@ -1,5 +1,12 @@
 {
   "translation": {
+    "All models withdrawn": "所有模型已下架",
+    "Empty reply": "回覆為空",
+    "Relist models": "重新上架",
+    "Studio will send up to {{total}} requests, billed to your current account. No automatic retries.": "Studio 最多發出 {{total}} 次請求，費用由目前帳號支付。失敗時不自動重試。",
+    "Tests use listed text models only.": "僅測試已上架的文字模型。",
+    "Withdraw models": "下架模型",
+    "Withdrawals only affect this group. Model sync cannot relist withdrawn models.": "下架只影響目前群組。自動同步不會重新上架已下架的模型。",
     "Usage costs": "實際使用成本",
     "Last hour": "近 1 小時",
     "Last 6 hours": "近 6 小時",

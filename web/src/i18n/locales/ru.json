@@ -1,5 +1,13 @@
 {
   "translation": {
+    "All models withdrawn": "Все модели сняты с продажи",
+    "Empty reply": "Пустой ответ",
+    "Relist models": "Вернуть в продажу",
+    "Studio will send up to {{total}} requests, billed to your current account. No automatic retries.": "Studio отправит до {{total}} запросов за счёт текущей учётной записи. Автоматических повторов не будет.",
+    "Tests use listed text models only.": "Тестируются только текстовые модели в продаже.",
+    "Withdraw models": "Снять с продажи",
+    "Withdrawals only affect this group. Model sync cannot relist withdrawn models.": "Снятие с продажи действует только в этой группе. Синхронизация не вернёт модели в продажу.",
+    "Withdrawn": "Снято с продажи",
     "Usage costs": "Стоимость использования",
     "Last hour": "Последний час",
     "Last 6 hours": "Последние 6 часов",

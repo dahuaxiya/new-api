@@ -92,6 +92,7 @@ export type RetailPriceBook = {
     icon?: string
     public?: boolean
     withdrawn?: boolean
+    withdrawn_models?: string[]
     binding_group?: string
     rate_source_channel_id?: number
     fixed_sale_multiplier?: string
@@ -501,6 +502,48 @@ export async function saveGroupDisplayOrder(version: number, ids: string[]) {
     group_display_order: ids,
   })
   requireServerSuccess(response.data)
+}
+
+/** 按确认时的价表版本提交单组模型，不回写渠道、采购价或同步开关。 */
+export async function saveModelListing(input: {
+  expected_version: number
+  product_id: string
+  models: string[]
+  withdrawn: boolean
+}): Promise<void> {
+  const response = await api.put(
+    '/api/retail/admin/pricing/model-listing',
+    input
+  )
+  requireServerSuccess(response.data)
+}
+
+/** 用当前管理员的 Studio 会话测试一次文本调用。已计费的请求不得在认证刷新时自动重放。 */
+export async function testGroupTextModel(
+  productId: string,
+  model: string,
+  maxOutput: number
+): Promise<boolean> {
+  const response = await api.post<{
+    choices?: { message?: { content?: unknown } }[]
+  }>(
+    '/api/retail/studio/chat/completions',
+    {
+      model,
+      messages: [{ role: 'user', content: 'Reply only with OK.' }],
+      max_tokens: Math.min(512, maxOutput),
+      stream: false,
+    },
+    {
+      timeout: 180000,
+      singleUseAuthorization: true,
+      skipErrorHandler: true,
+      headers: { 'X-Retail-Product': productId },
+    }
+  )
+  // 部分上游即使中途中断也会返回 200，必须有实际可见的文字。
+  const content = response.data?.choices?.[0]?.message?.content
+  return typeof content === 'string' && content.trim().length > 0
 }
 
 /** Preview the same server-side arithmetic that will enforce the published book. */

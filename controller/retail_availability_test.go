@@ -78,6 +78,9 @@ func TestProjectRetailAvailability(t *testing.T) {
 	require.Equal(t, "gpt-normal", rows[1].Group)
 	require.True(t, rows[1].Observed)
 	require.Equal(t, []string{"mixed", "success", "empty"}, rows[1].Short[:3])
+	// 同组另一商品只剩下架别名，不能继续把它的失败计入在售模型。
+	book.Products[1].WithdrawnModels = []string{"alias-2"}
+	require.Equal(t, "success", projectRetailAvailability(book, channels, snapshot)[1].Short[0])
 	require.Equal(t, "failure", rows[1].Day[0])
 	// 同一绑定出现两次仍只占一份权重，真正的零成功率和无分母须有不同表示。
 	short := rows[1].Metrics["90m"]

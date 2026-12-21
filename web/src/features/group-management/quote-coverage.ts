@@ -17,6 +17,7 @@ export type ReviewHandler = (
 ) => void
 
 export type QuoteCoverage = {
+  allWithdrawn?: boolean
   quoted: number
   total: number
   missing: { id: string; reason: 'expired' | 'paused' | 'check' }[]
@@ -60,6 +61,9 @@ export function quoteCoverage(
     const configured = new Set(
       product.routes.flatMap((r) => Object.keys(r.models))
     )
+    // 手动下架是预期行为，不能在报价诊断里误报为线路故障。
+    const hadRoutes = configured.size > 0
+    for (const id of product.withdrawn_models ?? []) configured.delete(id)
     // 报价必须属于当前商品。目录不完整或混入另一份配置时，禁止把未知状态渲染成零。
     if ([...quoted].some((id) => !configured.has(id))) return
     const missing: QuoteCoverage['missing'] = []
@@ -85,6 +89,7 @@ export function quoteCoverage(
       missing.push({ id, reason })
     }
     result.set(product.id, {
+      ...(hadRoutes && !configured.size && { allWithdrawn: true }),
       total: configured.size,
       quoted: quoted.size,
       missing,
