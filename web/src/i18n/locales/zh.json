@@ -1,10 +1,10 @@
 {
+  "translation": {
     "Missing from upstream catalog": "上游目录缺失，已暂停供货",
     "Upstream price unavailable": "上游报价不可用",
     "Upstream base price per second": "上游基价（每秒）",
     "New requests will use the upstream price per second for each resolution.": "新请求将按所选分辨率跟随上游每秒单价。",
     "Follow upstream time bands for text and per-second resolution prices for video. Each request keeps its quoted price.": "文本跟随上游分时价格，视频按分辨率跟随每秒单价。已提交的请求保留原报价。",
-  "translation": {
     "Test all listed text models": "一键测试在售文本模型",
     "Withdraw unavailable models": "下架失效模型",
     "Tests completed: {{done}} / {{total}}": "已测 {{done}} / {{total}}",

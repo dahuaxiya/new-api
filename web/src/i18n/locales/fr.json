@@ -1,10 +1,10 @@
 {
+  "translation": {
     "Missing from upstream catalog": "Absent du catalogue amont, offre suspendue",
     "Upstream price unavailable": "Tarif fournisseur indisponible",
     "Upstream base price per second": "Tarif de base par seconde",
     "New requests will use the upstream price per second for each resolution.": "Les nouvelles requêtes suivront le tarif par seconde selon la résolution.",
     "Follow upstream time bands for text and per-second resolution prices for video. Each request keeps its quoted price.": "Tarifs par plage horaire pour le texte et par seconde selon la résolution pour la vidéo. Le prix initial reste acquis.",
-  "translation": {
     "Test all listed text models": "Tester tous les modèles de texte en vente",
     "Withdraw unavailable models": "Retirer les modèles indisponibles",
     "Tests completed: {{done}} / {{total}}": "Tests terminés : {{done}} / {{total}}",

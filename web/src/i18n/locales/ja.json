@@ -1,10 +1,10 @@
 {
+  "translation": {
     "Missing from upstream catalog": "提供元の一覧にないため停止中",
     "Upstream price unavailable": "提供元の料金を取得できません",
     "Upstream base price per second": "提供元の基本料金（秒単位）",
     "New requests will use the upstream price per second for each resolution.": "新規リクエストは解像度別の秒単価に従います。",
     "Follow upstream time bands for text and per-second resolution prices for video. Each request keeps its quoted price.": "テキストは時間帯別、動画は解像度別の秒単価に連動します。受付済みの料金は変わりません。",
-  "translation": {
     "Test all listed text models": "提供中のテキストモデルを一括テスト",
     "Withdraw unavailable models": "利用できないモデルの提供を停止",
     "Tests completed: {{done}} / {{total}}": "テスト完了：{{done}} / {{total}}",
