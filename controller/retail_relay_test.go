@@ -1859,6 +1859,17 @@ func TestRetailModelListing(t *testing.T) {
 	require.NoError(t, model.PublishUserAuthCache(user.Id))
 	require.Equal(t, http.StatusForbidden, update("https://other.example", true, 1).Code)
 	require.False(t, gjson.Get(update(origin, nil, 1).Body.String(), "success").Bool())
+	t.Run("standby cannot write before the old price-book writer exits", func(t *testing.T) {
+		t.Setenv("RETAIL_SLOT", "green")
+		master := common.IsMasterNode
+		common.IsMasterNode = false
+		t.Cleanup(func() { common.IsMasterNode = master })
+		require.Equal(t, http.StatusServiceUnavailable, update(origin, true, 1).Code)
+		saved, version, err := model.GetRetailPriceBook()
+		require.NoError(t, err)
+		require.EqualValues(t, 1, version)
+		require.Empty(t, saved.Products[0].WithdrawnModels)
+	})
 	for i, withdrawn := range []bool{true, false} {
 		resp := update(origin, withdrawn, i+1)
 		require.True(t, gjson.Get(resp.Body.String(), "success").Bool(), resp.Body.String())

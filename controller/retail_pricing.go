@@ -3,6 +3,7 @@ package controller
 import (
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"time"
@@ -173,6 +174,7 @@ func retailDisplayIDs(book retailprice.Book) []string {
 }
 
 // PutRetailModelListing 仅允许 root 显式指定上下架方向，避免缺字段时默认重新开售。
+// @param c 已通过 root 权限和请求来源校验的上下文；蓝绿交接完成前不允许写入。
 func PutRetailModelListing(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 	var input struct {
@@ -183,6 +185,11 @@ func PutRetailModelListing(c *gin.Context) {
 	}
 	if !common.IsRetailSite() || c.ShouldBindJSON(&input) != nil || input.Withdrawn == nil {
 		retailPricingManagementError(c, retailprice.ErrConfig)
+		return
+	}
+	// 切流后、任务交接前，旧实例可以同步价表且无法保留新字段。等旧进程退出再写入。
+	if os.Getenv("RETAIL_SLOT") != "" && !common.OwnsScheduledTasks() {
+		common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Please try again later."))
 		return
 	}
 	version, err := model.SaveRetailModelListing(c.Request.Context(), input.ExpectedVersion, c.GetInt("id"), input.ProductID, input.Models, *input.Withdrawn)
