@@ -100,6 +100,11 @@ func (b *Book) ApplyModelList(binding GroupBinding, upstream []string, mapping m
 		route.Models[name] = name
 	}
 	for public, target := range route.Models {
+		// 跟价视频由独立的插件合同判断供货，不能把通用目录省略的异步任务记为失联。
+		// 不在此新增能力；缺失、过期或改绑的合同仍由实时选路拒绝。
+		if rule, ok := b.XingTariffs[p.ID][public]; ok && IsXingVideo(public) && rule.Channel == binding.ChannelID && rule.Group == binding.UpstreamGroup && rule.Model == target {
+			continue
+		}
 		if present[target] {
 			abilities = append(abilities, public)
 			continue

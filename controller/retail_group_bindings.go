@@ -91,6 +91,7 @@ func GetRetailGroupBindings(c *gin.Context) {
 }
 
 type retailTariffChoice struct {
+	Video       bool   `json:"video,omitempty"`
 	Product     string `json:"product"`
 	ProductName string `json:"product_name"`
 	Model       string `json:"model"`
@@ -105,8 +106,8 @@ func retailTariffChoices(book retailprice.Book) []retailTariffChoice {
 		for _, m := range book.Models {
 			rule, on := book.XingTariffs[p.ID][m.ID]
 			_, _, _, ok := book.XingTarget(p, m.ID)
-			if on || (ok && len(m.Tiers) == 1 && (m.Kind == "" || m.Kind == "text")) {
-				choices = append(choices, retailTariffChoice{Product: p.ID, ProductName: p.Name, Model: m.ID, Enabled: on, Checked: rule.Checked})
+			if on || (ok && m.SupportsXingTariff()) {
+				choices = append(choices, retailTariffChoice{Video: m.Kind == "video", Product: p.ID, ProductName: p.Name, Model: m.ID, Enabled: on, Checked: rule.Checked})
 			}
 		}
 	}

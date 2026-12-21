@@ -646,3 +646,46 @@ func TestStandingManualRate(t *testing.T) {
 	rate.UntilChanged = false
 	require.Error(t, book.Validate(dayEight))
 }
+
+// TestGrokVideoRecovery 复现旧基价过期且通用目录连续缺失的线上组合，并检查报价隔离与失效边界。
+func TestGrokVideoRecovery(t *testing.T) {
+	const name = "grok-imagine-video"
+	const group = "Grok-Ultra"
+	b, _ := fixture(t)
+	now := time.Now().Unix()
+	m := retailprice.Model{ID: name, OfficialModel: name, Kind: "video", PriceMode: "manual", Source: retailprice.XingPricingURL, Currency: "USD", VerifiedAt: now - 100, ValidUntil: now - 1, Video: &retailprice.VideoTariff{MaxDuration: 15, Prices: map[string]string{"480p": "0.09", "720p": "0.11"}}}
+	b.Models = []retailprice.Model{m}
+	p := &b.Products[0]
+	p.Public = true
+	p.BindingGroup = "grok-ultra"
+	p.RateSourceChannelID = 101
+	p.Routes[0].Models = map[string]string{name: name}
+	bind := retailprice.GroupBinding{LocalGroup: p.BindingGroup, UpstreamGroup: group, ChannelID: 101, FollowModels: true}
+	b.GroupBindings = []retailprice.GroupBinding{bind}
+	b.RateSiteByChannel = map[int]int{101: 1}
+	const url = "https://aixingxing.pro/api/public/rates"
+	b.SiteFeeds = map[int]retailprice.SiteRateFeed{1: {URL: url, Snapshot: &retailprice.PublicRateSnapshot{Source: url, UpdatedAt: now, FetchedAt: now, Groups: []retailprice.PublicRate{{Group: group, Multiplier: "1.2"}}}}}
+	b.ModelSync = map[string]retailprice.ModelSyncState{bind.SyncID(): {Paused: []string{name}, Missing: []string{name}}}
+	key := retailprice.KeyPolicy{GroupCurrent: true, ProductID: p.ID}
+	spec := retailprice.VideoRequest{Duration: 5, Resolution: "720p", AspectRatio: "16:9"}
+	_, err := b.MakeVideoQuote(1, "default", key, name, spec, []int{101}, now)
+	require.ErrorIs(t, err, retailprice.ErrExpired)
+	rule := retailprice.XingTariff{Group: group, Model: name, Channel: 101, Checked: now, VideoPrices: map[string]string{"480p": "0.1", "720p": "0.12", "1080p": "0.15"}}
+	b.XingTariffs = map[string]map[string]retailprice.XingTariff{p.ID: {name: rule}}
+	q, err := b.MakeVideoQuote(2, "default", key, name, spec, []int{101}, now)
+	require.NoError(t, err)
+	require.Equal(t, "0.9", q.ReservedCNY)
+	require.Equal(t, "0.11", m.Video.Prices["720p"])
+	b.ApplyModelList(bind, []string{"grok-imagine-image"}, nil, now)
+	require.Empty(t, b.ModelSync[bind.SyncID()].Paused)
+	_, tariff, err := b.MakeCatalogQuote(2, "default", key, m, []int{101}, now)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"480p": "0.15", "720p": "0.18"}, tariff.Prices)
+	rule.VideoPrices["720p"] = "0.2"
+	require.Equal(t, "0.18", q.VideoUnitCNY)
+	_, err = b.MakeVideoQuote(2, "default", key, name, spec, []int{101}, now+retailprice.XingTariffTTL)
+	require.ErrorIs(t, err, retailprice.ErrExpired)
+	p.WithdrawnModels = []string{name}
+	_, err = b.MakeVideoQuote(2, "default", key, name, spec, []int{101}, now)
+	require.ErrorIs(t, err, retailprice.ErrAccess)
+}

@@ -20,7 +20,11 @@ export type QuoteCoverage = {
   allWithdrawn?: boolean
   quoted: number
   total: number
-  missing: { id: string; reason: 'expired' | 'paused' | 'check' }[]
+  missing: {
+    id: string
+    reason: 'expired' | 'paused' | 'check' | 'tariff'
+    alsoPaused?: boolean
+  }[]
 }
 
 /** 用广场实际报价核对路由配置，只解释可从同版快照确定的缺价原因。
@@ -70,13 +74,14 @@ export function quoteCoverage(
     for (const id of [...configured].sort()) {
       if (quoted.has(id)) continue
       const expiry = prices.get(id)
+      const tariff = book.xing_model_tariffs?.[product.id]?.[id]
+      const now = catalog.server_time ?? state.server_time
       // 分时跟价可能覆盖基础有效期。只有所有候选都明确暂停，才能将整项归因为同步暂停。
-      const expired =
-        expiry !== undefined &&
-        expiry <= (catalog.server_time ?? state.server_time) &&
-        !book.xing_model_tariffs?.[product.id]?.[id]
+      const expired = expiry !== undefined && expiry <= now && !tariff
       const candidates = product.routes.filter((r) => r.models[id])
+      // 视频跟价以 xAI 合同为准，启用后旧目录暂停记录不再阻断。
       const paused =
+        !tariff?.video_prices &&
         candidates.length > 0 &&
         candidates.every((r) =>
           pauses
@@ -84,9 +89,18 @@ export function quoteCoverage(
             ?.has(r.models[id])
         )
       let reason: QuoteCoverage['missing'][number]['reason'] = 'check'
-      if (expired) reason = 'expired'
+      if (
+        tariff?.checked !== undefined &&
+        (!tariff.checked || now - tariff.checked >= 900)
+      ) {
+        reason = 'tariff'
+      } else if (expired) reason = 'expired'
       else if (paused) reason = 'paused'
-      missing.push({ id, reason })
+      missing.push({
+        id,
+        reason,
+        ...(paused && reason !== 'paused' && { alsoPaused: true }),
+      })
     }
     result.set(product.id, {
       ...(hadRoutes && !configured.size && { allWithdrawn: true }),

@@ -60,7 +60,8 @@ func cloneXingTariffs(src map[string]map[string]retailprice.XingTariff) map[stri
 func sameXingTariffs(a, b map[string]map[string]retailprice.XingTariff) bool {
 	return maps.EqualFunc(a, b, func(x, y map[string]retailprice.XingTariff) bool {
 		return maps.EqualFunc(x, y, func(s, t retailprice.XingTariff) bool {
-			return s.Channel == t.Channel && s.Group == t.Group && s.Model == t.Model && s.Peak == t.Peak && s.OffPeak == t.OffPeak && s.Hours == t.Hours && (s.Checked == 0) == (t.Checked == 0) && slices.Equal(s.Holidays, t.Holidays)
+			// 分辨率单价改变必须发布新版；仅延长核验时间不应打断表单。
+			return maps.Equal(s.VideoPrices, t.VideoPrices) && s.Channel == t.Channel && s.Group == t.Group && s.Model == t.Model && s.Peak == t.Peak && s.OffPeak == t.OffPeak && s.Hours == t.Hours && (s.Checked == 0) == (t.Checked == 0) && slices.Equal(s.Holidays, t.Holidays)
 		})
 	})
 }

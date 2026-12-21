@@ -118,3 +118,35 @@ it('does not report outages on missing, stale or disabled catalogs', () => {
   expect(quoteCoverage(state, { ...catalog, enabled: false })).toBeUndefined()
   expect(quoteCoverage(state, { ...catalog, products: [] })).toBeUndefined()
 })
+
+/** 上游目录和手工基价可同时失效；跟价开启后只报告实际阻断新请求的合同问题。 */
+it('reports both local blocks and uses the supplier status after enrollment', () => {
+  const { state, catalog } = example()
+  state.book.model_sync = { '3:local': { paused: ['old'] } }
+  const empty = {
+    input: '',
+    output: '',
+    cache_read: '',
+    cache_write: '',
+    cache_write_1h: '',
+  }
+  expect(quoteCoverage(state, catalog)?.get('p')?.missing).toContainEqual({
+    id: 'old',
+    reason: 'expired',
+    alsoPaused: true,
+  })
+  state.book.xing_model_tariffs = {
+    p: {
+      old: {
+        peak: empty,
+        off_peak: empty,
+        checked: 0,
+        video_prices: { '480p': '0.1' },
+      },
+    },
+  }
+  expect(quoteCoverage(state, catalog)?.get('p')?.missing).toContainEqual({
+    id: 'old',
+    reason: 'tariff',
+  })
+})

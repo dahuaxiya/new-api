@@ -1,4 +1,9 @@
 {
+    "Missing from upstream catalog": "Tạm dừng do thiếu trong danh mục nguồn",
+    "Upstream price unavailable": "Không có giá từ nhà cung cấp",
+    "Upstream base price per second": "Giá gốc mỗi giây",
+    "New requests will use the upstream price per second for each resolution.": "Yêu cầu mới sẽ theo giá mỗi giây của từng độ phân giải.",
+    "Follow upstream time bands for text and per-second resolution prices for video. Each request keeps its quoted price.": "Văn bản tính theo khung giờ, video theo giá mỗi giây của từng độ phân giải. Yêu cầu đã gửi giữ nguyên giá.",
   "translation": {
     "Test all listed text models": "Kiểm thử tất cả mô hình văn bản đang bán",
     "Withdraw unavailable models": "Ngừng bán các mô hình không khả dụng",

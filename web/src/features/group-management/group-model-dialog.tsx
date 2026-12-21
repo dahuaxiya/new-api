@@ -111,9 +111,7 @@ function ModelList({ product, prices, version, coverage }: Props) {
   })
   const busy = testing || save.isPending
   const off = new Set(product.withdrawn_models)
-  const missing = new Map(
-    coverage?.missing.map((item) => [item.id, item.reason])
-  )
+  const missing = new Map(coverage?.missing.map((item) => [item.id, item]))
   const limits = new Map(
     prices
       .filter((m) => !m.kind || m.kind === 'text')
@@ -339,9 +337,11 @@ function ModelList({ product, prices, version, coverage }: Props) {
             const withdrawn = off.has(id)
             const action = withdrawn ? 'relist' : 'withdraw'
             const result = results.get(id)
-            const reason = missing.get(id)
+            const problem = missing.get(id)
+            const reason = problem?.reason
             let quote = t('No public quotes')
-            if (reason === 'paused') quote = t('Paused by model sync')
+            if (reason === 'paused') quote = t('Missing from upstream catalog')
+            if (reason === 'tariff') quote = t('Upstream price unavailable')
             if (reason === 'expired') quote = t('Base price expired')
             return (
               <TableRow
@@ -379,6 +379,9 @@ function ModelList({ product, prices, version, coverage }: Props) {
                   {!withdrawn && reason && (
                     <div className='text-destructive max-w-32 text-xs whitespace-normal'>
                       {quote}
+                      {problem?.alsoPaused && (
+                        <div>{t('Missing from upstream catalog')}</div>
+                      )}
                     </div>
                   )}
                 </TableCell>

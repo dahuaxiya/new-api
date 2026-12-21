@@ -61,7 +61,15 @@ export type RetailPriceBook = {
   model_sync?: RetailBindingState['model_sync']
   xing_model_tariffs?: Record<
     string,
-    Record<string, { peak: RetailPrices; off_peak: RetailPrices }>
+    Record<
+      string,
+      {
+        peak: RetailPrices
+        off_peak: RetailPrices
+        checked?: number
+        video_prices?: Record<string, string>
+      }
+    >
   >
   site_group_rates?: Record<number, Record<string, string>>
   group_bindings?: RetailGroupBinding[]
@@ -272,6 +280,7 @@ export async function saveRetailSiteFeed(
 }
 
 export type ModelTariffChoice = {
+  video?: boolean
   product: string
   product_name: string
   model: string

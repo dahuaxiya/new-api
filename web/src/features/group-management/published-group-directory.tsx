@@ -270,7 +270,8 @@ function QuoteDetails(props: {
   const { product } = props
   const reasons = {
     expired: t('Base price expired'),
-    paused: t('Paused by model sync'),
+    paused: t('Missing from upstream catalog'),
+    tariff: t('Upstream price unavailable'),
     check: t('Check routes and purchase rates'),
   }
   const label = `${t('Quotable')} ${formatNumber(quoted, locale)} / ${formatNumber(total, locale)}`
@@ -296,6 +297,7 @@ function QuoteDetails(props: {
           id: offer.id,
           offer,
           reason: undefined,
+          alsoPaused: undefined,
         })),
       ]
     : []
@@ -327,13 +329,14 @@ function QuoteDetails(props: {
           {product.name} · {t('Quotable / configured')}
         </strong>
         <ul className='max-h-[min(64vh,36rem)] divide-y overflow-y-auto overscroll-contain'>
-          {rows.map(({ id, offer, reason }) => {
+          {rows.map(({ id, offer, reason, alsoPaused }) => {
             const routes = product.routes.filter((r) =>
               Object.hasOwn(r.models, id)
             )
             // 线路缺价不一定有同步绑定。只有明确暂停的模型才直接定位同步表单。
             const actions = {
               expired: { section: 'pricing', action: t('Automatic pricing') },
+              tariff: { section: 'pricing', action: t('Automatic pricing') },
               paused: { section: 'routes', action: t('Sync bindings') },
               check: { section: 'supply', action: t('Supply routes') },
             } as const
@@ -344,7 +347,10 @@ function QuoteDetails(props: {
                   <div className='min-w-0 space-y-1 wrap-anywhere'>
                     <b className='text-sm'>{id}</b>
                     {reason && (
-                      <div className='text-destructive'>{reasons[reason]}</div>
+                      <div className='text-destructive'>
+                        {reasons[reason]}
+                        {alsoPaused && <div>{reasons.paused}</div>}
+                      </div>
                     )}
                     {routes.map((route) => (
                       <div
@@ -929,7 +935,9 @@ export function PublishedGroupDirectory(props: DirectoryProps) {
       id: 'paused',
       label: t('Paused by model sync'),
       ids: rows
-        .filter(([, r]) => r.missing.some((m) => m.reason === 'paused'))
+        .filter(([, r]) =>
+          r.missing.some((m) => m.reason === 'paused' || m.alsoPaused)
+        )
         .map(([id]) => id),
     },
     {

@@ -9,15 +9,23 @@ import (
 	"github.com/gin-gonic/gin"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"time"
 )
 
+type xingVariant struct {
+	Plugin string `json:"plugin_key"`
+	Mode   string `json:"billing_mode"`
+	Expr   string `json:"billing_expr"`
+}
+
 type xingRow struct {
-	Name   string   `json:"model_name"`
-	Groups []string `json:"enable_groups"`
-	Mode   string   `json:"billing_mode"`
-	Expr   string   `json:"billing_expr"`
+	Variants []xingVariant `json:"billing_plugin_variants"`
+	Name     string        `json:"model_name"`
+	Groups   []string      `json:"enable_groups"`
+	Mode     string        `json:"billing_mode"`
+	Expr     string        `json:"billing_expr"`
 }
 
 // readXingCatalog reads the fixed public feed without credentials; oversized, redirected or incomplete responses cannot authorize prices.
@@ -50,7 +58,7 @@ func readXingCatalog(ctx context.Context) ([]xingRow, error) {
 	return data.Rows, nil
 }
 
-// matchXingRule rejects ambiguous group/model pairs rather than inferring prices from fallback ratios.
+// matchXingRule 只接受组内唯一的模型合同。视频由 xAI 插件报价，不能回退到文本倍率。
 func matchXingRule(rows []xingRow, ch int, group, name string, now int64) (retailprice.XingTariff, error) {
 	var out retailprice.XingTariff
 	found := false
@@ -58,10 +66,22 @@ func matchXingRule(rows []xingRow, ch int, group, name string, now int64) (retai
 		if r.Name != name || !slices.Contains(r.Groups, group) {
 			continue
 		}
-		if found || r.Mode != "tiered_expr" {
+		if found {
 			return out, retailprice.ErrConfig
 		}
-		s, e := retailprice.ParseXingTariff(r.Expr)
+		var s retailprice.XingTariff
+		var e error
+		if retailprice.IsXingVideo(name) {
+			// 同时存在多份合同无法确定实际计费路径，暂停该项，等待上游规则明确。
+			if group != "Grok-Ultra" || r.Mode != "" || r.Expr != "" || len(r.Variants) != 1 || r.Variants[0].Plugin != "xai" || r.Variants[0].Mode != "tiered_expr" {
+				return out, retailprice.ErrConfig
+			}
+			s, e = retailprice.ParseXingVideoTariff(r.Variants[0].Expr)
+		} else if r.Mode == "tiered_expr" {
+			s, e = retailprice.ParseXingTariff(r.Expr)
+		} else {
+			return out, retailprice.ErrConfig
+		}
 		if e != nil {
 			return out, e
 		}
@@ -88,6 +108,11 @@ func PutRetailXingTariff(c *gin.Context) {
 		retailPricingManagementError(c, retailprice.ErrConfig)
 		return
 	}
+	// 旧版任务会按旧结构重写价格快照，必须等旧实例退出才能写入视频秒价字段。
+	if retailprice.IsXingVideo(in.Model) && os.Getenv("RETAIL_SLOT") != "" && !common.OwnsScheduledTasks() {
+		common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Please try again later."))
+		return
+	}
 	ctx := c.Request.Context()
 	b, v, err := model.GetQuotableRetailPriceBook()
 	if err == nil && v != *in.Version {
@@ -99,7 +124,7 @@ func PutRetailXingTariff(c *gin.Context) {
 		} else {
 			idx := slices.IndexFunc(b.Products, func(p retailprice.Product) bool { return p.ID == in.Product })
 			mi := slices.IndexFunc(b.Models, func(m retailprice.Model) bool {
-				return m.ID == in.Model && len(m.Tiers) == 1 && (m.Kind == "" || m.Kind == "text")
+				return m.ID == in.Model && m.SupportsXingTariff()
 			})
 			if idx < 0 || mi < 0 {
 				err = retailprice.ErrConfig

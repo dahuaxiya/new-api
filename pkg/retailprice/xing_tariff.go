@@ -13,14 +13,15 @@ const XingTariffTTL = 15 * 60
 
 // XingTariff is a verified, group-specific contract. Historical books omit this opt-in overlay.
 type XingTariff struct {
-	Peak     Prices   `json:"peak"`
-	OffPeak  Prices   `json:"off_peak"`
-	Hours    [4]int   `json:"hours"`
-	Holidays [][3]int `json:"holidays,omitempty"`
-	Channel  int      `json:"channel"`
-	Group    string   `json:"group"`
-	Model    string   `json:"model"`
-	Checked  int64    `json:"checked"`
+	VideoPrices map[string]string `json:"video_prices,omitempty"`
+	Peak        Prices            `json:"peak"`
+	OffPeak     Prices            `json:"off_peak"`
+	Hours       [4]int            `json:"hours"`
+	Holidays    [][3]int          `json:"holidays,omitempty"`
+	Channel     int               `json:"channel"`
+	Group       string            `json:"group"`
+	Model       string            `json:"model"`
+	Checked     int64             `json:"checked"`
 }
 
 // Only the supplier's documented calendar and linear token leaves are treated as data.
@@ -87,14 +88,50 @@ func ParseXingTariff(expression string) (XingTariff, error) {
 	return out, nil
 }
 
+// IsXingVideo 限定已接入工作台的异步视频协议，不把同前缀的新型号自动纳入计费。
+func IsXingVideo(name string) bool {
+	return name == "grok-imagine-video" || name == "grok-imagine-video-1.5"
+}
+
+// 只允许已确认的分辨率和秒数表达式。插件增加音频、图片等独立收费项时必须重新核价。
+var videoExpression = regexp.MustCompile(`^u\("resolution"\) == "1080p" \? tier\("1080p", ` + money + ` \* u\("seconds"\)\) : u\("resolution"\) == "720p" \? tier\("720p", ` + money + ` \* u\("seconds"\)\) : tier\("480p", ` + money + ` \* u\("seconds"\)\)$`)
+
+// ParseXingVideoTariff 只提取固定结构中的十进制单价，绝不执行供应商提供的表达式。
+func ParseXingVideoTariff(expression string) (XingTariff, error) {
+	if len(expression) > 1024 {
+		return XingTariff{}, ErrConfig
+	}
+	match := videoExpression.FindStringSubmatch(expression)
+	if match == nil {
+		return XingTariff{}, ErrConfig
+	}
+	prices := map[string]string{}
+	for i, resolution := range []string{"1080p", "720p", "480p"} {
+		price, err := Amount(match[i+1])
+		if err != nil || !price.IsPositive() {
+			return XingTariff{}, ErrConfig
+		}
+		prices[resolution] = price.String()
+	}
+	return XingTariff{VideoPrices: prices}, nil
+}
+
+// SupportsXingTariff 校验本地定价类型，防止别名或误配的文本模型误用按秒合同。
+func (m Model) SupportsXingTariff() bool {
+	if IsXingVideo(m.ID) {
+		return m.Kind == "video" && m.OfficialModel == m.ID && m.Video != nil
+	}
+	return len(m.Tiers) == 1 && (m.Kind == "" || m.Kind == "text")
+}
+
 // XingTarget returns the single priced route; do not accidentally apply one supplier's price to a backup.
 func (b Book) XingTarget(p Product, name string) (int, string, string, bool) {
-	if name != "deepseek-flash" && name != "deepseek-v4.1-flash" && name != "deepseek-v4-pro" {
+	if !IsXingVideo(name) && name != "deepseek-flash" && name != "deepseek-v4.1-flash" && name != "deepseek-v4-pro" {
 		return 0, "", "", false
 	}
 	ch := p.RateSourceChannelID
 	bind := b.Binding(p.BindingGroup, ch)
-	if bind == nil || ch <= 0 || b.UnavailableRateChannels[ch] {
+	if bind == nil || (IsXingVideo(name) && bind.UpstreamGroup != "Grok-Ultra") || ch <= 0 || b.UnavailableRateChannels[ch] {
 		return 0, "", "", false
 	}
 	// 历史全站倍率不能证明渠道归属；只有绑定到星行站点的渠道可以采用这份基价。
@@ -109,10 +146,27 @@ func (b Book) XingTarget(p Product, name string) (int, string, string, bool) {
 	return 0, "", "", false
 }
 
-// Effective freezes the active calendar branch into an ordinary model copy; settlement never consults wall time.
+// Effective 把有效的上游合同冻结为独立报价，续期和改价不能改变在途订单。
 func (s XingTariff) Effective(m Model, now int64) (Model, error) {
-	if s.Checked <= 0 || s.Checked > now+30 || now >= s.Checked+XingTariffTTL || len(m.Tiers) != 1 || (m.Kind != "" && m.Kind != "text") {
+	if s.Checked <= 0 || s.Checked > now+30 || now >= s.Checked+XingTariffTTL || !m.SupportsXingTariff() {
 		return m, ErrExpired
+	}
+	if m.Kind == "video" {
+		if s.Model != m.ID || s.Group != "Grok-Ultra" {
+			return m, ErrConfig
+		}
+		// 两款上游价格表达式相同，但老版不支持 1080p。只更新本地登记过的规格，保留时长限制。
+		video := &VideoTariff{MaxDuration: m.Video.MaxDuration, Prices: map[string]string{}}
+		for resolution := range m.Video.Prices {
+			price, err := Amount(s.VideoPrices[resolution])
+			if err != nil || !price.IsPositive() {
+				return m, ErrConfig
+			}
+			video.Prices[resolution] = price.String()
+		}
+		m.Video = video
+		m.Source, m.Currency, m.VerifiedAt, m.ValidUntil = XingPricingURL, "USD", s.Checked, s.Checked+XingTariffTTL
+		return m, nil
 	}
 	prices := s.OffPeak
 	if s.isPeak(now) {

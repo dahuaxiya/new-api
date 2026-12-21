@@ -78,3 +78,16 @@ func TestXingTariffPublication(t *testing.T) {
 	_, e = WriteXingTariffs(ctx, v, 0, updates, "", "")
 	require.ErrorIs(t, e, retailprice.ErrConfig)
 }
+
+// TestVideoTariffRevision 续期可复用原价表版本，单个分辨率调价或合同失效必须改变版本。
+func TestVideoTariffRevision(t *testing.T) {
+	old := map[string]map[string]retailprice.XingTariff{"video": {"grok-imagine-video": {Checked: 100, VideoPrices: map[string]string{"480p": "0.1"}}}}
+	next := cloneXingTariffs(old)
+	rule := next["video"]["grok-imagine-video"]
+	rule.Checked = 200
+	next["video"]["grok-imagine-video"] = rule
+	require.True(t, sameXingTariffs(old, next))
+	rule.VideoPrices = map[string]string{"480p": "0.12"}
+	next["video"]["grok-imagine-video"] = rule
+	require.False(t, sameXingTariffs(old, next))
+}

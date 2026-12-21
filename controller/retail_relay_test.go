@@ -1813,6 +1813,9 @@ func TestRetailModelTokenLimits(t *testing.T) {
 // TestRetailModelListing 验证 root 和来源限制，以及零售 Key、模型详情和公开目录的即时一致性。
 func TestRetailModelListing(t *testing.T) {
 	user, identity := setupSecurityEnrollmentTest(t)
+	// 独立运行时测试库跳过了 InitDB。初始化方言列名，否则查询能力表时 group 列为空，会误报上架失败。
+	t.Setenv("LOG_SQL_DSN", "")
+	require.NoError(t, model.InitLogDB())
 	t.Setenv("SITE_MODE", "retail")
 	secure, cached := common.SessionCookieSecure, common.MemoryCacheEnabled
 	common.SessionCookieSecure, common.MemoryCacheEnabled = true, false

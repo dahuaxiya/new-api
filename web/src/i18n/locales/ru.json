@@ -1,4 +1,9 @@
 {
+    "Missing from upstream catalog": "Нет в каталоге поставщика, поставка приостановлена",
+    "Upstream price unavailable": "Цена поставщика недоступна",
+    "Upstream base price per second": "Базовая цена за секунду",
+    "New requests will use the upstream price per second for each resolution.": "Новые запросы используют цену поставщика за секунду для выбранного разрешения.",
+    "Follow upstream time bands for text and per-second resolution prices for video. Each request keeps its quoted price.": "Текст тарифицируется по времени суток, видео — за секунду по разрешению. Цена принятого запроса фиксируется.",
   "translation": {
     "Test all listed text models": "Проверить все доступные текстовые модели",
     "Withdraw unavailable models": "Снять недоступные модели с продажи",

@@ -1370,7 +1370,7 @@ export function ModelTariffs({
         <h3 className='font-medium'>{t('Follow upstream model prices')}</h3>
         <p className='text-muted-foreground text-sm'>
           {t(
-            'Use Xingxing peak and off-peak prices with the group margin. Each request keeps its quoted price.'
+            'Follow upstream time bands for text and per-second resolution prices for video. Each request keeps its quoted price.'
           )}
         </p>
       </div>
@@ -1386,7 +1386,15 @@ export function ModelTariffs({
                 {row.product_name || row.product}
               </span>
               <p className='text-sm break-all'>{row.model}</p>
-              {row.enabled && tariff && (
+              {row.enabled && row.video && tariff?.video_prices && (
+                <p className='text-muted-foreground text-xs tabular-nums'>
+                  {t('Upstream base price per second')} ·{' '}
+                  {Object.entries(tariff.video_prices)
+                    .map(([resolution, price]) => `${resolution} $${price}`)
+                    .join(' · ')}
+                </p>
+              )}
+              {row.enabled && !row.video && tariff && (
                 <p className='text-muted-foreground text-xs tabular-nums'>
                   {t('Upstream base price · input / output per 1M tokens')} ·{' '}
                   {t('Peak hours')} ${tariff.peak.input} / ${tariff.peak.output}{' '}
@@ -1427,9 +1435,16 @@ export function ModelTariffs({
             {selected &&
               selected.version !== state.version &&
               t('Prices changed. Reopen to review.')}
-            {selected?.enabled
-              ? t('New requests will use the local price book.')
-              : t('New requests will use the upstream time-based price.')}
+            {selected?.enabled &&
+              t('New requests will use the local price book.')}
+            {!selected?.enabled &&
+              selected?.video &&
+              t(
+                'New requests will use the upstream price per second for each resolution.'
+              )}
+            {!selected?.enabled &&
+              !selected?.video &&
+              t('New requests will use the upstream time-based price.')}
           </>
         }
         confirmText={t('Confirm save')}

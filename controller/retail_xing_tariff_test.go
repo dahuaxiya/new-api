@@ -24,3 +24,18 @@ func TestMatchXingRule(t *testing.T) {
 	_, err = matchXingRule([]xingRow{row}, 8, "采购", row.Name, 100)
 	require.Error(t, err)
 }
+
+// TestGrokVideoContract 只允许唯一 xAI 秒价合同，拒绝新增费用、重复报价及跨组匹配。
+func TestGrokVideoContract(t *testing.T) {
+	const expr = `u("resolution") == "1080p" ? tier("1080p", 0.15 * u("seconds")) : u("resolution") == "720p" ? tier("720p", 0.12 * u("seconds")) : tier("480p", 0.10 * u("seconds"))`
+	v := xingVariant{Plugin: "xai", Mode: "tiered_expr", Expr: expr}
+	row := xingRow{Name: "grok-imagine-video-1.5", Groups: []string{"Grok-Ultra"}, Variants: []xingVariant{v}}
+	rule, err := matchXingRule([]xingRow{row}, 12, "Grok-Ultra", row.Name, 100)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"480p": "0.1", "720p": "0.12", "1080p": "0.15"}, rule.VideoPrices)
+	for _, vs := range [][]xingVariant{nil, {v, v}, {{Plugin: "xai", Mode: v.Mode, Expr: expr + " + 1"}}, {{Plugin: "other", Mode: v.Mode, Expr: expr}}} {
+		row.Variants = vs
+		_, err = matchXingRule([]xingRow{row}, 12, "Grok-Ultra", row.Name, 100)
+		require.Error(t, err)
+	}
+}

@@ -1,4 +1,9 @@
 {
+    "Missing from upstream catalog": "Missing from upstream catalog",
+    "Upstream price unavailable": "Upstream price unavailable",
+    "Upstream base price per second": "Upstream base price per second",
+    "New requests will use the upstream price per second for each resolution.": "New requests will use the upstream price per second for each resolution.",
+    "Follow upstream time bands for text and per-second resolution prices for video. Each request keeps its quoted price.": "Follow upstream time bands for text and per-second resolution prices for video. Each request keeps its quoted price.",
   "translation": {
     "Test all listed text models": "Test all listed text models",
     "Withdraw unavailable models": "Withdraw unavailable models",

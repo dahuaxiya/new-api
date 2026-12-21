@@ -915,8 +915,10 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 			binding = &GroupBinding{ChannelID: route.ChannelID, UpstreamGroup: b.CredentialGroups[route.ChannelID]}
 		}
 		if binding != nil {
-			// Pauses are scoped to the bound credential and upstream ID; manual aliases survive outages.
-			if binding.FollowModels && slices.Contains(b.ModelSync[binding.SyncID()].Paused, route.Models[modelName]) {
+			// 星行的通用目录可能省略异步视频。只有上面已验证同站点、同组、同渠道且仍有效的
+			// 视频合同可以替代目录信号；管理员下架、渠道禁用及采购成本限制仍然生效。
+			verifiedVideo := following && video != nil
+			if !verifiedVideo && binding.FollowModels && slices.Contains(b.ModelSync[binding.SyncID()].Paused, route.Models[modelName]) {
 				continue
 			}
 			// A failed refresh cannot reactivate an older manually entered multiplier.

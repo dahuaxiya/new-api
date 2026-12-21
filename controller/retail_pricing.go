@@ -604,7 +604,8 @@ func writeRetailCatalog(c *gin.Context, group string, details *retailCapabilitie
 			if imageInput != "" {
 				offer["chat_image_input"] = imageInput
 			}
-			if rule, ok := book.XingTariffs[p.ID][official.ID]; ok {
+			// 视频按秒报价，没有高峰时段；误发分时表会让客户端展示空的 Token 单价。
+			if rule, ok := book.XingTariffs[p.ID][official.ID]; ok && video == nil {
 				offer["periods"] = rule.CatalogPeriods(quote, now)
 			}
 			models = append(models, offer)
