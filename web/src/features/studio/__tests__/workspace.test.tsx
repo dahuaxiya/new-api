@@ -602,9 +602,9 @@ it('sends the first chat directly with its selected group and no setup request',
   expect(post.mock.calls.every(([url]) => url.includes('/runs/'))).toBe(true)
 })
 
-/** A lost acknowledgement reuses the same ID, even when the model can accept a larger default. */
-it('uses 10240 output tokens and recovers a lost acknowledgement without a second generation', async () => {
-  mount(false, { loseFirstAck: true, maxOutput: 16384 })
+/** 即使模型额度高于旧工作台限制，回执丢失后也只生成一次，并沿用原请求上限。 */
+it('sends the model maximum and recovers a lost acknowledgement without a second generation', async () => {
+  mount(false, { loseFirstAck: true, maxOutput: 65536 })
   fireEvent.change(await screen.findByLabelText('Model'), {
     target: { value: 'text-model' },
   })
@@ -620,7 +620,38 @@ it('uses 10240 output tokens and recovers a lost acknowledgement without a secon
     { timeout: 4000 }
   )
   expect(streamSend).toHaveBeenCalledTimes(1)
-  expect(streamSend.mock.calls[0][0]).toMatchObject({ max_tokens: 10240 })
+  expect(streamSend.mock.calls[0][0]).toMatchObject({ max_tokens: 65536 })
+})
+
+/** 小模型只临时约束用户的设置，切回大模型后仍应使用手动值。 */
+it('follows model limits across groups until a lower limit is entered', async () => {
+  mount(true, { secondGroup: true, automatic: true, maxOutput: 32768 })
+  const group = await screen.findByLabelText('Call group')
+  const model = screen.getByLabelText('Model')
+  fireEvent.change(model, { target: { value: 'text-model' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Advanced Settings' }))
+  // 换组会清空模型和它的设置控件，重新选择后要读取新挂载的输入框。
+  expect(screen.getByLabelText('Max output tokens')).toHaveValue(32768)
+  fireEvent.change(group, { target: { value: 'premium' } })
+  fireEvent.change(model, { target: { value: 'premium-text' } })
+  expect(screen.getByLabelText('Max output tokens')).toHaveValue(4096)
+  fireEvent.change(group, { target: { value: 'standard' } })
+  fireEvent.change(model, { target: { value: 'text-model' } })
+  const limit = screen.getByLabelText('Max output tokens')
+  expect(limit).toHaveValue(32768)
+  fireEvent.input(limit, { target: { value: '8192' } })
+  fireEvent.change(group, { target: { value: 'premium' } })
+  fireEvent.change(model, { target: { value: 'premium-text' } })
+  expect(screen.getByLabelText('Max output tokens')).toHaveValue(4096)
+  fireEvent.change(group, { target: { value: 'standard' } })
+  fireEvent.change(model, { target: { value: 'text-model' } })
+  expect(screen.getByLabelText('Max output tokens')).toHaveValue(8192)
+  fireEvent.change(screen.getByLabelText('Prompt'), {
+    target: { value: 'Use the smaller limit' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(streamSend).toHaveBeenCalledTimes(1))
+  expect(streamSend.mock.calls[0][0]).toMatchObject({ max_tokens: 8192 })
 })
 
 it.each([

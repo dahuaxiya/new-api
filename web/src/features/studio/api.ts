@@ -38,10 +38,13 @@ export function validImageDimensions(size: string): boolean {
   )
 }
 
+// 和零售价表的全站边界一致；选中模型后还要应用该模型自己的上限。
+export const siteOutputLimit = 1_000_000
+
 export const studioFormSchema = z.object({
   prompt: z.string().trim().min(1).max(32000),
   model: z.string().min(1),
-  maxTokens: z.number().int().min(1).max(32768),
+  maxTokens: z.number().int().min(1).max(siteOutputLimit),
   size: z.string(),
   customSize: z.string(),
   outputFormat: z.enum(['auto', 'png', 'jpeg', 'webp']),

@@ -75,6 +75,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import {
   getStudio,
   openStudio,
+  siteOutputLimit,
   studioFormSchema,
   supportsImageCompression,
   validImageDimensions,
@@ -101,8 +102,6 @@ import {
 } from './studio-session'
 import { StudioVideoImages } from './studio-video-images'
 import { useStudioRun } from './use-studio-run'
-
-const defaultOutputLimit = 10_240
 
 /** Remount all private state on account/session changes; never share transcripts between logins. */
 
@@ -186,7 +185,7 @@ function StudioSession(props: { identity: string }) {
   )
 }
 
-/** 在当前会话内编辑草稿；展示设置不会提交生成请求。
+/** 在当前会话内编辑草稿；聊天默认使用所选模型的上限，手动调低只影响当前工作台。
  * @param props 当前登录身份及该身份恢复出的本地记录。
  * @return 包含结果、草稿和按模式显示的生成设置的工作台。
  */
@@ -345,7 +344,8 @@ function StudioWorkspace(props: {
         (!initial?.running && saved?.model) ||
         initial?.entries.at(-1)?.model ||
         '',
-      maxTokens: defaultOutputLimit,
+      // 非聊天模式共用表单但不使用此字段；聊天选好模型后再填入实际额度。
+      maxTokens: 1,
       size: 'auto',
       quality: 'auto',
       customSize: '',
@@ -448,10 +448,15 @@ function StudioWorkspace(props: {
   const viewRevision = useRef(0)
   const [storageFailed, setStorageFailed] = useState(false)
   const maxOutput = selected?.max_output
-  const preferredLimit = useRef(defaultOutputLimit)
+  // 只记用户主动填写的上限。切换到小模型时不能把临时下调的值当成用户偏好。
+  const preferredLimit = useRef<number | null>(null)
   useEffect(() => {
     if (mode === 'text' && maxOutput) {
-      form.setValue('maxTokens', Math.min(preferredLimit.current, maxOutput))
+      form.setValue(
+        'maxTokens',
+        Math.min(preferredLimit.current ?? siteOutputLimit, maxOutput)
+      )
+      form.clearErrors('maxTokens')
     }
   }, [mode, model, maxOutput, form])
   /** 缓存当前标签的正文，跨标签重开用账号和工作区内的会话 ID。 */
@@ -974,6 +979,13 @@ function StudioWorkspace(props: {
         )}
       </div>
     )
+  } else if (mode === 'text' && !selected) {
+    // 目录尚未选定模型，不能把共享表单的占位值展示成可用上限。
+    generationOptions = (
+      <span className='text-muted-foreground text-xs'>
+        {t('Select a model')}
+      </span>
+    )
   } else {
     generationOptions =
       mode === 'image' ? (
@@ -1074,12 +1086,17 @@ function StudioWorkspace(props: {
             className='w-24'
             type='number'
             min={1}
-            max={selected?.max_output ?? 32768}
+            max={maxOutput}
             aria-invalid={Boolean(form.formState.errors.maxTokens)}
             {...form.register('maxTokens', { valueAsNumber: true })}
             onInput={(event) => {
               const value = event.currentTarget.valueAsNumber
-              if (value >= 1 && value <= 32768) {
+              if (
+                Number.isInteger(value) &&
+                value >= 1 &&
+                maxOutput &&
+                value <= maxOutput
+              ) {
                 preferredLimit.current = value
               }
             }}

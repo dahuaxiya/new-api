@@ -79,7 +79,7 @@ func GetRetailPriceBook() (retailprice.Book, int64, error) {
 // @param actorID 写入版本历史的管理员 ID，必须为正数。
 // @return 保存后的价表版本，以及校验、并发冲突或存储错误。
 func SaveRetailModelTokenLimits(ctx context.Context, name string, expected int64, input, output, actorID int) (int64, error) {
-	if name == "" || expected <= 0 || actorID <= 0 || input < 0 || output < 1 || output > 1000000 {
+	if name == "" || expected <= 0 || actorID <= 0 || input < 0 || output < 1 || output > retailprice.SiteOutputLimit {
 		return 0, retailprice.ErrConfig
 	}
 	return editRetailAdmission(ctx, expected, actorID, func(book *retailprice.Book) (bool, error) {

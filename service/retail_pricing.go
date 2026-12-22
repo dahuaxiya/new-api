@@ -102,10 +102,9 @@ func PrepareRetailPricing(c *gin.Context, info *relaycommon.RelayInfo) (bool, *t
 	default:
 		return true, retailRejection(c, "pricing", "request_format", retailprice.ErrConfig)
 	}
-	const siteOutputLimit = 1000000
-	if output == 0 || output > siteOutputLimit {
+	if output == 0 || output > retailprice.SiteOutputLimit {
 		// 此时还没查模型价表，只能诊断本站的取值范围，不能归因为模型或钱包。
-		return true, retailRejection(c, "input", "output_token_range", &retailOutputLimitError{outputField, output, siteOutputLimit})
+		return true, retailRejection(c, "input", "output_token_range", &retailOutputLimitError{outputField, output, retailprice.SiteOutputLimit})
 	}
 	ids, err := model.RetailSupplyIDs(info.UsingGroup)
 	if err != nil {

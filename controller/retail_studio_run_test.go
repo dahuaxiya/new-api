@@ -28,6 +28,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestStudioChatOutputLimit 确保大模型的输出上限原样交给计费层，越过全站范围的请求在建任务前被拒绝。
+func TestStudioChatOutputLimit(t *testing.T) {
+	in := studioIntent{Record: studioHistoryRecord{
+		Mode: "text", Product: "group",
+		Entries: []studioHistoryEntry{{Prompt: "hello", Model: "large"}},
+	}}
+	for _, limit := range []int{32768, 65536, 1_000_000} {
+		in.MaxTokens = limit
+		_, raw, err := studioRunRequest(&in)
+		require.NoError(t, err)
+		var body struct {
+			MaxTokens int `json:"max_tokens"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &body))
+		require.Equal(t, limit, body.MaxTokens)
+	}
+	for _, limit := range []int{0, -1, 1_000_001} {
+		in.MaxTokens = limit
+		_, _, err := studioRunRequest(&in)
+		require.ErrorContains(t, err, "invalid output limit")
+	}
+}
+
 // TestStudioBlueGreenDrain 新进程不能把旧进程仍在执行的生成误报成失败；退出必须等到工作槽归还。
 func TestStudioBlueGreenDrain(t *testing.T) {
 	t.Setenv("STUDIO_HISTORY_DIR", t.TempDir())

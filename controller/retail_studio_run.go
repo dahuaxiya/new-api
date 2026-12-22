@@ -129,7 +129,8 @@ func studioRunRequest(in *studioIntent) (string, []byte, error) {
 		if in.Video != nil {
 			return "", nil, errors.New("unexpected video options")
 		}
-		if in.MaxTokens < 1 || in.MaxTokens > 32768 {
+		// 此处仅拒绝超出全站范围的值；计费层按实际路由的最新价表校验模型上限和预算。
+		if in.MaxTokens < 1 || in.MaxTokens > retailprice.SiteOutputLimit {
 			return "", nil, errors.New("invalid output limit")
 		}
 		messages := []gin.H{}

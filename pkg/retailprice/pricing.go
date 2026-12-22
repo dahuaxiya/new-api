@@ -15,6 +15,9 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+// SiteOutputLimit 是零售价表和请求入口共用的上界，实际报价还要按具体模型校验。
+const SiteOutputLimit = 1_000_000
+
 var (
 	ErrConfig     = errors.New("retail_price_configuration_invalid")
 	ErrExpired    = errors.New("retail_price_expired")
@@ -539,7 +542,7 @@ func (b Book) Validate(now int64) error {
 			}
 			continue
 		}
-		if m.Video != nil || m.MaxOutput < 1 || m.MaxOutput > 1000000 || len(m.Tiers) == 0 || len(m.Tiers) > 10 {
+		if m.Video != nil || m.MaxOutput < 1 || m.MaxOutput > SiteOutputLimit || len(m.Tiers) == 0 || len(m.Tiers) > 10 {
 			return ConfigRule("text_tariff")
 		}
 		last := 0
