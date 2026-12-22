@@ -38,6 +38,32 @@ type retailSavedReply struct {
 
 var retailSavedReplies = hot.NewHotCache[string, retailSavedReply](hot.LRU, 256).WithTTL(30 * time.Minute).Build()
 
+// RetailWSHistory 只由当前连接串行处理的轮次持有。原生 WS 只记归属，HTTP 才需回放正文。
+// 连接结束即释放；不使用全局缓存，也不借用 prompt_cache_key 识别连接。
+type RetailWSHistory struct {
+	key, stream, model, upstreamModel string
+	reply                             retailSavedReply
+	native                            bool
+}
+
+// Begin 为本轮提供上一轮快照。消费后立即清空，只有本轮完整完成才能再次续接。
+func (h *RetailWSHistory) Begin(c *gin.Context, stream, model string) {
+	if h.key != "" && h.stream == stream && h.model == model {
+		c.Set("retail_ws_previous", *h)
+	}
+	*h = RetailWSHistory{stream: stream, model: model}
+	c.Set("retail_ws_history", h)
+}
+
+// Native 表示本轮已成功登记原生上游连接；失败时调用方必须释放旧连接。
+func (h *RetailWSHistory) Native() bool { return h.key != "" && h.native }
+
+// StreamID 返回当前轮次经入口校验的流标识，禁止由渠道参数覆盖。
+func (h *RetailWSHistory) StreamID() string { return h.stream }
+
+// 现场完整请求已超过全局回放的 128 KiB。单连接只保留最后一轮，超限要求客户端重发。
+const maxRetailWSHistory = 4 << 20
+
 // retailResponseKey 以本地用户与令牌隔离共享上游返回的 ID，不接受任意长的缓存键。
 func retailResponseKey(c *gin.Context, id string) string {
 	user, token := c.GetInt("id"), c.GetInt("token_id")
@@ -50,6 +76,19 @@ func retailResponseKey(c *gin.Context, id string) string {
 // BindRetailPreviousResponse 只接受本 Key 曾收到的回复，选路时仍须满足本次模型和价表授权。
 func BindRetailPreviousResponse(c *gin.Context, id string) bool {
 	key := retailResponseKey(c, id)
+	if key == "" {
+		return false
+	}
+	if prev, ok := c.Get("retail_ws_previous"); ok {
+		if h := prev.(RetailWSHistory); h.key == key {
+			c.Set("retail_previous_response", id)
+			c.Set("retail_previous_origin", h.reply.origin)
+			c.Set("retail_previous_history", h.reply.input)
+			c.Set("retail_previous_lite_catalog", h.reply.liteCatalog)
+			c.Set("retail_ws_bound", true)
+			return true
+		}
+	}
 	if saved, ok, err := retailSavedReplies.Get(key); err == nil && ok {
 		c.Set("retail_previous_response", id)
 		c.Set("retail_previous_origin", saved.origin)
@@ -73,6 +112,7 @@ func checkRetailResponseOrigin(c *gin.Context, req *http.Request, info *relaycom
 	c.Set("retail_response_origin", nil)
 	c.Set("retail_replay_candidate", "")
 	c.Set("retail_lite_catalog_candidate", "")
+	c.Set("retail_ws_native", false)
 	previous := c.GetString("retail_previous_response")
 	ref := gjson.GetBytes(raw, "previous_response_id")
 	if ref.Type != gjson.Null && (ref.Type != gjson.String || ref.Str != previous) {
@@ -85,6 +125,12 @@ func checkRetailResponseOrigin(c *gin.Context, req *http.Request, info *relaycom
 	// 不持久化凭据。站点、认证、组织或项目变化时，要求客户端回放，不能凭渠道号复用。
 	scope := strings.Join([]string{req.URL.String(), req.Header.Get("Authorization"), req.Header.Get("OpenAI-Organization"),
 		req.Header.Get("OpenAI-Project"), req.Header.Get("ChatGPT-Account-Id")}, "\x00")
+	value, socket := c.Get("retail_ws_history")
+	localSocket := socket && (previous == "" || c.GetBool("retail_ws_bound"))
+	if localSocket {
+		// 原生 WS 沿用首次握手，代理或 TLS 策略变化后不能沿旧连接继续发送。
+		scope += "\x00" + info.ChannelSetting.Proxy + "\x00" + strconv.FormatBool(info.ChannelSetting.TLSInsecureSkipVerify)
+	}
 	origin := retailResponseOrigin{channel: info.ChannelId, scope: sha256.Sum256([]byte(scope))}
 	if previous != "" {
 		bound, _ := c.Get("retail_previous_origin")
@@ -92,6 +138,36 @@ func checkRetailResponseOrigin(c *gin.Context, req *http.Request, info *relaycom
 		local := c.GetString("retail_previous_history") != ""
 		if bound != origin || (local && ref.Exists()) || (!local && ref.Str != previous) {
 			return false
+		}
+	}
+	if localSocket {
+		h := value.(*RetailWSHistory)
+		h.upstreamModel = strings.Clone(gjson.GetBytes(raw, "model").Str)
+		// 不允许把未授权保存的历史拼到可持久化请求里；映射变化也必须重新发送完整上下文。
+		noStore := c.GetBool("retail_client_no_store") && gjson.GetBytes(raw, "store").Type == gjson.False
+		native := info.ChannelSetting.ResponsesWebSocketEnabled
+		if previous != "" {
+			prev, _ := c.Get("retail_ws_previous")
+			last := prev.(RetailWSHistory)
+			if !noStore || last.upstreamModel != h.upstreamModel || last.native != native {
+				return false
+			}
+		}
+		if noStore {
+			h.native = native
+			c.Set("retail_ws_native", native)
+			c.Set("retail_response_origin", origin)
+			if !native {
+				c.Set("retail_replay_candidate", gjson.GetBytes(raw, "input").Raw)
+			}
+			if c.GetBool("retail_codex_lite") {
+				catalog := gjson.GetBytes(raw, "tools").Raw
+				if catalog == "" {
+					catalog = "[]"
+				}
+				c.Set("retail_lite_catalog_candidate", catalog)
+			}
+			return true
 		}
 	}
 	if c.GetBool("retail_client_no_store") {
@@ -118,8 +194,7 @@ func checkRetailResponseOrigin(c *gin.Context, req *http.Request, info *relaycom
 	return true
 }
 
-// RememberRetailResponse 按上游实际的存储结果登记已完成的回复。仅在显式授权、
-// 输入和输出均完整且未超限时提供本地回放，其他未存储的回复沿用未知引用错误。
+// RememberRetailResponse 按上游实际存储结果登记已完成的回复。store:false 只允许当前 WS 临时续接。
 func RememberRetailResponse(c *gin.Context, id string, response gjson.Result) {
 	value, _ := c.Get("retail_response_origin")
 	origin, ok := value.(retailResponseOrigin)
@@ -128,6 +203,14 @@ func RememberRetailResponse(c *gin.Context, id string, response gjson.Result) {
 		return
 	}
 	catalog := c.GetString("retail_lite_catalog_candidate")
+	if c.GetBool("retail_client_no_store") {
+		// 即使供应商漏回 store 字段也不能落入下面的跨连接索引。
+		if value, ok := c.Get("retail_ws_history"); ok {
+			h := value.(*RetailWSHistory)
+			h.remember(key, origin, catalog, c.GetString("retail_replay_candidate"), response)
+		}
+		return
+	}
 	if response.Get("store").Type != gjson.False {
 		if catalog != "" {
 			retailSavedReplies.Set(key, retailSavedReply{origin: origin, liteCatalog: catalog})
@@ -138,21 +221,43 @@ func RememberRetailResponse(c *gin.Context, id string, response gjson.Result) {
 		retailResponseOrigins.Set(key, origin)
 		return
 	}
-	input := c.GetString("retail_replay_candidate")
-	output := response.Get("output")
-	if input == "" || !output.IsArray() || len(input)+len(output.Raw) > maxRetailHistory {
-		return
-	}
-	prefix, err := joinRetailInputs("[]", common.RawMessage(input))
-	if err != nil {
-		return
-	}
-	all, err := joinRetailInputs(string(prefix), common.RawMessage(output.Raw))
-	if err == nil && len(all) <= maxRetailHistory {
+	if all := retailCompletedHistory(c.GetString("retail_replay_candidate"), response, maxRetailHistory); all != "" {
 		if len(all)+len(catalog) > maxRetailHistory {
 			// 优先保留历史，目录超出同一条目的预算时由下一轮客户端重新提供。
 			catalog = ""
 		}
-		retailSavedReplies.Set(key, retailSavedReply{origin: origin, input: string(all), liteCatalog: catalog})
+		retailSavedReplies.Set(key, retailSavedReply{origin: origin, input: all, liteCatalog: catalog})
 	}
+}
+
+// retailCompletedHistory 按顺序拼接本轮实际输入和输出。超限或缺字段时整段放弃，避免截断工具调用与结果的配对。
+func retailCompletedHistory(input string, response gjson.Result, limit int) string {
+	output := response.Get("output")
+	if input == "" || !output.IsArray() || len(input)+len(output.Raw) > limit {
+		return ""
+	}
+	prefix, err := joinRetailInputs("[]", common.RawMessage(input))
+	if err != nil {
+		return ""
+	}
+	all, err := joinRetailInputs(string(prefix), common.RawMessage(output.Raw))
+	if err != nil || len(all) > limit {
+		return ""
+	}
+	return string(all)
+}
+
+// remember 只接纳已完成回复。HTTP 回放必须有完整输出，不能将增量片段冒充全部历史。
+func (h *RetailWSHistory) remember(key string, origin retailResponseOrigin, catalog, input string, response gjson.Result) {
+	if len(catalog) > maxRetailWSHistory || response.Get("status").Str != "completed" {
+		return
+	}
+	reply := retailSavedReply{origin: origin, liteCatalog: strings.Clone(catalog)}
+	if !h.native {
+		reply.input = retailCompletedHistory(input, response, maxRetailWSHistory-len(catalog))
+		if reply.input == "" {
+			return
+		}
+	}
+	h.key, h.reply = key, reply
 }

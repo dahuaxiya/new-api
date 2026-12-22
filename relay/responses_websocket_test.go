@@ -693,6 +693,31 @@ func TestResponsesWSErrorAttribution(t *testing.T) {
 	}
 }
 
+// TestRetailWSBodyClose 验证流扫描器取消时可以打断阻塞读取；迟到的重复终帧不能结算到下一轮。
+func TestRetailWSBodyClose(t *testing.T) {
+	target, upstream, cleanup := newTestWebSocketPair(t)
+	defer cleanup()
+	body := &retailWSBody{target: target, previous: "old", stop: func() bool { return true }}
+	require.NoError(t, upstream.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"old"}}`)))
+	require.NoError(t, upstream.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"new"}}`)))
+	buf := make([]byte, 1024)
+	n, err := body.Read(buf)
+	require.NoError(t, err)
+	require.Contains(t, string(buf[:n]), `"id":"new"`)
+	done := make(chan error, 1)
+	go func() {
+		_, err := body.Read(buf)
+		done <- err
+	}()
+	require.NoError(t, body.Close())
+	select {
+	case err := <-done:
+		require.Error(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("scanner did not exit on cancel")
+	}
+}
+
 // TestRetailCaptureOnLiveWebSocket toggles capture between turns of one upgraded connection.
 func TestRetailCaptureOnLiveWebSocket(t *testing.T) {
 	old := relaycapture.Default

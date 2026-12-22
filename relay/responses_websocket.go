@@ -113,6 +113,7 @@ type responsesWSSession struct {
 	// These fields belong to the serial request worker and describe the actual
 	// established connection. Per-request token/user data is never stored here.
 	lastResponseID  string
+	retailHistory   service.RetailWSHistory
 	lockedModel     string
 	lockedChannelID int
 	lockedGroup     string
