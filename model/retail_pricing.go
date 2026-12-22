@@ -279,7 +279,7 @@ func PublishRetailPriceBook(expected int64, book retailprice.Book, ratesOnly []r
 				next := &book.Models[i]
 				index := slices.IndexFunc(current.Models, func(m retailprice.Model) bool { return m.ID == next.ID })
 				if index < 0 {
-					if next.PriceMode == "official" {
+					if next.PriceMode == "official" || next.PriceMode == "upstream" {
 						next.PriceMode = ""
 					}
 					continue
@@ -945,7 +945,7 @@ func SyncOfficialRetailPrices(ctx context.Context, expected int64, feeds map[str
 			check.Pending = pending
 			check.Reason = reason
 			book.OfficialPriceChecks[m.ID] = check
-			if m.PriceMode == "manual" {
+			if m.PriceMode == "manual" || m.PriceMode == "upstream" {
 				result["manual"] = append(result["manual"], m.ID)
 			} else if applied {
 				result["verified"] = append(result["verified"], m.ID)

@@ -698,3 +698,26 @@ func TestRetailAnthropicModelList(t *testing.T) {
 		})
 	}
 }
+
+// TestRetailPriceCatalogRequest 验证公开报价请求不携带 Key，分页和重定向不能冒充完整价格清单。
+func TestRetailPriceCatalogRequest(t *testing.T) {
+	previous := retailPublicRatesClient.Transport
+	t.Cleanup(func() { retailPublicRatesClient.Transport = previous })
+	const origin = "https://aixingxing.pro"
+	const body = `{"success":true,"data":[{"model_name":"test","enable_groups":["A"],"quota_type":0,"supported_endpoint_types":["openai"],"model_ratio":1,"completion_ratio":2}]}`
+	for _, status := range []int{200, 206, 302, 503} {
+		retailPublicRatesClient.Transport = retailPublicRatesTestTransport(func(r *http.Request) (*http.Response, error) {
+			require.Equal(t, origin+"/api/pricing", r.URL.String())
+			require.Empty(t, r.Header.Get("Authorization"))
+			require.Empty(t, r.Header.Get("x-api-key"))
+			return &http.Response{StatusCode: status, Header: http.Header{"Location": {"https://other.invalid/"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		catalog, err := readRetailSupplyPrices(t.Context(), origin)
+		if status != 200 {
+			require.Error(t, err)
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, "2", catalog["A"]["test"][0].Prices.Input)
+	}
+}

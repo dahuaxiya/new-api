@@ -321,14 +321,17 @@ function PriceBookDirectory(props: {
   const rows = book.models.map((m) => ({
     model: m,
     groups: consumers.get(m.id) ?? [],
-    expired: m.valid_until <= now,
+    expired: m.price_mode !== 'upstream' && m.valid_until <= now,
     check: book.official_price_checks?.[m.id],
   }))
   const matching = rows.filter(({ model, groups, expired, check }) =>
     props.target
       ? model.id === props.target.model
       : (scope !== 'expired' || expired) &&
-        (scope !== 'manual' || expired || model.price_mode !== 'official') &&
+        (scope !== 'manual' ||
+          expired ||
+          (model.price_mode !== 'official' &&
+            model.price_mode !== 'upstream')) &&
         (scope !== 'pending' || check?.pending) &&
         [model.id, model.official_model, ...groups].some((v) =>
           v?.toLowerCase().includes(search)
@@ -506,6 +509,9 @@ function PriceBookDirectory(props: {
               let source = t('Unverified')
               if (model.price_mode === 'official') source = t('Official')
               if (model.price_mode === 'manual') source = t('Manual')
+              if (model.price_mode === 'upstream') {
+                source = t('Upstream price sync')
+              }
               return (
                 <div className='space-y-1'>
                   <span>{source}</span>
@@ -535,12 +541,16 @@ function PriceBookDirectory(props: {
           {
             id: 'expiry',
             header: t('Expires at'),
-            cell: ({ model, expired }) => (
-              <span className={expired ? 'text-destructive' : ''}>
-                {expired && `${t('Expired')} · `}
-                {formatTimestampToDate(model.valid_until)}
-              </span>
-            ),
+            // 同名模型按线路分别续期，不能展示首次发现时的时间或编辑为全局单价。
+            cell: ({ model, expired }) =>
+              model.price_mode === 'upstream' ? (
+                '—'
+              ) : (
+                <span className={expired ? 'text-destructive' : ''}>
+                  {expired && `${t('Expired')} · `}
+                  {formatTimestampToDate(model.valid_until)}
+                </span>
+              ),
           },
           {
             id: 'groups',
@@ -554,17 +564,20 @@ function PriceBookDirectory(props: {
           {
             id: 'actions',
             header: t('Actions'),
-            cell: ({ model, check }) => (
-              <Button
-                size='sm'
-                variant='outline'
-                onClick={() =>
-                  setSelected({ model, check, version: props.state.version })
-                }
-              >
-                {check?.pending ? t('Review price') : t('Edit price')}
-              </Button>
-            ),
+            cell: ({ model, check }) =>
+              model.price_mode === 'upstream' ? (
+                '—'
+              ) : (
+                <Button
+                  size='sm'
+                  variant='outline'
+                  onClick={() =>
+                    setSelected({ model, check, version: props.state.version })
+                  }
+                >
+                  {check?.pending ? t('Review price') : t('Edit price')}
+                </Button>
+              ),
           },
         ]}
       />

@@ -84,7 +84,7 @@ export type RetailPriceBook = {
   models: Array<{
     id: string
     kind?: 'text' | 'image' | 'video' | ''
-    price_mode?: 'official' | 'manual'
+    price_mode?: 'official' | 'manual' | 'upstream'
     official_model: string
     currency: 'USD' | 'CNY'
     source: string
@@ -325,7 +325,12 @@ export type RetailBindingState = {
   server_time: number
   model_sync?: Record<
     string,
-    { pending?: string[]; paused?: string[]; failed?: boolean }
+    {
+      pending?: string[]
+      paused?: string[]
+      failed?: boolean
+      prices?: Record<string, { checked: number }>
+    }
   >
   bindings: RetailGroupBinding[] | null
   local_groups: string[]

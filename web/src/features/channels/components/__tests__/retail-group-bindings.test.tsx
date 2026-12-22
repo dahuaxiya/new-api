@@ -460,7 +460,7 @@ it('saves model following on the selected binding without enabling multiplier sy
   expect(screen.queryByText('previous-observation')).toBeNull()
   fireEvent.click(
     await screen.findByRole('switch', {
-      name: 'Follow this supply group’s models',
+      name: 'Follow this supply group’s models and prices',
     })
   )
   expect(screen.getByRole('checkbox', { name: 'gpt-test' })).toBeDisabled()

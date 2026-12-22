@@ -365,6 +365,32 @@ func TestRetailModelSyncAtomicPublication(t *testing.T) {
 			_, again, err := GetRetailPriceBook()
 			require.NoError(t, err)
 			require.Equal(t, v, again, "unchanged models must not invalidate active quotes")
+			// 上游新增的模型没有本地价表，必须在同一版本拿到能力、分组路由和对应的基价。
+			const discovered = "claude-opus-5-6"
+			catalog := retailprice.SupplyPrices{"up": {discovered: {{UpTo: 2000000, Prices: retailprice.Prices{Input: "4", Output: "20", CacheRead: "0.2", CacheWrite: "5", CacheWrite1h: "8"}}}}}
+			changed, err := ApplyRetailModelCatalog(ctx, v, ch.Id, src, []string{next.ID, discovered}, catalog)
+			require.NoError(t, err)
+			require.True(t, changed)
+			book, v, err = GetRetailPriceBook()
+			require.NoError(t, err)
+			allowed, err := RetailDisplayTargets()
+			require.NoError(t, err)
+			synced, err := book.MakeQuote(v, "default", policy, discovered, 1, allowed.Eligible(book.Products[1], discovered), time.Now().Unix(), 100)
+			require.NoError(t, err)
+			require.Equal(t, "4", synced.Model.Tiers[0].Prices.Input)
+			// 验证时间变化时续期，不让打开的管理表单因同价轮询失效。
+			prior := book.ModelSync[b.SyncID()].Prices[discovered]
+			prior.Checked -= 10
+			book.ModelSync[b.SyncID()].Prices[discovered] = prior
+			payload, err := common.Marshal(book)
+			require.NoError(t, err)
+			require.NoError(t, db.Model(&RetailPriceState{}).Where("version = ?", v).Update("payload", string(payload)).Error)
+			_, err = ApplyRetailModelCatalog(ctx, v, ch.Id, src, []string{next.ID, discovered}, catalog)
+			require.NoError(t, err)
+			refreshed, version, err := GetRetailPriceBook()
+			require.NoError(t, err)
+			require.Equal(t, v, version)
+			require.Greater(t, refreshed.ModelSync[b.SyncID()].Prices[discovered].Checked, prior.Checked)
 			// A sibling binding sharing the same credential is removable until its own product references it.
 			extra := b
 			extra.LocalGroup = "existing"

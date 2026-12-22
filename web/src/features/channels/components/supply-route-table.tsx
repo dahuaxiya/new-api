@@ -65,7 +65,7 @@ export function SupplyRouteTable(props: {
             {t('Inventory Key')} / {t('Upstream group')}
           </TableHead>
           <TableHead scope='col'>{t('Purchase multiplier')}</TableHead>
-          <TableHead scope='col'>{t('Automatically sync models')}</TableHead>
+          <TableHead scope='col'>{t('Sync models and prices')}</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -119,7 +119,9 @@ export function SupplyRouteTable(props: {
                 )}
                 {observation?.failed && (
                   <small className='text-destructive block'>
-                    {t('Refresh failed')}
+                    {t(
+                      'Models or prices unavailable. Previous routes retained.'
+                    )}
                   </small>
                 )}
                 {!!observation?.paused?.length && (
@@ -132,7 +134,15 @@ export function SupplyRouteTable(props: {
                 )}
                 {!!observation?.pending?.length && (
                   <details className='text-muted-foreground text-xs font-normal wrap-anywhere'>
-                    <summary className='cursor-pointer'>{t('Pending')}</summary>
+                    <summary className='cursor-pointer'>
+                      {t('Sync skipped · automatic retry')} (
+                      {observation.pending.length})
+                    </summary>
+                    <p>
+                      {t(
+                        'Missing prices, unsupported billing or conflicting model IDs are retried on the next sync.'
+                      )}
+                    </p>
                     {observation.pending.join(', ')}
                   </details>
                 )}
@@ -155,13 +165,13 @@ export function SupplyRouteTable(props: {
               </TableCell>
               <TableCell className='gm-supply-follow'>
                 <span className='gm-narrow-label'>
-                  {t('Automatically sync models')}{' '}
+                  {t('Sync models and prices')}{' '}
                 </span>
                 {supportsRetailModelSync(channel) || binding.follow_models ? (
                   <Switch
-                    aria-label={`${t('Follow this supply group’s models')} · ${name}`}
+                    aria-label={`${t('Follow this supply group’s models and prices')} · ${name}`}
                     title={t(
-                      'Every 10 minutes while sales are enabled. Missing prices need review; two complete reads confirm removals.'
+                      'Every 10 minutes while selling, sync prices and list priced models automatically. Two complete lists confirm removals.'
                     )}
                     disabled={props.busy}
                     checked={!!binding.follow_models}

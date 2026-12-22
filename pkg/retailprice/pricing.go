@@ -81,7 +81,7 @@ type Tier struct {
 
 // Model freezes an official tariff and an explicit currency; aliases must be mapped by the operator.
 type Model struct {
-	PriceMode string `json:"price_mode,omitempty"` // Empty for historical imports, official after verification, manual for overrides.
+	PriceMode string `json:"price_mode,omitempty"` // upstream 仅标记目录身份，新报价必须匹配线路快照。
 	// Kind distinguishes text completion from text-only image generation. Empty preserves existing books.
 	Kind          string       `json:"kind,omitempty"`
 	ID            string       `json:"id"`
@@ -516,7 +516,7 @@ func (b Book) Validate(now int64) error {
 	}
 	models, rates, products := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, m := range b.Models {
-		if m.PriceMode != "" && m.PriceMode != "official" && m.PriceMode != "manual" {
+		if m.PriceMode != "" && m.PriceMode != "official" && m.PriceMode != "manual" && m.PriceMode != "upstream" {
 			return ConfigRule("model_price_mode")
 		}
 		if m.Kind != "" && m.Kind != "text" && m.Kind != "image" && m.Kind != "video" {
@@ -844,7 +844,24 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 		}
 		official = &effective
 	}
-	if official.ValidUntil <= now {
+	baseModel := *official
+	// 有定价锚点的商品优先锁定该线路的基价。备用线路必须匹配所有分档，
+	// 仅倍率相同并不能保证它的输入、输出和缓存成本相同。
+	lockedBase := following
+	if !following && product.RateSourceChannelID != 0 {
+		for _, r := range product.Routes {
+			if r.ChannelID == product.RateSourceChannelID && r.Models[modelName] != "" {
+				priced, ok := b.supplyTariff(*product, r, baseModel, now)
+				if !ok {
+					return nil, ErrExpired
+				}
+				official = &priced
+				lockedBase = true
+				break
+			}
+		}
+	}
+	if lockedBase && official.ValidUntil <= now {
 		return nil, ErrExpired
 	}
 	// Image APIs do not accept a completion-token limit. Reserve the operator's
@@ -908,6 +925,14 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 		if route.Models[modelName] == "" || b.UnavailableRateChannels[route.ChannelID] || !slices.Contains(eligible, route.ChannelID) {
 			continue
 		}
+		candidate := *official
+		if !following {
+			var valid bool
+			candidate, valid = b.supplyTariff(*product, route, baseModel, now)
+			if !valid || (lockedBase && (candidate.Currency != official.Currency || !slices.Equal(candidate.Tiers, official.Tiers))) {
+				continue
+			}
+		}
 		routeRates, rateID := b.Rates, route.RateID
 		binding := b.Binding(bindingGroup, route.ChannelID)
 		// 已登记归属的历史手工线路与同组的新线路共用采购价。读取快照无需重写原商品。
@@ -928,7 +953,7 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 			}
 			// A public multiplier has no independent deadline. The official model price
 			// still bounds the resulting quote, just as it does for manual rates.
-			routeRates = []Rate{{ID: rate.Group, Multiplier: rate.Multiplier, ValidUntil: official.ValidUntil}}
+			routeRates = []Rate{{ID: rate.Group, Multiplier: rate.Multiplier, ValidUntil: candidate.ValidUntil}}
 			rateID = rate.Group
 		}
 		for _, r := range routeRates {
@@ -936,7 +961,10 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 				continue
 			}
 			// 手工倍率可以长期使用，但冻结报价始终受官方模型价格的截止时间约束。
-			deadline := official.ValidUntil
+			deadline := candidate.ValidUntil
+			if lockedBase {
+				deadline = min(deadline, official.ValidUntil)
+			}
 			if !r.UntilChanged {
 				deadline = min(deadline, r.ValidUntil)
 			}
@@ -955,13 +983,19 @@ func (b Book) makeQuote(version int64, group string, key KeyPolicy, modelName st
 							groupMultiplier = r.Multiplier
 						}
 					}
+					if !lockedBase {
+						official = &candidate
+						expires = deadline
+						lockedBase = true
+					}
 					channels = append(channels, route.ChannelID)
 					expires = min(expires, deadline)
 				}
 			} else if len(channels) == 0 || factor.LessThan(saleFactor) {
 				groupMultiplier = r.Multiplier
+				official = &candidate
 				saleFactor, channels, expires = factor, []int{route.ChannelID}, deadline
-			} else if factor.Equal(saleFactor) {
+			} else if factor.Equal(saleFactor) && candidate.Currency == official.Currency && slices.Equal(candidate.Tiers, official.Tiers) {
 				channels = append(channels, route.ChannelID)
 				expires = min(expires, deadline)
 			}

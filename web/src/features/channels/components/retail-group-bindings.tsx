@@ -482,7 +482,7 @@ function BindingEditor(props: {
         props.state.binding_names?.[`${row.channel_id}:${row.local_group}`] ||
         row.local_group
       changes.push({
-        label: `${name} · ${t('Channel')} #${row.channel_id} · ${t('Automatically sync models')}`,
+        label: `${name} · ${t('Channel')} #${row.channel_id} · ${t('Sync models and prices')}`,
         before: t(row.follow_models ? 'Disabled' : 'Enabled'),
         after: t(row.follow_models ? 'Enabled' : 'Disabled'),
       })
@@ -686,7 +686,8 @@ function BindingEditor(props: {
                 )}
                 {!!modelState?.pending?.length && (
                   <span className='text-muted-foreground ml-2'>
-                    {t('Skipped on last sync')} ({modelState.pending.length})
+                    {t('Sync skipped · automatic retry')} (
+                    {modelState.pending.length})
                   </span>
                 )}
               </summary>
@@ -932,30 +933,33 @@ function BindingEditor(props: {
                       }
                     />
                     <Label htmlFor={`follow-models-${row.rowID}`}>
-                      {t('Follow this supply group’s models')}
+                      {t('Follow this supply group’s models and prices')}
                     </Label>
                   </div>
                 )}
                 {supportsRetailModelSync(channel) && row.follow_models && (
                   <p className='text-muted-foreground text-xs'>
                     {t(
-                      'Every 10 minutes while sales are enabled. Missing prices need review; two complete reads confirm removals.'
+                      'Every 10 minutes while selling, sync prices and list priced models automatically. Two complete lists confirm removals.'
                     )}
                   </p>
                 )}
                 {modelState?.failed && (
                   <p role='status'>
-                    {t('Model list unavailable. Previous routes retained.')}
+                    {t(
+                      'Models or prices unavailable. Previous routes retained.'
+                    )}
                   </p>
                 )}
                 {!!modelState?.pending?.length && (
                   <details>
                     <summary className='cursor-pointer text-sm'>
-                      {t('Skipped on last sync')} ({modelState.pending.length})
+                      {t('Sync skipped · automatic retry')} (
+                      {modelState.pending.length})
                     </summary>
                     <p className='text-muted-foreground mt-2 text-xs'>
                       {t(
-                        'Check the official price, model ID and call type before publishing these models.'
+                        'Missing prices, unsupported billing or conflicting model IDs are retried on the next sync.'
                       )}
                     </p>
                     <ul className='mt-2 list-inside list-disc text-xs'>

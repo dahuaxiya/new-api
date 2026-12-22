@@ -44,13 +44,9 @@ func readRetailSiteModelList(ctx context.Context, channelType int, base, key str
 		return nil, errRetailModelList
 	}
 	headers.Set("Cache-Control", "no-cache")
-	client := retailPublicRatesClient
-	if base != "https://aixingxing.pro" {
-		protected := service.GetSSRFProtectedHTTPClient()
-		if protected == nil {
-			return nil, errRetailModelList
-		}
-		client = &http.Client{Transport: protected.Transport, Timeout: 8 * time.Second, CheckRedirect: retailPublicRatesClient.CheckRedirect}
+	client, err := retailCatalogClient(base)
+	if err != nil {
+		return nil, err
 	}
 	// One deadline for the entire snapshot, even when the supplier ignores the requested page size.
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -77,6 +73,48 @@ func readRetailSiteModelList(ctx context.Context, channelType int, base, key str
 		endpoint.RawQuery = query.Encode()
 	}
 	return nil, errRetailModelList
+}
+
+// retailCatalogClient 模型和价格目录共用受保护的传输层，两者均不跟随重定向。
+func retailCatalogClient(base string) (*http.Client, error) {
+	client := retailPublicRatesClient
+	if base != "https://aixingxing.pro" {
+		protected := service.GetSSRFProtectedHTTPClient()
+		if protected == nil {
+			return nil, errRetailModelList
+		}
+		client = &http.Client{Transport: protected.Transport, Timeout: 8 * time.Second, CheckRedirect: retailPublicRatesClient.CheckRedirect}
+	}
+	return client, nil
+}
+
+// readRetailSupplyPrices 仅访问已登记渠道同源的公开价格接口，独立构造请求，绝不转发库存 Key。
+func readRetailSupplyPrices(ctx context.Context, origin string) (retailprice.SupplyPrices, error) {
+	if origin == "" || retailprice.RateFeedOrigin(origin) != origin {
+		return nil, errRetailModelList
+	}
+	client, err := retailCatalogClient(origin)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/api/pricing", nil)
+	if err != nil {
+		return nil, errRetailModelList
+	}
+	req.Header.Set("Cache-Control", "no-cache")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, errRetailModelList
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Link") != "" {
+		return nil, errRetailModelList
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, (4<<20)+1))
+	if err != nil {
+		return nil, errRetailModelList
+	}
+	return retailprice.ParseSupplyPrices(raw)
 }
 
 // readRetailModelPage closes each bounded response before another request can be issued. Upstream
@@ -171,6 +209,7 @@ func (retailModelsHandler) NewPayload() any { return nil }
 func (h retailModelsHandler) Run(ctx context.Context, task *model.SystemTask, runner string) {
 	b, _, err := model.GetRetailPriceBook()
 	seen := map[int]bool{}
+	catalogs := map[string]retailprice.SupplyPrices{}
 	failed := 0
 	if err == nil && common.IsRetailSite() && b.Enabled {
 		for _, binding := range b.GroupBindings {
@@ -198,11 +237,32 @@ func (h retailModelsHandler) Run(ctx context.Context, task *model.SystemTask, ru
 			if e == nil {
 				names, e = readRetailSiteModelList(ctx, src.Type, src.GetBaseURL(), src.Key)
 			}
+			var catalog retailprice.SupplyPrices
+			if e == nil {
+				// 同站所有线路共享本轮的一次匿名读取，包括失败结果；模型清单仍逐 Key 获取。
+				origin := retailprice.RateFeedOrigin(src.GetBaseURL())
+				var cached bool
+				catalog, cached = catalogs[origin]
+				if !cached {
+					catalog, e = readRetailSupplyPrices(ctx, origin)
+					catalogs[origin] = catalog
+				}
+				for _, g := range latest.GroupBindings {
+					if g.ChannelID == id && g.FollowModels && len(catalog[g.UpstreamGroup]) == 0 {
+						e = errRetailModelList
+						break
+					}
+				}
+				if e != nil {
+					names = nil
+					catalog = nil
+				}
+			}
 			if ctx.Err() != nil {
 				err = ctx.Err()
 				break
 			}
-			if changed, writeErr := model.ApplyRetailModelList(ctx, v, id, src, names); writeErr != nil || e != nil {
+			if changed, writeErr := model.ApplyRetailModelCatalog(ctx, v, id, src, names, catalog); writeErr != nil || e != nil {
 				failed++
 			} else if changed {
 				model.InitChannelCache()

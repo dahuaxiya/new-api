@@ -5,12 +5,21 @@ import (
 	"strconv"
 )
 
-// ModelSyncState records only model IDs. A second complete observation confirms a removal.
+// SupplyPrice 保存上次核验的分档。空档位是撤价标记，防止回退到无关的官方价格。
+type SupplyPrice struct {
+	Checked int64  `json:"checked"`
+	Tiers   []Tier `json:"tiers"`
+}
+
+// ModelSyncState 将模型清单与单价绑定到同一条线路，随改绑一起清除。
 type ModelSyncState struct {
-	Missing []string `json:"missing,omitempty"`
-	Paused  []string `json:"paused,omitempty"`
-	Pending []string `json:"pending,omitempty"`
-	Failed  bool     `json:"failed,omitempty"`
+	Source  string                 `json:"price_source,omitempty"`
+	Group   string                 `json:"price_group,omitempty"`
+	Prices  map[string]SupplyPrice `json:"prices,omitempty"`
+	Missing []string               `json:"missing,omitempty"`
+	Paused  []string               `json:"paused,omitempty"`
+	Pending []string               `json:"pending,omitempty"`
+	Failed  bool                   `json:"failed,omitempty"`
 }
 
 // SyncID isolates observations for local groups sharing one credential.
@@ -20,6 +29,12 @@ func (b GroupBinding) SyncID() string { return strconv.Itoa(b.ChannelID) + ":" +
 // belong to the operator. Empty or failed reads never count as evidence that a model disappeared.
 // The returned public names must be added to channel abilities in the same transaction.
 func (b *Book) ApplyModelList(binding GroupBinding, upstream []string, mapping map[string]string, now int64) []string {
+	return b.ApplyPricedModelList(binding, upstream, mapping, now, "", nil)
+}
+
+// ApplyPricedModelList 仅发布当前凭据确实能访问的模型。价格读取失败时调用方传空清单，
+// 保留上次完整观察；成功读取后，无法定价的新增模型会在下一轮自动重试。
+func (b *Book) ApplyPricedModelList(binding GroupBinding, upstream []string, mapping map[string]string, now int64, source string, tariffs map[string][]Tier) []string {
 	if !binding.FollowModels {
 		return nil
 	}
@@ -28,15 +43,17 @@ func (b *Book) ApplyModelList(binding GroupBinding, upstream []string, mapping m
 	}
 	key := binding.SyncID()
 	old := b.ModelSync[key]
-	state := ModelSyncState{}
+	state := ModelSyncState{Source: old.Source, Group: old.Group, Prices: old.Prices}
 
 	present := map[string]bool{}
 	for _, id := range upstream {
 		present[id] = true
 	}
 	prices := map[string]Model{}
+	builtIn := map[string]Model{}
 	existing := map[string]bool{}
 	for _, m := range OfficialModels() {
+		builtIn[m.ID] = m
 		prices[m.ID] = m
 	}
 	for _, m := range b.Models {
@@ -75,6 +92,40 @@ func (b *Book) ApplyModelList(binding GroupBinding, upstream []string, mapping m
 	if ri >= 0 {
 		route = p.Routes[ri]
 	}
+	// 先更新存量单价，再判断路由是否已存在，否则已上架的模型永远收不到调价。
+	if source != "" {
+		state.Source, state.Group, state.Prices = source, binding.UpstreamGroup, map[string]SupplyPrice{}
+		if old.Source == source && old.Group == binding.UpstreamGroup {
+			for name, price := range old.Prices {
+				// 首次缺失不能续期，也不能提前撤价。保留原核验时间，仍受有效期限制。
+				if route.Models[name] == name {
+					state.Prices[name] = price
+				}
+			}
+		}
+		for _, name := range upstream {
+			m, known := prices[name]
+			_, special := b.XingTariffs[p.ID][name]
+			if special || (known && ((m.Kind != "" && m.Kind != "text") || m.OfficialModel != name)) || (ChannelMapping{values: mapping}).Target(name) != name || (route.Models[name] != "" && route.Models[name] != name) {
+				continue
+			}
+			tiers := tariffs[name]
+			if len(tiers) == 0 {
+				if _, tracked := state.Prices[name]; tracked {
+					state.Prices[name] = SupplyPrice{}
+					state.Pending = append(state.Pending, name)
+				}
+				continue
+			}
+			// 新目录项只提供模型身份和本站限额。实际报价必须重新匹配分组快照，不能跨站借价。
+			if !known {
+				m = Model{ID: name, OfficialModel: name, Kind: "text", MaxInput: 200000, MaxOutput: 32768}
+			}
+			m = withSupplyPrice(m, source, SupplyPrice{Checked: now, Tiers: tiers})
+			prices[name] = m
+			state.Prices[name] = SupplyPrice{Checked: now, Tiers: m.Tiers}
+		}
+	}
 	recognized := map[string]bool{}
 	abilities := []string{}
 	for public, target := range route.Models {
@@ -89,11 +140,16 @@ func (b *Book) ApplyModelList(binding GroupBinding, upstream []string, mapping m
 		m, ok := prices[name]
 		target := (ChannelMapping{values: mapping}).Target(name)
 		// Only new routes need an explicit supported modality. Historical routes keep their contract.
-		if !ok || (m.Kind != "text" && m.Kind != "image") || m.OfficialModel != name || m.VerifiedAt > now || m.ValidUntil <= now || target != name || (route.Models[name] != "" && route.Models[name] != name) {
+		requiresPrice := m.PriceMode == "upstream" || (source != "" && route.Models[name] == "")
+		if (requiresPrice && len(state.Prices[name].Tiers) == 0) || !ok || (m.Kind != "text" && m.Kind != "image") || m.OfficialModel != name || m.VerifiedAt > now || m.ValidUntil <= now || target != name || (route.Models[name] != "" && route.Models[name] != name) {
 			state.Pending = append(state.Pending, name)
 			continue
 		}
 		if !existing[name] {
+			// 目录自带的官方价仍可供不跟价的其他线路使用，不能用首个供应商的价格覆盖。
+			if original, found := builtIn[name]; found {
+				m = original
+			}
 			b.Models = append(b.Models, m)
 			existing[name] = true
 		}
@@ -119,6 +175,11 @@ func (b *Book) ApplyModelList(binding GroupBinding, upstream []string, mapping m
 		slices.Sort(*list)
 		*list = slices.Compact(*list)
 	}
+	for name := range state.Prices {
+		if route.Models[name] != name {
+			delete(state.Prices, name)
+		}
+	}
 	b.ModelSync[key] = state
 	if len(route.Models) > 0 {
 		if ri < 0 {
@@ -132,4 +193,56 @@ func (b *Book) ApplyModelList(binding GroupBinding, upstream []string, mapping m
 	}
 	slices.Sort(abilities)
 	return abilities
+}
+
+// withSupplyPrice 生成独立的报价副本，保留站点原有准入限额。三次轮询未能续期则停止接单。
+func withSupplyPrice(m Model, source string, price SupplyPrice) Model {
+	m.MaxInput = m.InputTokenLimit()
+	m.PriceMode, m.Currency, m.Source = "upstream", "USD", source
+	m.VerifiedAt, m.ValidUntil = price.Checked, price.Checked+1800
+	m.Tiers = slices.Clone(price.Tiers)
+	return m
+}
+
+// supplyTariff 只接受本组、当前站点和原始模型名一致的报价。即使存在全局目录项，
+// 上游独有模型也必须有自己的有效价格；已撤价的线路不能沿用全局基价。
+func (b Book) supplyTariff(p Product, route Route, m Model, now int64) (Model, bool) {
+	fallback := m.PriceMode != "upstream" && m.ValidUntil > now
+	binding := b.Binding(p.BindingGroup, route.ChannelID)
+	if binding == nil || !binding.FollowModels || !p.Public {
+		return m, fallback
+	}
+	state := b.ModelSync[binding.SyncID()]
+	price, ok := state.Prices[m.ID]
+	if !ok {
+		return m, fallback
+	}
+	if state.Group != binding.UpstreamGroup || route.Models[m.ID] != m.ID || m.ID != m.OfficialModel || (m.Kind != "" && m.Kind != "text") || price.Checked <= 0 || price.Checked > now || now-price.Checked >= 1800 || len(price.Tiers) == 0 || len(price.Tiers) > 2 {
+		return Model{}, false
+	}
+	origin := RateFeedOrigin(state.Source)
+	if origin == "" || origin+"/api/pricing" != state.Source {
+		return Model{}, false
+	}
+	if site := b.RateSiteByChannel[route.ChannelID]; site != 0 && RateFeedOrigin(b.SiteFeeds[site].URL) != origin {
+		return Model{}, false
+	}
+	// 持久化快照也是输入边界，损坏的价格不能进入预扣或结算。
+	last := 0
+	for _, tier := range price.Tiers {
+		if tier.UpTo <= last || tier.UpTo > 2000000 {
+			return Model{}, false
+		}
+		last = tier.UpTo
+		for i, raw := range tier.Prices.Values() {
+			v, err := Amount(raw)
+			if err != nil || (i < 2 && !v.IsPositive()) {
+				return Model{}, false
+			}
+		}
+	}
+	if last < m.InputTokenLimit() {
+		return Model{}, false
+	}
+	return withSupplyPrice(m, state.Source, price), true
 }

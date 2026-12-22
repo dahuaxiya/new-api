@@ -55,6 +55,11 @@ func RetailModelListSource(db *gorm.DB, id int) (*Channel, error) {
 // ApplyRetailModelList commits abilities and the price book together. Revalidate the credential under
 // the price lock: a delayed response must not publish to a replaced Key, site, or protocol.
 func ApplyRetailModelList(ctx context.Context, expected int64, id int, source *Channel, names []string) (bool, error) {
+	return ApplyRetailModelCatalog(ctx, expected, id, source, names, nil)
+}
+
+// ApplyRetailModelCatalog 在同一事务提交价格、路由与渠道能力。异步读取期间换 Key 或改绑则整批放弃。
+func ApplyRetailModelCatalog(ctx context.Context, expected int64, id int, source *Channel, names []string, catalog retailprice.SupplyPrices) (bool, error) {
 	if source == nil && len(names) > 0 {
 		return false, retailprice.ErrAccess
 	}
@@ -91,7 +96,14 @@ func ApplyRetailModelList(ctx context.Context, expected int64, id int, source *C
 				if b.ChannelID != id || !b.FollowModels {
 					continue
 				}
-				for _, name := range book.ApplyModelList(b, names, mapping, time.Now().Unix()) {
+				var endpoint string
+				if catalog != nil {
+					if source == nil || len(catalog[b.UpstreamGroup]) == 0 {
+						return retailprice.ErrConfig
+					}
+					endpoint = retailprice.RateFeedOrigin(source.GetBaseURL()) + "/api/pricing"
+				}
+				for _, name := range book.ApplyPricedModelList(b, names, mapping, time.Now().Unix(), endpoint, catalog[b.UpstreamGroup]) {
 					if !slices.Contains(models, name) {
 						models = append(models, name)
 					}

@@ -191,6 +191,7 @@ func mutateRetailPriceBookIn(db *gorm.DB, ctx context.Context, expected int64, a
 			return retailprice.ErrConfig
 		}
 		oldChecks := book.OfficialPriceChecks
+		oldObservations := maps.Clone(book.ModelSync)
 		oldFactors := map[string]string{}
 		for _, p := range book.Products {
 			oldFactors[p.ID] = p.FollowSaleMultiplier
@@ -270,6 +271,19 @@ func mutateRetailPriceBookIn(db *gorm.DB, ctx context.Context, expected int64, a
 		if actorID == 0 && !renewal && !samePrices {
 			withoutChecks := book
 			withoutChecks.OfficialPriceChecks = oldChecks
+			// 同价续期只延长新请求的有效期。对比副本只还原时间，任何单价、暂停或撤价变化仍推进版本。
+			withoutChecks.ModelSync = maps.Clone(book.ModelSync)
+			for id, observation := range withoutChecks.ModelSync {
+				observation.Prices = maps.Clone(observation.Prices)
+				for name, price := range observation.Prices {
+					old := oldObservations[id].Prices[name]
+					if old.Checked > 0 && price.Checked > 0 && now-old.Checked < 1800 {
+						price.Checked = old.Checked
+						observation.Prices[name] = price
+					}
+				}
+				withoutChecks.ModelSync[id] = observation
+			}
 			prior, err := common.Marshal(withoutChecks)
 			if err != nil {
 				return err

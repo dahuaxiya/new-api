@@ -47,7 +47,7 @@ export function quoteCoverage(
   }
   const { book } = state
   const offers = new Map(catalog.products.map((p) => [p.id, p.models]))
-  const prices = new Map(book.models.map((m) => [m.id, m.valid_until]))
+  const prices = new Map(book.models.map((m) => [m.id, m]))
   const pauses = new Map(
     book.group_bindings
       ?.filter((b) => b.follow_models)
@@ -73,11 +73,23 @@ export function quoteCoverage(
     const missing: QuoteCoverage['missing'] = []
     for (const id of [...configured].sort()) {
       if (quoted.has(id)) continue
-      const expiry = prices.get(id)
+      const model = prices.get(id)
+      // 跟价按渠道核验。新模型的全局目录项只保存初始信息，不代表任一线路的当前有效期。
+      const deadlines = product.routes
+        .filter((r) => r.models[id])
+        .map((r) => {
+          const snapshot =
+            book.model_sync?.[`${r.channel_id}:${product.binding_group}`]
+              ?.prices?.[id]
+          if (snapshot) return snapshot.checked ? snapshot.checked + 1800 : 0
+          return model?.price_mode === 'upstream' ? 0 : model?.valid_until
+        })
       const tariff = book.xing_model_tariffs?.[product.id]?.[id]
       const now = catalog.server_time ?? state.server_time
       // 分时跟价可能覆盖基础有效期。只有所有候选都明确暂停，才能将整项归因为同步暂停。
-      const expired = expiry !== undefined && expiry <= now && !tariff
+      const expired =
+        !tariff &&
+        deadlines.every((expiry) => expiry !== undefined && expiry <= now)
       const candidates = product.routes.filter((r) => r.models[id])
       // 视频跟价以 xAI 合同为准，启用后旧目录暂停记录不再阻断。
       const paused =
