@@ -403,6 +403,11 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		targetHeader.Set(key, value)
 	}
 	targetHeader.Set("Content-Type", c.Request.Header.Get("Content-Type"))
+	return DialUpstreamWS(c, info, fullRequestURL, targetHeader)
+}
+
+// DialUpstreamWS 共用原生 WS 的代理、TLS 和握手错误处理。零售调用者必须传入已通过出站核验的地址与请求头。
+func DialUpstreamWS(c *gin.Context, info *common.RelayInfo, fullRequestURL string, targetHeader http.Header) (*websocket.Conn, error) {
 	dialer := *websocket.DefaultDialer
 	if info.ChannelSetting.Proxy != "" {
 		proxyURL, _, proxyErr := common2.ParseProxyURLRuntime(info.ChannelSetting.Proxy)
@@ -414,7 +419,7 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if info.ChannelSetting.TLSInsecureSkipVerify {
 		dialer.TLSClientConfig = common2.InsecureTLSConfig
 	}
-	targetConn, resp, err := dialer.DialContext(c.Request.Context(), fullRequestURL, targetHeader)
+	targetConn, resp, err := dialer.DialContext(c.Request.Context(), toWebSocketURL(fullRequestURL), targetHeader)
 	if err != nil {
 		statusCode := http.StatusInternalServerError
 		if resp != nil {
@@ -526,6 +531,10 @@ func keepUpstreamRedirectResponse(_ *http.Request, _ []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
+// RetailWSTransport 将已完成报价、授权和供货快照校验的请求送入本连接的上游 WS。
+type RetailWSTransport func(*gin.Context, *http.Request, *common.RelayInfo) (*http.Response, error)
+
+// doRequest 在最终出站检查之后选择传输方式，禁止原生 WS 绕过零售账本。
 func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http.Response, error) {
 	// Parameter overrides and protocol conversions have finished; validate the actual outgoing contract.
 	if err := service.GuardRetailUpstream(c, req, info); err != nil {
@@ -577,7 +586,23 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	common2.SetContextKey(c, appconstant.ContextKeyUpstreamRequestOrigin, req.URL.Scheme+"://"+req.URL.Host)
 	req, diagnostic := common2.StartResponsesDiagnostic(req, info.UserId, c.GetString(common2.UsageSessionKey), c.GetString(common2.RequestIdKey))
 	observe := relaycapture.Current(c).Upstream(req)
-	resp, err := relayClient.Do(req)
+	var resp *http.Response
+	if c.GetBool("retail_ws_native") {
+		// 原生连接一旦写入，失败不能重新走 HTTP，否则可能重复采购。
+		transport, _ := c.Get("retail_ws_transport")
+		send, ok := transport.(RetailWSTransport)
+		if !ok {
+			_ = req.Body.Close()
+			return nil, errors.New("missing retail websocket transport")
+		}
+		resp, err = send(c, req, info)
+		if err != nil {
+			// 此分支没有 http.Client 接管请求体，握手失败也要释放重放读取器。
+			_ = req.Body.Close()
+		}
+	} else {
+		resp, err = relayClient.Do(req)
+	}
 	observe(resp)
 	diagnostic.HTTPResult(resp, err)
 	if err != nil {

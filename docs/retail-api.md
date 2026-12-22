@@ -7,8 +7,10 @@
 - 客户在现有 API 密钥页面创建 `service_mode=retail` 的“余额计费 API”Key。已有 Key 不允许修改业务类型，切换服务需要创建新 Key。
 - 上游通过已有渠道页配置，支持 OpenAI、Anthropic、Sub2API、New API 等同步模型渠道。订阅供货先由 vm2api 转为兼容接口；第三方服务直接接入渠道。
 - 客户可调用 `POST /v1/chat/completions`、`POST /v1/responses`、`POST /v1/messages`，支持同步响应及 SSE；可用 `GET /v1/models` 查看可售模型。
-- WebSocket、Realtime、Playground、异步任务、compact、count_tokens、图片/音视频专用接口不在本期开放范围。此限制按 API 路径执行，并非对兼容文本接口中所有多模态字段做能力认证。
-- 使用 Responses 续聊时，客户端可以随 `input` 重发历史消息及 reasoning、compaction 项的 `encrypted_content`。上游决定能否使用该密文。使用 `previous_response_id` 时，本地需能核对原 Key、渠道和上游凭据，上游需能找回前文。遇到 `previous_response_not_found` 时，可改用完整历史重试。
+- Realtime、Playground、异步任务、compact、count_tokens、图片/音视频专用接口不在本期开放范围。此限制按 API 路径执行，并非对兼容文本接口中所有多模态字段做能力认证。
+- `GET /v1/responses` 可升级为 WebSocket。每轮显式发送 `store:false` 时，使用同一连接、同一 `stream_id` 和模型，可以用 `previous_response_id` 引用刚完成的上一轮，只发新增的 `input`。每轮仍独立鉴权、报价和结算。
+- 原生 OpenAI Responses 渠道开启 `responses_websocket_enabled` 时复用上游连接；未开启时，网关在当前连接内暂存最近一轮的输入、输出和 Lite 工具目录（合计最多 4 MiB），在报价前补齐上下文，再通过 HTTP 发送。需能核实原 Key、模型、渠道和上游凭据，不支持带自定义请求头覆盖的线路。续聊状态不会写入跨连接缓存。
+- 断开重连、上下文超限或收到 `previous_response_not_found` 时，去掉 `previous_response_id`，随 `input` 重发完整历史，包括 reasoning、compaction 项的 `encrypted_content`。上游决定能否使用该密文。
 - 账务管理提供 root 会话 API 和渠道页“中转账务”入口，支持三类账本查询与预留释放；尚无自动采购账单导入或实时利润报表。
 
 ## 供货配置

@@ -301,3 +301,53 @@ func TestRetailCodexItemNoteBounds(t *testing.T) {
 	require.True(t, utf8.ValidString(gjson.GetBytes(got, "content").Str))
 	require.LessOrEqual(t, len(gjson.GetBytes(got, "content").Str), len("Earlier Codex mcp_call record:\nmcp_call ")+retailCodexNoteFieldLimit)
 }
+
+// TestRetailWSHistoryScope 验证长对话只在同一连接、流和身份下可用，出站时还要复核供应凭据和存储策略。
+func TestRetailWSHistoryScope(t *testing.T) {
+	newTurn := func(h *RetailWSHistory, stream, model string, token int) *gin.Context {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+		c.Set("id", 72)
+		c.Set("token_id", token)
+		c.Set("retail_client_no_store", true)
+		h.Begin(c, stream, model)
+		return c
+	}
+	req := httptest.NewRequest("POST", "https://fixture.example/v1/responses", nil)
+	req.Header.Set("Authorization", "Bearer fixture")
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 3, ChannelType: constant.ChannelTypeOpenAI}}
+	var h RetailWSHistory
+	c := newTurn(&h, "lane", "model", 9)
+	first := []byte(`{"store":false,"model":"route","input":"` + strings.Repeat("x", 256<<10) + `"}`)
+	require.True(t, checkRetailResponseOrigin(c, req, info, first))
+	const id = "resp_private_fixture"
+	RememberRetailResponse(c, id, gjson.Parse(`{"status":"completed","output":[]}`))
+	// 每个分支从同一已完成快照开始，避免前一个拒绝影响后续检查。
+	for _, tc := range []struct {
+		stream, model string
+		token         int
+	}{{"other", "model", 9}, {"lane", "new", 9}, {"lane", "model", 10}} {
+		copy := h
+		require.False(t, BindRetailPreviousResponse(newTurn(&copy, tc.stream, tc.model, tc.token), id))
+	}
+	next := newTurn(&h, "lane", "model", 9)
+	require.True(t, BindRetailPreviousResponse(next, id))
+	require.Greater(t, len(next.GetString("retail_previous_history")), maxRetailHistory)
+	data := []byte(`{"store":false,"model":"route","input":[]}`)
+	require.True(t, checkRetailResponseOrigin(next, req, info, data))
+	require.False(t, checkRetailResponseOrigin(next, req, info, []byte(`{"store":true,"model":"route","input":[]}`)))
+	require.False(t, checkRetailResponseOrigin(next, req, info, []byte(`{"store":false,"model":"changed","input":[]}`)))
+	req.Header.Set("Authorization", "Bearer rotated")
+	require.False(t, checkRetailResponseOrigin(next, req, info, data))
+	require.False(t, BindRetailPreviousResponse(newTurn(&h, "lane", "model", 9), id))
+}
+
+// TestRetailWSHistoryIncomplete 不完整或超出预算的结果不能留下可引用的半段历史。
+func TestRetailWSHistoryIncomplete(t *testing.T) {
+	for _, response := range []string{`{"status":"incomplete","output":[]}`, `{"status":"completed"}`, `{"status":"completed","output":["` + strings.Repeat("x", maxRetailWSHistory) + `"]}`} {
+		var h RetailWSHistory
+		h.remember("key", retailResponseOrigin{}, "", `"hi"`, gjson.Parse(response))
+		require.Empty(t, h.key)
+		require.Empty(t, h.reply.input)
+	}
+}

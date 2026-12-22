@@ -11,7 +11,9 @@ import (
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
+	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"github.com/tidwall/gjson"
@@ -43,6 +45,22 @@ func (s *responsesWSSession) runRetailCall(c *gin.Context, state *responsesWSCal
 	}()
 	writer := &retailWSWriter{ResponseWriter: c.Writer, session: s, capture: relaycapture.Current(c), streamID: create.StreamID}
 	c.Writer = writer
+	if gjson.GetBytes(create.Body, "store").Type == gjson.False {
+		s.retailHistory.Begin(c, create.StreamID, create.Request.Model)
+	} else {
+		// 在解析和预扣前阻止临时历史被拼到允许存储的请求中。
+		s.retailHistory = service.RetailWSHistory{}
+	}
+	c.Set("retail_ws_transport", relaychannel.RetailWSTransport(s.sendRetailWS))
+	// 失败、取消、HTTP 或缺少完整终帧时，不能在下轮沿用旧上游连接或授权。
+	defer func() {
+		if writer.status >= 400 || writer.terminal == nil || ctx.Err() != nil {
+			s.retailHistory = service.RetailWSHistory{}
+		}
+		if !s.retailHistory.Native() {
+			s.releaseRetailTarget()
+		}
+	}()
 	s.retailRelay(c)
 	state.terminal = writer.terminal
 	if writer.status >= 400 {
