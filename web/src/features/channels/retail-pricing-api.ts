@@ -327,6 +327,8 @@ export type RetailBindingState = {
     string,
     {
       pending?: string[]
+      failure?: string
+      pending_reasons?: Record<string, string>
       paused?: string[]
       failed?: boolean
       prices?: Record<string, { checked: number }>

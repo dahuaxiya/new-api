@@ -129,7 +129,9 @@ func GetRetailPricingAdmin(c *gin.Context) {
 			// 任务错误可能含数据库或网络细节，管理页只返回分类。
 			if task.Status == model.SystemTaskStatusFailed {
 				syncStatus["reason"] = "sync_failed"
-				if report != nil {
+				if len(report[retailprice.OfficialPriceReasonParse]) > 0 {
+					syncStatus["reason"] = retailprice.OfficialPriceReasonParse
+				} else if len(report[retailprice.OfficialPriceReasonUnavailable]) > 0 {
 					syncStatus["reason"] = retailprice.OfficialPriceReasonUnavailable
 				}
 			}

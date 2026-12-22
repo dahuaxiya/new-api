@@ -1,5 +1,14 @@
 {
   "translation": {
+    "Model list unavailable or incomplete": "Model list unavailable or incomplete",
+    "Could not fetch supplier prices": "Could not fetch supplier prices",
+    "Price table could not be parsed": "Price table could not be parsed",
+    "Supplier group missing from price table": "Supplier group missing from price table",
+    "Model missing from supplier price table": "Model missing from supplier price table",
+    "Model mapping or type conflict": "Model mapping or type conflict",
+    "Unsupported or ambiguous billing rule": "Unsupported or ambiguous billing rule",
+    "Base prices expiring within 48 hours": "Base prices expiring within 48 hours",
+    "Route-specific supplier prices renew separately.": "Route-specific supplier prices renew separately.",
     "Missing from upstream catalog": "Нет в каталоге поставщика, поставка приостановлена",
     "Upstream price unavailable": "Цена поставщика недоступна",
     "Upstream base price per second": "Базовая цена за секунду",

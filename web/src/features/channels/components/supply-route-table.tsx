@@ -33,6 +33,7 @@ import {
   type RetailBindingState,
   type RetailGroupBinding,
 } from '../retail-pricing-api'
+import { PriceSyncReason } from './price-sync-reason'
 
 /** 对齐本站分组、库存、报价与模型同步开关，窄屏继续使用同一组开关与字段。
  * @param props 已保存的站点报价、保序的绑定草稿和跟随模型的编辑回调。
@@ -119,6 +120,8 @@ export function SupplyRouteTable(props: {
                 )}
                 {observation?.failed && (
                   <small className='text-destructive block'>
+                    <PriceSyncReason reason={observation.failure} />
+                    {observation.failure && ' · '}
                     {t(
                       'Models or prices unavailable. Previous routes retained.'
                     )}
@@ -143,7 +146,14 @@ export function SupplyRouteTable(props: {
                         'Missing prices, unsupported billing or conflicting model IDs are retried on the next sync.'
                       )}
                     </p>
-                    {observation.pending.join(', ')}
+                    {observation.pending.map((name) => (
+                      <div key={name}>
+                        {name}{' '}
+                        <PriceSyncReason
+                          reason={observation.pending_reasons?.[name]}
+                        />
+                      </div>
+                    ))}
                   </details>
                 )}
               </TableHead>

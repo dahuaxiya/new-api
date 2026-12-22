@@ -20,6 +20,8 @@ const (
 	OfficialPriceReasonStructure   = "structure_changed"
 	OfficialPriceReasonReview      = "review_required"
 	OfficialPriceReasonUnverified  = "unverified"
+	OfficialPriceReasonParse       = "parse_failed"
+	OfficialPriceReasonUnsupported = "unsupported_billing"
 	OfficialPriceReasonUnavailable = "source_unavailable"
 	OfficialPriceReasonPromotion   = "promotion_ended"
 	DefaultReviewBPS               = 1000
@@ -30,6 +32,10 @@ const imagesHeader = "| Model | Modality | Input | Output | Cached input |"
 const claudeHeader = "| Model | Base input tokens | 5m cache writes | 1h cache writes | Cache hits and refreshes | Output tokens |"
 
 var claudeName = regexp.MustCompile(`^Claude (Opus|Sonnet|Fable) ([0-9]+(\.[0-9]+)?)$`)
+
+// 只接受完整的模型列表与已知缓存倍率，不能因脚注编号未变就沿用旧规则。
+var cacheNote = regexp.MustCompile(`^(?:\*<sup>([12]) )?Cache hits and refreshes on (Claude [A-Za-z]+ [0-9.]+(?:(?:, |, and | and )Claude [A-Za-z]+ [0-9.]+)*) are priced at (0\.025|0\.05)x the base input price\.(?:</sup>\*)?$`)
+var noteSeparator = regexp.MustCompile(`, and |, | and `)
 var claudeUSD = regexp.MustCompile(`^\$([0-9.]+) / MTok(?:<sup>([123])</sup>)?$`)
 
 // officialTable requires one exact standard section and header. Reading stops at the end
@@ -63,11 +69,11 @@ func officialTable(doc, section, header string) [][]string {
 
 // moneyColumns refuses missing prices, rounding and unknown footnotes. A zero rate must
 // have an explicit, independently supported billing meaning (e.g. no cache writes on image output).
-func moneyColumns(cells []string, claude bool, doc string) []string {
+func moneyColumns(cells []string, claudeModel, doc string) []string {
 	values := make([]string, 0, len(cells))
-	for _, cell := range cells {
+	for column, cell := range cells {
 		raw, ok := strings.CutPrefix(cell, "$")
-		if claude {
+		if claudeModel != "" {
 			match := claudeUSD.FindStringSubmatch(cell)
 			if match == nil {
 				return nil
@@ -75,12 +81,30 @@ func moneyColumns(cells []string, claude bool, doc string) []string {
 			raw = match[1]
 			// A reused footnote number is not evidence that the previous condition still applies.
 			switch match[2] {
-			case "1":
-				ok = strings.Contains(doc, "Cache hits and refreshes on Claude Fable 5.2, Claude Mythos 5.2, Claude Fable 5.1, and Claude Mythos 5.1 are priced at 0.025x the base input price.")
-			case "2":
-				ok = strings.Contains(doc, "Cache hits and refreshes on Claude Opus 5.5 and Claude Sonnet 5.5 are priced at 0.05x the base input price.")
+			case "1", "2":
+				if column != 3 {
+					return nil
+				}
+				ok = false
+				for line := range strings.SplitSeq(doc, "\n") {
+					note := cacheNote.FindStringSubmatch(line)
+					if note == nil || !slices.Contains(noteSeparator.Split(note[2], -1), claudeModel) {
+						continue
+					}
+					// 同一模型出现两次或缓存列与脚注倍率不符，都不能自动续价。
+					if ok || (note[1] != "" && note[1] != match[2]) || (match[2] == "1") != (note[3] == "0.025") {
+						return nil
+					}
+					input, _ := Amount(values[0])
+					ratio, _ := Amount(note[3])
+					price, err := Amount(raw)
+					ok = err == nil && input.Mul(ratio).Equal(price)
+					if !ok {
+						return nil
+					}
+				}
 			case "3":
-				ok = strings.Contains(doc, "The $2/$10 per million input/output token pricing for Claude Sonnet 5, announced at launch as introductory pricing through August 31, 2026, is now the standard price.")
+				ok = claudeModel == "Claude Sonnet 5" && (column == 0 || column == 4) && strings.Contains(doc, "The $2/$10 per million input/output token pricing for Claude Sonnet 5, announced at launch as introductory pricing through August 31, 2026, is now the standard price.")
 			}
 		}
 		n, err := Amount(raw)
@@ -95,6 +119,19 @@ func moneyColumns(cells []string, claude bool, doc string) []string {
 // ParseOfficialPrices reads only standard USD tariffs that match established retail billing
 // dimensions. Downstream enrollment independently checks ID, provenance, kind and tier bounds.
 func ParseOfficialPrices(url, raw string) map[string][]Tier {
+	return ParseOfficialFeed(url, raw).Prices
+}
+
+// OfficialFeed 将文档结构异常与表内不支持的行分开，防止图片成功掩盖文本表失效。
+type OfficialFeed struct {
+	Prices                  map[string][]Tier
+	Unsupported             map[string]bool
+	TextFailed, ImageFailed bool
+}
+
+// ParseOfficialFeed 独立核验各标准价表，异常分区不能借用其他服务等级或相邻表续价。
+func ParseOfficialFeed(url, raw string) OfficialFeed {
+	feed := OfficialFeed{Prices: map[string][]Tier{}, Unsupported: map[string]bool{}, TextFailed: true, ImageFailed: url == OpenAIPriceURL}
 	var lines []string
 	for l := range strings.SplitSeq(raw, "\n") {
 		if l = strings.TrimSpace(l); l != "" {
@@ -105,39 +142,49 @@ func ParseOfficialPrices(url, raw string) map[string][]Tier {
 		}
 	}
 	doc := "\n" + strings.Join(lines, "\n") + "\n"
-	result := map[string][]Tier{}
+	result := feed.Prices
 	var rows [][]string
 	switch url {
 	case ClaudePriceURL:
 		if !strings.Contains(doc, "All prices are in USD.") || !strings.Contains(doc, "include the full [1M token context window](https://platform.claude.com/docs/en/build-with-claude/context-windows) at standard pricing.") {
-			return result
+			return feed
 		}
 		rows = officialTable(doc, "\n## Model pricing\nThe following table shows pricing for all Claude models:", claudeHeader)
 	case OpenAIPriceURL:
-		result = parseImagePrices(doc)
-		if !strings.Contains(doc, "\nShort context: ≤272K input tokens. Long context: >272K input tokens.\n") {
-			return result
+		parseImagePrices(doc, &feed)
+		// 新版把边界移入 Flagship 段落。只接受整单切档、含缓存的 272K 规则。
+		const rule = "For models and service tiers with **Long** rates, use **Short** for requests with up to 272,000 input tokens, including cached input. Above 272,000 input tokens, Long rates apply to all input and output tokens in that request."
+		section := "\nFlagship models\n"
+		if strings.Contains(doc, section+rule+"\n") {
+			section += rule + "\n"
+		} else if !strings.Contains(doc, "\nShort context: ≤272K input tokens. Long context: >272K input tokens.\n") {
+			return feed
 		}
-		rows = officialTable(doc, "\nFlagship models\nSpeed\nPrices per 1M tokens.\nStandard\n### Standard pricing data", standardHeader)
+		rows = officialTable(doc, section+"Speed\nPrices per 1M tokens.\nStandard\n### Standard pricing data", standardHeader)
 	default:
-		return result
+		return feed
 	}
+	feed.TextFailed = len(rows) == 0
 	seen := map[string]bool{}
 	for _, row := range rows {
 		id := row[0]
+		claudeModel := ""
 		if url == ClaudePriceURL {
 			if !claudeName.MatchString(id) {
 				continue
 			}
+			claudeModel = id
 			id = strings.ToLower(strings.NewReplacer(" ", "-", ".", "-").Replace(id))
 		}
 		if seen[id] {
+			feed.Unsupported[id] = true
 			delete(result, id)
 			continue
 		}
 		seen[id] = true
-		a := moneyColumns(row[1:], url == ClaudePriceURL, doc)
+		a := moneyColumns(row[1:], claudeModel, doc)
 		if a == nil {
+			feed.Unsupported[id] = true
 			continue
 		}
 		if url == ClaudePriceURL {
@@ -146,18 +193,21 @@ func ParseOfficialPrices(url, raw string) map[string][]Tier {
 		}
 		result[id] = []Tier{{272000, pricesFromValues(a[:5])}, {1050000, pricesFromValues(a[5:])}}
 	}
-	return result
+	return feed
 }
 
 // parseImagePrices maps the existing text-prompt image contract only when both modalities
 // occur exactly once. Image input, edits and text output need a separate usage contract.
-func parseImagePrices(doc string) map[string][]Tier {
+func parseImagePrices(doc string, feed *OfficialFeed) {
+	// 只忽略展示锚点，保留计量单位、服务等级和表头校验。
+	doc = strings.ReplaceAll(doc, "\n<a id=\"image-generation\"></a>\n", "\n")
 	pairs := map[string][][]string{}
 	for _, row := range officialTable(doc, "\nMultimodal models\nPrices per 1M tokens unless noted.\nImages\nSpeed\nStandard\n### Grouped Pricing Table data", imagesHeader) {
 		pairs[row[0]] = append(pairs[row[0]], row)
 	}
-	result := map[string][]Tier{}
+	feed.ImageFailed = len(pairs) == 0
 	for id, pair := range pairs {
+		feed.Unsupported[id] = true
 		if len(pair) != 2 {
 			continue
 		}
@@ -168,12 +218,12 @@ func parseImagePrices(doc string) map[string][]Tier {
 		if im[1] != "Image" || txt[1] != "Text" || txt[3] != "-" {
 			continue
 		}
-		a := moneyColumns([]string{txt[2], im[3], txt[4], im[2], im[4]}, false, doc)
+		a := moneyColumns([]string{txt[2], im[3], txt[4], im[2], im[4]}, "", doc)
 		if a != nil {
-			result[id] = []Tier{{32000, Prices{a[0], a[1], a[2], "0", "0"}}}
+			delete(feed.Unsupported, id)
+			feed.Prices[id] = []Tier{{32000, Prices{a[0], a[1], a[2], "0", "0"}}}
 		}
 	}
-	return result
 }
 
 // OfficialPriceChangeBPS reports the largest absolute percentage change across all
@@ -223,7 +273,7 @@ func ReviewOfficialModelPrice(m *Model, url string, tiers []Tier, now int64, thr
 	if len(tiers) == 0 {
 		return false, false, 0, 0, OfficialPriceReasonMissing
 	}
-	if m.ID != m.OfficialModel || m.Currency != "USD" || m.Kind == "video" ||
+	if m.PriceMode == "upstream" || m.ID != m.OfficialModel || m.Currency != "USD" || m.Kind == "video" ||
 		strings.HasPrefix(m.ID, "claude-") != (url == ClaudePriceURL) ||
 		((m.Kind == "image") != strings.HasPrefix(m.ID, "gpt-image-")) {
 		return false, false, 0, 0, OfficialPriceReasonSource
@@ -273,7 +323,8 @@ func ReviewOfficialModelPrice(m *Model, url string, tiers []Tier, now int64, thr
 		return false, true, changeBPS, validUntil, OfficialPriceReasonReview
 	}
 	// 重复抓取只更新检查记录，不重置正在使用的核验时间和到期日。
-	if equal && m.PriceMode == "official" && m.ValidUntil > now+86400 && m.ValidUntil <= validUntil {
+	// 提前两天续价，避免正常轮询期间反复产生临期提醒。
+	if equal && m.PriceMode == "official" && m.ValidUntil > now+2*86400 && m.ValidUntil <= validUntil {
 		return true, false, 0, validUntil, ""
 	}
 	m.PriceMode, m.Tiers, m.VerifiedAt, m.ValidUntil = "official", slices.Clone(tiers), now, validUntil

@@ -78,3 +78,28 @@ func TestOfficialVendorDimensions(t *testing.T) {
 	require.Equal(t, []Tier{{32000, Prices{"5", "30", "1.25", "0", "0"}}}, ParseOfficialPrices(OpenAIPriceURL, doc)["gpt-image-2"])
 	require.Empty(t, ParseOfficialPrices(OpenAIPriceURL, strings.Replace(doc, "| Text |", "| Image |", 1)))
 }
+
+// TestOfficialContextAndAnchor 验证新文档的整单切档规则，并确保部分表失效不影响独立的图片表。
+func TestOfficialContextAndAnchor(t *testing.T) {
+	const rule = "For models and service tiers with **Long** rates, use **Short** for requests with up to 272,000 input tokens, including cached input. Above 272,000 input tokens, Long rates apply to all input and output tokens in that request."
+	doc := "Flagship models\n" + rule + "\nSpeed\nPrices per 1M tokens.\nStandard\n### Standard pricing data\n" + standardHeader + "\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| gpt-6.1-sol | $2 | $10 | $0.1 | $2.5 | $5 | $4 | $15 | $0.2 | $5 | $10 |\n\nMultimodal models\nPrices per 1M tokens unless noted.\n<a id=\"image-generation\"></a>\nImages\nSpeed\nStandard\n### Grouped Pricing Table data\n" + imagesHeader + "\n| --- | --- | --- | --- | --- |\n| gpt-image-2 | Image | $8 | $30 | $2 |\n| gpt-image-2 | Text | $5 | - | $1.25 |"
+	feed := ParseOfficialFeed(OpenAIPriceURL, doc)
+	require.Equal(t, OfficialModels()[0].Tiers, feed.Prices["gpt-6.1-sol"])
+	require.Equal(t, "30", feed.Prices["gpt-image-2"][0].Prices.Output)
+	broken := ParseOfficialFeed(OpenAIPriceURL, strings.Replace(doc, "272,000", "273,000", 1))
+	require.True(t, broken.TextFailed)
+	require.False(t, broken.ImageFailed)
+	require.NotContains(t, broken.Prices, "gpt-6.1-sol")
+	require.Contains(t, broken.Prices, "gpt-image-2")
+}
+
+// TestClaudeCacheNoteMembership 防止相似名称、错误倍率或调整后的脚注误给旧模型续价。
+func TestClaudeCacheNoteMembership(t *testing.T) {
+	doc := "All prices are in USD.\n## Model pricing\nThe following table shows pricing for all Claude models:\n" + claudeHeader + "\n| --- | --- | --- | --- | --- | --- |\n| Claude Opus 5.5 | $4 / MTok | $5 / MTok | $8 / MTok | $0.20 / MTok<sup>2</sup> | $20 / MTok |\n\n*<sup>2 Cache hits and refreshes on Claude Opus 5.6, Claude Opus 5.5, Claude Sonnet 5.6, and Claude Sonnet 5.5 are priced at 0.05x the base input price.</sup>*\ninclude the full [1M token context window](https://platform.claude.com/docs/en/build-with-claude/context-windows) at standard pricing."
+	require.Contains(t, ParseOfficialPrices(ClaudePriceURL, doc), "claude-opus-5-5")
+	for _, bad := range []string{strings.Replace(doc, "5.5,", "5.50,", 1), strings.Replace(doc, "0.05x", "0.5x", 1), strings.Replace(doc, "$0.20", "$0.25", 1), strings.Replace(doc, "2 Cache", "1 Cache", 1)} {
+		feed := ParseOfficialFeed(ClaudePriceURL, bad)
+		require.Empty(t, feed.Prices)
+		require.True(t, feed.Unsupported["claude-opus-5-5"])
+	}
+}

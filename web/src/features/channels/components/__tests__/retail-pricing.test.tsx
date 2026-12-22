@@ -645,7 +645,9 @@ it('discards a draft only after confirmation even on the same price version', as
 it('combines group lookup with expired and non-following base prices', async () => {
   const models = [
     { id: 'old', valid_until: 10, price_mode: 'official' },
-    { id: 'current', valid_until: 11, price_mode: 'official' },
+    { id: 'current', valid_until: 10 + 48 * 3600, price_mode: 'official' },
+    { id: 'later', valid_until: 11 + 48 * 3600, price_mode: 'official' },
+    { id: 'supplier', valid_until: 11, price_mode: 'upstream' },
     { id: 'manual', valid_until: 11, price_mode: 'manual' },
   ]
   const products = [
@@ -667,6 +669,11 @@ it('combines group lookup with expired and non-following base prices', async () 
     },
   })
   await openPricing(false)
+  // 到期边界按服务端时间计算，独立续期的线路单价不参与全局预警。
+  const alert = await screen.findByText('Base prices expiring within 48 hours')
+  expect(alert.parentElement).toHaveTextContent('current')
+  expect(alert.parentElement).toHaveTextContent('manual')
+  expect(alert.parentElement).not.toHaveTextContent(/old|later|supplier ·/)
   fireEvent.change(
     await screen.findByRole('searchbox', { name: 'Search models' }),
     { target: { value: 'test group' } }

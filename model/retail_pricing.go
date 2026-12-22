@@ -912,7 +912,7 @@ func settleRetailPriceBudget(tx *gorm.DB, charge RetailCharge, target int) (stri
 
 // SyncOfficialRetailPrices records source observations and only applies changes inside the
 // configured review threshold. Failed feeds keep the accepted price and invalidate stale proposals.
-func SyncOfficialRetailPrices(ctx context.Context, expected int64, feeds map[string]map[string][]retailprice.Tier, now int64) (map[string][]string, error) {
+func SyncOfficialRetailPrices(ctx context.Context, expected int64, feeds map[string]retailprice.OfficialFeed, now int64) (map[string][]string, error) {
 	result := map[string][]string{"verified": {}, "pending": {}, "manual": {}, "unverified": {}}
 	_, err := mutateRetailPriceBook(ctx, expected, 0, false, func(book *retailprice.Book) error {
 		if !book.Enabled {
@@ -931,10 +931,19 @@ func SyncOfficialRetailPrices(ctx context.Context, expected int64, feeds map[str
 			if strings.HasPrefix(m.ID, "claude-") {
 				url = retailprice.ClaudePriceURL
 			}
-			tiers := feeds[url][m.ID]
+			feed, fetched := feeds[url]
+			tiers := feed.Prices[m.ID]
 			applied, pending, changeBPS, validUntil, reason := retailprice.ReviewOfficialModelPrice(m, url, tiers, now, threshold)
-			if len(feeds[url]) == 0 {
-				reason = retailprice.OfficialPriceReasonUnavailable
+			// 单独记录分区解析失败，不能把缺表误报为模型下架。
+			if len(tiers) == 0 {
+				switch {
+				case !fetched:
+					reason = retailprice.OfficialPriceReasonUnavailable
+				case (m.Kind == "image" && feed.ImageFailed) || (m.Kind != "image" && feed.TextFailed):
+					reason = retailprice.OfficialPriceReasonParse
+				case feed.Unsupported[m.ID]:
+					reason = retailprice.OfficialPriceReasonUnsupported
+				}
 			}
 			if validUntil > now {
 				check.LatestTiers = slices.Clone(tiers)

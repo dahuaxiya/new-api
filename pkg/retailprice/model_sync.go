@@ -13,13 +13,15 @@ type SupplyPrice struct {
 
 // ModelSyncState 将模型清单与单价绑定到同一条线路，随改绑一起清除。
 type ModelSyncState struct {
-	Source  string                 `json:"price_source,omitempty"`
-	Group   string                 `json:"price_group,omitempty"`
-	Prices  map[string]SupplyPrice `json:"prices,omitempty"`
-	Missing []string               `json:"missing,omitempty"`
-	Paused  []string               `json:"paused,omitempty"`
-	Pending []string               `json:"pending,omitempty"`
-	Failed  bool                   `json:"failed,omitempty"`
+	Source         string                 `json:"price_source,omitempty"`
+	Group          string                 `json:"price_group,omitempty"`
+	Prices         map[string]SupplyPrice `json:"prices,omitempty"`
+	Missing        []string               `json:"missing,omitempty"`
+	Paused         []string               `json:"paused,omitempty"`
+	Pending        []string               `json:"pending,omitempty"`
+	Failure        string                 `json:"failure,omitempty"`
+	PendingReasons map[string]string      `json:"pending_reasons,omitempty"`
+	Failed         bool                   `json:"failed,omitempty"`
 }
 
 // SyncID isolates observations for local groups sharing one credential.
@@ -174,6 +176,21 @@ func (b *Book) ApplyPricedModelList(binding GroupBinding, upstream []string, map
 	for _, list := range []*[]string{&state.Missing, &state.Paused, &state.Pending} {
 		slices.Sort(*list)
 		*list = slices.Compact(*list)
+	}
+	// 公开价表中有行但没有可用档位，表示合同不支持或有歧义；与完全缺行区分。
+	if source != "" && len(state.Pending) > 0 {
+		state.PendingReasons = make(map[string]string, len(state.Pending))
+		for _, name := range state.Pending {
+			tiers, listed := tariffs[name]
+			switch {
+			case !listed:
+				state.PendingReasons[name] = "missing"
+			case len(tiers) == 0:
+				state.PendingReasons[name] = "unsupported_billing"
+			default:
+				state.PendingReasons[name] = "model_conflict"
+			}
+		}
 	}
 	for name := range state.Prices {
 		if route.Models[name] != name {

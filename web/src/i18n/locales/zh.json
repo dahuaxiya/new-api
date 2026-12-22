@@ -1,5 +1,14 @@
 {
   "translation": {
+    "Model list unavailable or incomplete": "模型列表获取失败或不完整",
+    "Could not fetch supplier prices": "供货价格获取失败",
+    "Price table could not be parsed": "价格表解析失败",
+    "Supplier group missing from price table": "供货价表中缺少该分组",
+    "Model missing from supplier price table": "供货价表中缺少该模型",
+    "Model mapping or type conflict": "模型映射或类型冲突",
+    "Unsupported or ambiguous billing rule": "计费规则不支持或不唯一",
+    "Base prices expiring within 48 hours": "以下基价将在 48 小时内到期",
+    "Route-specific supplier prices renew separately.": "按线路跟随的供货价单独续期。",
     "Missing from upstream catalog": "上游目录缺失，已暂停供货",
     "Upstream price unavailable": "上游报价不可用",
     "Upstream base price per second": "上游基价（每秒）",

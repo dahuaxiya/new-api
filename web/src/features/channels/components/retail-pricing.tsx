@@ -324,6 +324,13 @@ function PriceBookDirectory(props: {
     expired: m.price_mode !== 'upstream' && m.valid_until <= now,
     check: book.official_price_checks?.[m.id],
   }))
+  // 按服务端时钟提示全局基价。线路单价独立按分钟续期，不参与 48 小时计数。
+  const expiring = rows.filter(
+    ({ model, expired }) =>
+      model.price_mode !== 'upstream' &&
+      !expired &&
+      model.valid_until <= now + 48 * 3600
+  )
   const matching = rows.filter(({ model, groups, expired, check }) =>
     props.target
       ? model.id === props.target.model
@@ -428,9 +435,12 @@ function PriceBookDirectory(props: {
             {formatTimestampToDate(task.updated_at)}{' '}
             {task.status === 'failed' ? (
               <span className='text-destructive'>
-                {task.reason === 'source_unavailable'
-                  ? t('Official source unavailable')
-                  : t('Sync failed')}
+                {task.reason === 'source_unavailable' ||
+                task.reason === 'parse_failed' ? (
+                  <CheckReason reason={task.reason} />
+                ) : (
+                  t('Sync failed')
+                )}
               </span>
             ) : (
               t('Sync completed')
@@ -446,6 +456,20 @@ function PriceBookDirectory(props: {
           </>
         )}
       </p>
+      {expiring.length > 0 && (
+        <div
+          role='alert'
+          className='rounded-md border border-amber-500 p-3 text-sm wrap-anywhere'
+        >
+          <strong>{t('Base prices expiring within 48 hours')}</strong>
+          <p>{t('Route-specific supplier prices renew separately.')}</p>
+          {expiring.map(({ model }) => (
+            <div key={model.id}>
+              {model.id} · {formatTimestampToDate(model.valid_until)}
+            </div>
+          ))}
+        </div>
+      )}
       {!props.target && (
         <div className='flex flex-wrap items-center gap-2'>
           <Input
@@ -523,7 +547,8 @@ function PriceBookDirectory(props: {
                   )}
                   {check?.reason &&
                     !check.pending &&
-                    model.price_mode !== 'manual' && (
+                    model.price_mode !== 'manual' &&
+                    model.price_mode !== 'upstream' && (
                       <small className='text-muted-foreground block'>
                         <CheckReason reason={check.reason} />
                       </small>
@@ -613,6 +638,10 @@ type PriceSelection = {
 function CheckReason({ reason }: { reason?: string }) {
   const { t } = useTranslation()
   switch (reason) {
+    case 'parse_failed':
+      return t('Price table could not be parsed')
+    case 'unsupported_billing':
+      return t('Unsupported or ambiguous billing rule')
     case 'source_unavailable':
       return t('Official source unavailable')
     case 'source_mismatch':

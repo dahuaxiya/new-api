@@ -19,8 +19,27 @@ type retailOfficialPricesHandler struct{}
 // Type gives the worker a separate lease and an operator-visible run history.
 func (retailOfficialPricesHandler) Type() string { return "retail_official_prices" }
 
-// Interval bounds supplier polling independently of the upstream group multiplier job.
-func (retailOfficialPricesHandler) Interval() time.Duration { return 6 * time.Hour }
+// Interval 正常每六小时核价；上轮失败且官网价已临期时，每小时重试，防止故障恢复后错过续期窗口。
+func (h retailOfficialPricesHandler) Interval() time.Duration {
+	const normal = 6 * time.Hour
+	// 常规轮询只读最近一条任务；失败后尚未到最早重试时间时不重复解析整张价表。
+	latest, err := model.GetLatestSystemTask(h.Type())
+	now := time.Now().Unix()
+	if err != nil || latest == nil || latest.Status != model.SystemTaskStatusFailed || now-latest.UpdatedAt < 3600 {
+		return normal
+	}
+	book, _, err := model.GetRetailPriceBook()
+	if err != nil {
+		return normal
+	}
+	for _, m := range book.Models {
+		// 过期促销需人工确认，不能让它永久加快整个站点的同步频率。
+		if m.PriceMode == "official" && m.ValidUntil > now && m.ValidUntil <= now+48*3600 {
+			return time.Hour
+		}
+	}
+	return normal
+}
 
 // NewPayload takes no client input. The two supported sources are compile-time constants.
 func (retailOfficialPricesHandler) NewPayload() any { return nil }
@@ -36,34 +55,35 @@ func (retailOfficialPricesHandler) Enabled() bool {
 
 // fetchOfficialPrices rejects redirects and unexpectedly large or unrecognized documents.
 // External I/O completes before taking the price-book lock.
-func fetchOfficialPrices(ctx context.Context, url string) (map[string][]retailprice.Tier, error) {
+func fetchOfficialPrices(ctx context.Context, url string) (retailprice.OfficialFeed, error) {
 	if url != retailprice.OpenAIPriceURL && url != retailprice.ClaudePriceURL {
-		return nil, retailprice.ErrConfig
+		return retailprice.OfficialFeed{}, retailprice.ErrConfig
 	}
 	client := http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return retailprice.OfficialFeed{}, err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return retailprice.OfficialFeed{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("official pricing %s: HTTP %d", url, resp.StatusCode)
+		return retailprice.OfficialFeed{}, fmt.Errorf("official pricing %s: HTTP %d", url, resp.StatusCode)
 	}
 	const limit = 1 << 20
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, err
+		return retailprice.OfficialFeed{}, err
 	}
 	if len(raw) > limit {
-		return nil, retailprice.ErrConfig
+		return retailprice.OfficialFeed{}, retailprice.ErrConfig
 	}
-	prices := retailprice.ParseOfficialPrices(url, string(raw))
-	if len(prices) == 0 {
-		return nil, fmt.Errorf("no recognized standard prices at %s", url)
+	prices := retailprice.ParseOfficialFeed(url, string(raw))
+	if prices.TextFailed || prices.ImageFailed || len(prices.Prices) == 0 {
+		// 仍提交独立核验成功的分区，另一个分区标记解析失败。
+		return prices, fmt.Errorf("incomplete standard pricing tables at %s", url)
 	}
 	return prices, nil
 }
@@ -74,18 +94,28 @@ func (retailOfficialPricesHandler) Run(ctx context.Context, task *model.SystemTa
 	var result map[string][]string
 	err := model.UpdateSystemTaskState(task.TaskID, runnerID, nil)
 	if err == nil && common.IsRetailSite() {
-		feeds := map[string]map[string][]retailprice.Tier{}
+		feeds := map[string]retailprice.OfficialFeed{}
+		var parseFailures, fetchFailures []string
 		for _, url := range []string{retailprice.OpenAIPriceURL, retailprice.ClaudePriceURL} {
 			prices, readErr := fetchOfficialPrices(ctx, url)
 			err = errors.Join(err, readErr)
-			if len(prices) > 0 {
+			if prices.Prices != nil {
+				if readErr != nil {
+					parseFailures = append(parseFailures, url)
+				}
 				feeds[url] = prices
+			} else {
+				fetchFailures = append(fetchFailures, url)
 			}
 		}
 		_, version, readErr := model.GetRetailPriceBook()
 		if readErr == nil {
 			// 两家均失败时也要撤销旧候选的确认资格，不续期、不改现价。
 			result, readErr = model.SyncOfficialRetailPrices(ctx, version, feeds, time.Now().Unix())
+			if readErr == nil {
+				result[retailprice.OfficialPriceReasonParse] = parseFailures
+				result[retailprice.OfficialPriceReasonUnavailable] = fetchFailures
+			}
 		}
 		err = errors.Join(err, readErr)
 	}

@@ -210,6 +210,7 @@ func (h retailModelsHandler) Run(ctx context.Context, task *model.SystemTask, ru
 	b, _, err := model.GetRetailPriceBook()
 	seen := map[int]bool{}
 	catalogs := map[string]retailprice.SupplyPrices{}
+	catalogErrors := map[string]error{}
 	failed := 0
 	if err == nil && common.IsRetailSite() && b.Enabled {
 		for _, binding := range b.GroupBindings {
@@ -237,6 +238,10 @@ func (h retailModelsHandler) Run(ctx context.Context, task *model.SystemTask, ru
 			if e == nil {
 				names, e = readRetailSiteModelList(ctx, src.Type, src.GetBaseURL(), src.Key)
 			}
+			failure := ""
+			if e != nil {
+				failure = "model_list_failed"
+			}
 			var catalog retailprice.SupplyPrices
 			if e == nil {
 				// 同站所有线路共享本轮的一次匿名读取，包括失败结果；模型清单仍逐 Key 获取。
@@ -246,9 +251,18 @@ func (h retailModelsHandler) Run(ctx context.Context, task *model.SystemTask, ru
 				if !cached {
 					catalog, e = readRetailSupplyPrices(ctx, origin)
 					catalogs[origin] = catalog
+					catalogErrors[origin] = e
+				}
+				// 同源渠道共享读取结果和错误，后续渠道不能把解析失败误判成缺组。
+				e = catalogErrors[origin]
+				if errors.Is(e, retailprice.ErrConfig) {
+					failure = "parse_failed"
+				} else if e != nil {
+					failure = "source_unavailable"
 				}
 				for _, g := range latest.GroupBindings {
-					if g.ChannelID == id && g.FollowModels && len(catalog[g.UpstreamGroup]) == 0 {
+					if e == nil && g.ChannelID == id && g.FollowModels && len(catalog[g.UpstreamGroup]) == 0 {
+						failure = "group_missing"
 						e = errRetailModelList
 						break
 					}
@@ -262,7 +276,7 @@ func (h retailModelsHandler) Run(ctx context.Context, task *model.SystemTask, ru
 				err = ctx.Err()
 				break
 			}
-			if changed, writeErr := model.ApplyRetailModelCatalog(ctx, v, id, src, names, catalog); writeErr != nil || e != nil {
+			if changed, writeErr := model.ApplyRetailModelCatalog(ctx, v, id, src, names, catalog, failure); writeErr != nil || e != nil {
 				failed++
 			} else if changed {
 				model.InitChannelCache()

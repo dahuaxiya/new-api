@@ -47,6 +47,9 @@ func TestAutomaticSupplyPrices(t *testing.T) {
 	_, err = b.MakeQuote(3, "default", policy, name, 10, []int{101}, 1900, 100)
 	require.ErrorIs(t, err, retailprice.ErrExpired)
 	b.ApplyPricedModelList(g, []string{name}, nil, 5, source, map[string][]retailprice.Tier{})
+	require.Equal(t, "missing", b.ModelSync[g.SyncID()].PendingReasons[name])
+	b.ApplyPricedModelList(g, []string{name}, nil, 5, source, map[string][]retailprice.Tier{name: nil})
+	require.Equal(t, "unsupported_billing", b.ModelSync[g.SyncID()].PendingReasons[name])
 	_, err = b.MakeQuote(4, "default", policy, name, 10, []int{101}, 5, 100)
 	require.ErrorIs(t, err, retailprice.ErrExpired)
 	b.Products[0].WithdrawnModels = []string{name}

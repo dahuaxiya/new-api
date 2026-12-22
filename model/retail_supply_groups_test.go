@@ -368,7 +368,7 @@ func TestRetailModelSyncAtomicPublication(t *testing.T) {
 			// 上游新增的模型没有本地价表，必须在同一版本拿到能力、分组路由和对应的基价。
 			const discovered = "claude-opus-5-6"
 			catalog := retailprice.SupplyPrices{"up": {discovered: {{UpTo: 2000000, Prices: retailprice.Prices{Input: "4", Output: "20", CacheRead: "0.2", CacheWrite: "5", CacheWrite1h: "8"}}}}}
-			changed, err := ApplyRetailModelCatalog(ctx, v, ch.Id, src, []string{next.ID, discovered}, catalog)
+			changed, err := ApplyRetailModelCatalog(ctx, v, ch.Id, src, []string{next.ID, discovered}, catalog, "")
 			require.NoError(t, err)
 			require.True(t, changed)
 			book, v, err = GetRetailPriceBook()
@@ -385,7 +385,7 @@ func TestRetailModelSyncAtomicPublication(t *testing.T) {
 			payload, err := common.Marshal(book)
 			require.NoError(t, err)
 			require.NoError(t, db.Model(&RetailPriceState{}).Where("version = ?", v).Update("payload", string(payload)).Error)
-			_, err = ApplyRetailModelCatalog(ctx, v, ch.Id, src, []string{next.ID, discovered}, catalog)
+			_, err = ApplyRetailModelCatalog(ctx, v, ch.Id, src, []string{next.ID, discovered}, catalog, "")
 			require.NoError(t, err)
 			refreshed, version, err := GetRetailPriceBook()
 			require.NoError(t, err)
@@ -944,7 +944,7 @@ func TestRetailGroupLaunchDatabases(t *testing.T) {
 			current.Models = append(current.Models, tracked)
 			currentVersion, err = PublishRetailPriceBook(currentVersion, current, nil, 1)
 			require.NoError(t, err)
-			prices := map[string]map[string][]retailprice.Tier{retailprice.OpenAIPriceURL: {tracked.ID: tracked.Tiers}}
+			prices := map[string]retailprice.OfficialFeed{retailprice.OpenAIPriceURL: {Prices: map[string][]retailprice.Tier{tracked.ID: tracked.Tiers}}}
 			report, err := SyncOfficialRetailPrices(ctx, currentVersion, prices, now)
 			require.NoError(t, err)
 			require.Equal(t, []string{tracked.ID}, report["verified"])
@@ -958,7 +958,7 @@ func TestRetailGroupLaunchDatabases(t *testing.T) {
 			require.Equal(t, current, saved)
 			changed := slices.Clone(tracked.Tiers)
 			changed[0].Prices.Output = "15"
-			prices[retailprice.OpenAIPriceURL][tracked.ID] = changed
+			prices[retailprice.OpenAIPriceURL].Prices[tracked.ID] = changed
 			report, err = SyncOfficialRetailPrices(ctx, nextVersion, prices, now)
 			require.NoError(t, err)
 			require.Equal(t, []string{tracked.ID}, report["pending"])

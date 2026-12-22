@@ -55,12 +55,12 @@ func RetailModelListSource(db *gorm.DB, id int) (*Channel, error) {
 // ApplyRetailModelList commits abilities and the price book together. Revalidate the credential under
 // the price lock: a delayed response must not publish to a replaced Key, site, or protocol.
 func ApplyRetailModelList(ctx context.Context, expected int64, id int, source *Channel, names []string) (bool, error) {
-	return ApplyRetailModelCatalog(ctx, expected, id, source, names, nil)
+	return ApplyRetailModelCatalog(ctx, expected, id, source, names, nil, "")
 }
 
 // ApplyRetailModelCatalog 在同一事务提交价格、路由与渠道能力。异步读取期间换 Key 或改绑则整批放弃。
-func ApplyRetailModelCatalog(ctx context.Context, expected int64, id int, source *Channel, names []string, catalog retailprice.SupplyPrices) (bool, error) {
-	if source == nil && len(names) > 0 {
+func ApplyRetailModelCatalog(ctx context.Context, expected int64, id int, source *Channel, names []string, catalog retailprice.SupplyPrices, failure string) (bool, error) {
+	if (source == nil || failure != "") && len(names) > 0 {
 		return false, retailprice.ErrAccess
 	}
 	changed := false
@@ -85,6 +85,7 @@ func ApplyRetailModelCatalog(ctx context.Context, expected int64, id int, source
 		mapping := map[string]string{}
 		if raw := ch.GetModelMapping(); raw != "" && common.UnmarshalJsonStr(raw, &mapping) != nil {
 			names = nil
+			failure = "model_conflict"
 		}
 		_, err = mutateRetailPriceBookIn(tx, ctx, expected, 0, false, func(book *retailprice.Book) error {
 			if !book.Enabled {
@@ -103,7 +104,13 @@ func ApplyRetailModelCatalog(ctx context.Context, expected int64, id int, source
 					}
 					endpoint = retailprice.RateFeedOrigin(source.GetBaseURL()) + "/api/pricing"
 				}
-				for _, name := range book.ApplyPricedModelList(b, names, mapping, time.Now().Unix(), endpoint, catalog[b.UpstreamGroup]) {
+				abilities := book.ApplyPricedModelList(b, names, mapping, time.Now().Unix(), endpoint, catalog[b.UpstreamGroup])
+				// 只保留稳定分类；上游响应和凭据不能写入管理员价表。
+				if state := book.ModelSync[b.SyncID()]; state.Failed {
+					state.Failure = failure
+					book.ModelSync[b.SyncID()] = state
+				}
+				for _, name := range abilities {
 					if !slices.Contains(models, name) {
 						models = append(models, name)
 					}

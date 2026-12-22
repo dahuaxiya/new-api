@@ -59,6 +59,7 @@ import {
   type RetailSalePolicy,
   type RetailSupplyEdit,
 } from '../retail-pricing-api'
+import { PriceSyncReason } from './price-sync-reason'
 import { RetailSupplyModelPicker } from './retail-supply-model-picker'
 import { SupplyRouteTable } from './supply-route-table'
 
@@ -946,6 +947,8 @@ function BindingEditor(props: {
                 )}
                 {modelState?.failed && (
                   <p role='status'>
+                    <PriceSyncReason reason={modelState.failure} />
+                    {modelState.failure && ' · '}
                     {t(
                       'Models or prices unavailable. Previous routes retained.'
                     )}
@@ -964,7 +967,12 @@ function BindingEditor(props: {
                     </p>
                     <ul className='mt-2 list-inside list-disc text-xs'>
                       {modelState.pending.map((name) => (
-                        <li key={name}>{name}</li>
+                        <li key={name}>
+                          {name}{' '}
+                          <PriceSyncReason
+                            reason={modelState.pending_reasons?.[name]}
+                          />
+                        </li>
                       ))}
                     </ul>
                   </details>
