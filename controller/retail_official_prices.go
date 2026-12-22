@@ -19,7 +19,7 @@ type retailOfficialPricesHandler struct{}
 // Type gives the worker a separate lease and an operator-visible run history.
 func (retailOfficialPricesHandler) Type() string { return "retail_official_prices" }
 
-// Interval 正常每六小时核价；上轮失败且官网价已临期时，每小时重试，防止故障恢复后错过续期窗口。
+// Interval 正常每六小时核价；上轮失败且官网价临期或已因来源异常过期时，每小时重试，防止故障恢复后错过续期窗口。
 func (h retailOfficialPricesHandler) Interval() time.Duration {
 	const normal = 6 * time.Hour
 	// 常规轮询只读最近一条任务；失败后尚未到最早重试时间时不重复解析整张价表。
@@ -33,8 +33,10 @@ func (h retailOfficialPricesHandler) Interval() time.Duration {
 		return normal
 	}
 	for _, m := range book.Models {
-		// 过期促销需人工确认，不能让它永久加快整个站点的同步频率。
-		if m.PriceMode == "official" && m.ValidUntil > now && m.ValidUntil <= now+48*3600 {
+		// 只重试临期或已过期且来源异常的模型；过期促销、待复核价格不能触发重试。
+		reason := book.OfficialPriceChecks[m.ID].Reason
+		if m.PriceMode == "official" && m.ValidUntil <= now+48*3600 &&
+			(reason == retailprice.OfficialPriceReasonUnavailable || reason == retailprice.OfficialPriceReasonParse) {
 			return time.Hour
 		}
 	}
