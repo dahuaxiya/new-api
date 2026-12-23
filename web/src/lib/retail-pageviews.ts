@@ -1,3 +1,4 @@
+import { createRetailRumRecorder } from './retail-rum'
 import { retailOrigin, retailPages } from './retail-search'
 
 // 站点 ID 均为公开标识；未配置的平台不加载脚本。
@@ -34,10 +35,13 @@ export function installRetailPageviews(
   const umami = installUmamiPageviews(websiteId)
   const baidu = createBaiduRecorder(baiduId)
   const google = createGoogleRecorder(googleId)
-  if (!umami && !baidu && !google) return
+  const rum = createRetailRumRecorder(import.meta.env.VITE_ALIYUN_RUM_ENDPOINT)
+  if (!umami && !baidu && !google && !rum) return
 
   let lastPath: string | undefined
   return (path, routeTemplate) => {
+    // RUM 的性能和异常监听跨路由存活，敏感页也必须通知它暂停。
+    rum?.(path, routeTemplate)
     if (lastPath === path) return
     lastPath = path
     umami?.(routeTemplate)

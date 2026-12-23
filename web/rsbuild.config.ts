@@ -54,8 +54,13 @@ export default defineConfig(({ envMode }) => {
       },
     },
     source: {
-      // 只公开统计站点 ID；没有配置时产物不会加载访客统计脚本。
+      // 只注入浏览器端统计配置；RUM 接入地址由零售站构建提供，不随源码分发。
       define: {
+        'import.meta.env.VITE_ALIYUN_RUM_ENDPOINT': JSON.stringify(
+          process.env.VITE_ALIYUN_RUM_ENDPOINT ??
+            env.rawPublicVars.VITE_ALIYUN_RUM_ENDPOINT ??
+            ''
+        ),
         'import.meta.env.VITE_UMAMI_WEBSITE_ID': JSON.stringify(
           process.env.VITE_UMAMI_WEBSITE_ID ||
             env.rawPublicVars.VITE_UMAMI_WEBSITE_ID ||
