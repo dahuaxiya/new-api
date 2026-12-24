@@ -26,7 +26,7 @@ import { applyFaviconToDom } from '@/lib/dom-utils'
 import '@/lib/dayjs'
 import { initializeFrontendCache } from '@/lib/frontend-cache'
 import { createAppQueryClient } from '@/lib/query-client'
-import { installRetailPageviews, retailWebsiteId } from '@/lib/retail-pageviews'
+import { installRetailPageviews } from '@/lib/retail-pageviews'
 import { applyRetailSearch, retailOrigin } from '@/lib/retail-search'
 import { readCachedStatus, statusQueryOptions } from '@/lib/status-query'
 
@@ -58,15 +58,17 @@ const router = createRouter({
   defaultPreloadStaleTime: 0,
 })
 
-// 路由解析后才记 PV，避免预加载变成访问量；使用路由模板，不收集查询参数。
-const recordPageview = installRetailPageviews(retailWebsiteId)
+// SDK 在首屏守卫和接口请求前启动。同步匹配只用于隐藏动态参数，不触发预加载或导航。
+const recordPageview = installRetailPageviews((pathname) => {
+  const [, params, route] = router.getMatchedRoutes(pathname)
+  return !route || (route.path !== '/' && params['**'])
+    ? '/404'
+    : route.fullPath
+})
 if (recordPageview) {
+  // 只有百度后续 SPA 浏览和原有 GA4 落地页需要已完成的导航。
   router.subscribe('onResolved', ({ toLocation }) => {
-    const page = router.state.matches.at(-1)
-    if (!page) return
-    const template =
-      'globalNotFound' in page && page.globalNotFound ? '/404' : page.fullPath
-    recordPageview(toLocation.pathname, template)
+    recordPageview(toLocation.pathname)
   })
 }
 

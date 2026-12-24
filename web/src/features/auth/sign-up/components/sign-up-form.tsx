@@ -70,6 +70,7 @@ import {
 } from '@/features/auth/lib/storage'
 import { useStatus } from '@/hooks/use-status'
 import { handleServerError } from '@/lib/handle-server-error'
+import { trackRetailEvent } from '@/lib/retail-umami'
 import { AuthOperationError } from '@/lib/secure-verification'
 import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
@@ -232,7 +233,11 @@ export function SignUpForm({
     await form.handleSubmit(onSubmit)(event)
   }
 
-  /** 完成统一账号注册后，在承载注册流程的站点打开登录页。 */
+  /**
+   * 完成统一账号注册后，在承载注册流程的站点打开登录页。
+   * @param data 通过表单校验的注册信息，仅发送给身份服务，不能进入统计和跨窗口消息。
+   * @return 注册和跳转处理结束，不等待统计发送。
+   */
   async function onSubmit(data: z.infer<typeof registerFormSchema>) {
     if (requiresLegalConsent && !agreedToLegal) {
       toast.error(legalConsentErrorMessage)
@@ -273,12 +278,13 @@ export function SignUpForm({
       if (response?.success) {
         toast.success(t('Account created! Please sign in'))
         if (isIssuerFrame()) {
-          // Registration returns no retail session. Start a fresh login in the outer page.
+          // 注册不会建立零售站会话，只向固定父站点传成功标记，和手动切回登录区别开。
           window.parent.postMessage(
-            { type: 'luobo.form.sign-in' },
+            { type: 'luobo.form.sign-in', registered: true },
             retailOrigin
           )
         } else {
+          trackRetailEvent('registration_success')
           redirectToLogin()
         }
       } else {

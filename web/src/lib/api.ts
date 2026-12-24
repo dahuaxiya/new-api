@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { sortGroupNamesByModelType } from '@/lib/group-order'
 import { api } from '@/lib/http-client'
+import { observeRetailProgress } from '@/lib/retail-umami'
 import { authRequestOptions, authResult } from '@/lib/secure-verification'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -42,10 +43,21 @@ export type { ApiRequestConfig } from '@/lib/http-client'
 // User APIs
 // ============================================================================
 
+/**
+ * 读取当前用户的服务端快照，复用已有请求确认首次调用，不为统计额外轮询。
+ * @return 保持服务端原始响应，业务失败或缺少计数时不采集。
+ */
 export async function getSelf() {
   const res = await api.get('/api/user/self', {
     skipErrorHandler: true,
   })
+  if (res.data?.success === true) {
+    observeRetailProgress(
+      'requests',
+      res.data.data?.id,
+      res.data.data?.request_count
+    )
+  }
   return res.data
 }
 

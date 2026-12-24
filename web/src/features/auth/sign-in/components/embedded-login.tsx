@@ -3,10 +3,16 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Skeleton } from '@/components/ui/skeleton'
+import { trackRetailEvent } from '@/lib/retail-umami'
 
 import { issuerFrameName, issuerOrigin } from '../../lib/embedded-login'
 
-/** 父页面保留首页画布，凭据只进入身份站。回调只接受本次事务和当前子窗口。 */
+/**
+ * 父页面保留首页画布，凭据只进入身份站。回调只接受本次事务和当前子窗口。
+ * @param props.url 由站内流程生成的身份站表单地址，不传入统计服务。
+ * @param props.registration 是否为注册入口；注册成功不能代替登录授权。
+ * @return 仅承载当前身份站表单的页面。
+ */
 export function EmbeddedLogin({
   url,
   registration = false,
@@ -27,7 +33,10 @@ export function EmbeddedLogin({
     let consumed = false
     const state = new URL(url).searchParams.get('state')
     const timer = setTimeout(() => setFallback(true), 12000)
-    /** 登录回调在顶层兑换一次，子窗口不会写入或传递中转站会话。 */
+    /**
+     * 登录回调在顶层兑换一次，注册通知只用于匿名计数和切回登录。
+     * @param event 需要同时校验来源域名和发送窗口的浏览器消息。
+     */
     function receive(event: MessageEvent) {
       if (
         event.origin !== issuerOrigin ||
@@ -41,6 +50,12 @@ export function EmbeddedLogin({
         data?.type ===
         (registration ? 'luobo.form.sign-in' : 'luobo.form.sign-up')
       ) {
+        // 普通切换表单也用同一消息名，只计当前注册窗口明确确认的第一次成功。
+        if (registration && data.registered === true) {
+          if (consumed) return
+          consumed = true
+          trackRetailEvent('registration_success')
+        }
         void navigate({ to: registration ? '/sign-in' : '/sign-up' })
         return
       }

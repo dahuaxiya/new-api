@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
+import { trackRetailEvent } from '@/lib/retail-umami'
 
 import type {
   ApiKey,
@@ -81,11 +82,16 @@ export async function getTokenAutoGroups(): Promise<
   return res.data
 }
 
-// Create a new API key
+/**
+ * 只有服务端确认创建成功才记录一次，批量创建按实际成功的 Key 数量计。
+ * @param data 新密钥的配置，只传给本站接口。
+ * @return 保留服务端结果，不把名称、密钥或错误内容传给统计 SDK。
+ */
 export async function createApiKey(
   data: ApiKeyFormData
 ): Promise<ApiResponse<ApiKey>> {
   const res = await api.post('/api/token/', data)
+  if (res.data?.success === true) trackRetailEvent('key_created')
   return res.data
 }
 

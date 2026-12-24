@@ -1,51 +1,59 @@
-import { createRetailRumRecorder } from './retail-rum'
+import { installRetailRum } from './retail-rum'
 import { retailOrigin, retailPages } from './retail-search'
+import { installRetailUmami } from './retail-umami'
 
-// 站点 ID 均为公开标识；未配置的平台不加载脚本。
-export const retailWebsiteId = import.meta.env.VITE_UMAMI_WEBSITE_ID ?? ''
 const maxPendingViews = 16
-
-type UmamiFields = {
-  website: string
-  hostname: string
-  language: string
-  screen: string
-}
-type Tracker = {
-  track: (
-    page: UmamiFields & { url: string; referrer: string }
-  ) => Promise<unknown>
-}
+const sensitiveRoute =
+  /^\/(?:otp|forgot-password|reset|user\/reset|oauth|sso|sso-verify|wallet|pay|payment|callback|chat2link|setup)(?:\/|$)/i
+export type SafeRoute = (path: string) => string | undefined
 
 /**
- * 统计平台共用同一次路由解析结果，预加载和同路径的参数变化都不重复计算。
- *
+ * 各 SDK 独立启动，共用的只有正式站、隐私偏好和路由脱敏规则。
+ * @param match 只从路由表取模板；未知路径返回 /404，不能回传实际路径。
  * @param websiteId Umami 的公开站点 UUID，缺失时不影响百度统计。
  * @param baiduId 百度统计代码中 hm.js? 后的公开标识，不是后台数字站点编号。
  * @param googleId GA4 网站数据流的公开衡量 ID，只用于三个搜索落地页。
- * @return 在正式站且至少一个平台启用时返回路由记录函数，否则不订阅路由。
+ * @return 仅百度 SPA 或 GA4 启用时才需要订阅已解析的路由。
  */
 export function installRetailPageviews(
-  websiteId: string,
+  match: (path: string) => string,
+  websiteId: string = import.meta.env.VITE_UMAMI_WEBSITE_ID ?? '',
   baiduId: string = import.meta.env.VITE_BAIDU_TONGJI_ID ?? '',
   googleId: string = import.meta.env.VITE_GA4_MEASUREMENT_ID ?? ''
-): ((path: string, routeTemplate: string) => void) | undefined {
+): ((path: string) => void) | undefined {
   if (location.origin !== retailOrigin || navigator.doNotTrack === '1') return
 
-  const umami = installUmamiPageviews(websiteId)
-  const baidu = createBaiduRecorder(baiduId)
+  /**
+   * 原始路径和模板都要检查，避免未匹配的支付回跳被当成普通 404。
+   * @param path 本站 pathname，不含查询串和片段。
+   * @return 仅返回路由表中的静态模式，匹配失败时禁止回退到输入。
+   */
+  const safeRoute: SafeRoute = (path) => {
+    if (!path.startsWith('/') || sensitiveRoute.test(path)) return
+    try {
+      const template = match(path)
+      if (
+        /^\/(?!\/)[\w/$.-]*$/.test(template) &&
+        !sensitiveRoute.test(template)
+      ) {
+        return template
+      }
+    } catch {
+      // 畸形编码等匹配错误不能打断页面加载或使原始 URL 进入报表。
+    }
+  }
+  installRetailUmami(websiteId, safeRoute)
+  void installRetailRum(
+    import.meta.env.VITE_ALIYUN_RUM_ENDPOINT,
+    safeRoute
+  ).catch(() => {
+    // SDK 分块被拦截时只放弃 RUM，不影响另外两个平台。
+  })
+  const baidu = createBaiduRecorder(baiduId, safeRoute)
   const google = createGoogleRecorder(googleId)
-  const rum = createRetailRumRecorder(import.meta.env.VITE_ALIYUN_RUM_ENDPOINT)
-  if (!umami && !baidu && !google && !rum) return
-
-  let lastPath: string | undefined
-  return (path, routeTemplate) => {
-    // RUM 的性能和异常监听跨路由存活，敏感页也必须通知它暂停。
-    rum?.(path, routeTemplate)
-    if (lastPath === path) return
-    lastPath = path
-    umami?.(routeTemplate)
-    baidu?.(routeTemplate)
+  if (!baidu && !google) return
+  return (path) => {
+    baidu?.(path)
     google?.(path)
   }
 }
@@ -69,137 +77,127 @@ function externalReferrer(): string {
   return ''
 }
 
-type BaiduCommand =
-  | ['_setAutoPageview', false]
-  | ['_setReferrerOverride' | '_trackPageview', string]
-
-/**
- * 延迟到首个可统计的页面再加载百度脚本，避免回调页直接初始化第三方 SDK。
- * @param siteId 仅接受百度生成的 32 位十六进制标识。
- * @return 向百度原生队列写入路由模板的函数，站点未配置或已接入时不重复安装。
- */
-function createBaiduRecorder(
-  siteId: string
-): ((routeTemplate: string) => void) | undefined {
-  const client = window as Window & {
-    _hmt?: { push: (command: BaiduCommand) => unknown }
-  }
-  if (!/^[0-9a-f]{32}$/i.test(siteId) || client._hmt) return
-
-  const commandsPerPage = 2
-  let previous = externalReferrer()
-  let queue: BaiduCommand[] | undefined
-  let disabled = false
-  return (routeTemplate) => {
-    // 授权、重置链接和付款返回页可能携带一次性参数，不用它们初始化或触发统计。
-    if (
-      disabled ||
-      /^\/(?:oauth|sso|sso-verify|reset|user\/reset)(?:\/|$)/.test(
-        routeTemplate
-      ) ||
-      (location.search && /^\/wallet(?:\/|$)/.test(routeTemplate))
-    ) {
-      return
-    }
-
-    try {
-      if (!queue) {
-        // 先关掉自动首屏，避免百度脚本初始化和路由解析各记一次 PV。
-        if (client._hmt) return
-        queue = [['_setAutoPageview', false]]
-        client._hmt = queue
-        const script = document.createElement('script')
-        script.src = `https://hm.baidu.com/hm.js?${siteId}`
-        script.async = true
-        // 站点默认不发 Referer，百度会返回空脚本。只为 hm.js 提供来源站点，不带路径和参数。
-        script.referrerPolicy = 'strict-origin'
-        script.addEventListener('error', () => {
-          disabled = true
-          queue?.splice(0)
-        })
-        document.head.appendChild(script)
-      }
-      // SDK 接管前只保留最近的访问，成对丢弃来源和 PV，保留首条禁用自动首屏的命令。
-      if (
-        client._hmt === queue &&
-        queue.length >= 1 + commandsPerPage * maxPendingViews
-      ) {
-        queue.splice(1, commandsPerPage)
-      }
-      // 百度默认可能用当前完整地址作为首次 PV 的来源，空来源也要显式覆盖。
-      client._hmt?.push(['_setReferrerOverride', previous])
-      client._hmt?.push(['_trackPageview', routeTemplate])
-      previous = routeTemplate
-    } catch {
-      // 第三方脚本被拦截或执行失败时，不能打断导航或影响 Umami。
-      disabled = true
-    }
-  }
+type BaiduCommand = ['_setReferrerOverride' | '_trackPageview', string]
+type BaiduWindow = Window & {
+  _hmt: { push: (command: BaiduCommand) => unknown }
 }
 
 /**
- * 初始化独立的 Umami 发送队列，百度统计不依赖该脚本的加载结果。
- * @param websiteId 当前零售站的公开 Umami UUID。
- * @return 只接收路由模板的发送函数，标识无效时关闭 Umami。
+ * 百度 hm.js 在初始化时直接读 href、标题和来源，没有逐条发送前的过滤钩子。
+ * 让它在空白静态文档内自动采集首访；只有后续 SPA 跳转才调用手动 PV。
+ * @param siteId 仅接受百度生成的 32 位十六进制标识。
+ * @param safeRoute 将真实路径转换为可统计模板，敏感页不创建统计文档。
+ * @return 后续站内访问的记录器；站点未配置或已接入时不重复安装。
  */
-function installUmamiPageviews(
-  websiteId: string
-): ((routeTemplate: string) => void) | undefined {
-  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(websiteId)) return
-
-  const script = document.createElement('script')
-  script.src = 'https://cloud.umami.is/script.js'
-  script.async = true
-  script.referrerPolicy = 'no-referrer'
-  script.dataset.websiteId = websiteId
-  // 自动监听 History 会与路由事件重复，也可能读到付款或登录回调中的参数。
-  script.dataset.autoTrack = 'false'
-  const pending: { url: string; referrer: string }[] = []
-  let tracker: Tracker | undefined
-  let previous = externalReferrer()
-  let sending = false
-  let disabled = false
-
-  /** 串行发送，避免首次请求还未取得访客缓存时，后续跳转先行发送。统计失败不阻塞页面。 */
-  async function flush() {
-    if (!tracker || sending) return
-    sending = true
-    try {
-      while (pending.length) {
-        const page = pending.shift()
-        if (!page) break
-        // 只发送路由模板和来源模板，防止 SDK 默认载荷带上页面标题、完整 URL 或查询参数。
-        await tracker.track({
-          website: websiteId,
-          hostname: location.hostname,
-          language: navigator.language,
-          screen: `${window.innerWidth}x${window.innerHeight}`,
-          ...page,
-        })
-      }
-    } catch {
-      /* 统计不可用时不重试本次事件，以免重复记账。 */
-    } finally {
-      sending = false
-    }
+function createBaiduRecorder(
+  siteId: string,
+  safeRoute: SafeRoute
+): ((path: string) => void) | undefined {
+  if (
+    !/^[0-9a-f]{32}$/i.test(siteId) ||
+    window.top !== window ||
+    '_hmt' in window ||
+    document.querySelector('iframe[title="Baidu Analytics"]')
+  ) {
+    return
   }
-  script.addEventListener('load', () => {
-    tracker = (window as Window & { umami?: Tracker }).umami
-    if (tracker) void flush()
-  })
-  script.addEventListener('error', () => {
+
+  let previous: string | undefined
+  let lastPath: string | undefined
+  let client: BaiduWindow | undefined
+  let disabled = false
+  const pending: [string, string][] = []
+
+  /** 脚本被拦截、静态文档缺失或 SDK 抛错时停止积压，不能退回到主文档统计。 */
+  function disable() {
     disabled = true
     pending.length = 0
-  })
-  document.head.appendChild(script)
-  return (routeTemplate) => {
-    if (disabled) return
-    // 脚本慢或被拦截时限制积压，路由永远不用等待统计服务。
-    if (pending.length === maxPendingViews) pending.shift()
-    pending.push({ url: routeTemplate, referrer: previous })
-    previous = routeTemplate
-    void flush()
   }
+
+  /** 必须等自动 PV 初始化完成再写来源，否则排队的 SPA 命令会改掉首访来源。 */
+  function flush() {
+    if (!client || disabled) return
+    try {
+      for (const [referrer, url] of pending) {
+        client._hmt.push(['_setReferrerOverride', referrer])
+        client._hmt.push(['_trackPageview', url])
+      }
+      pending.length = 0
+    } catch {
+      disable()
+    }
+  }
+
+  /**
+   * 用实际路径去重，两个不同模型即使模板相同也各记一次。
+   * @param path 只在内存用于比较的 pathname，不能直接写入 iframe 或 SDK。
+   */
+  function visit(path: string) {
+    if (disabled || path === lastPath) return
+    lastPath = path
+    const template = safeRoute(path)
+    if (!template) return
+    if (previous) {
+      if (pending.length === maxPendingViews) pending.shift()
+      pending.push([previous, template])
+      previous = template
+      flush()
+      return
+    }
+    previous = template
+    try {
+      const frame = document.createElement('iframe')
+      frame.hidden = true
+      frame.title = 'Baidu Analytics'
+      frame.referrerPolicy = 'no-referrer'
+      frame.src = '/retail-analytics.html'
+      frame.addEventListener('error', disable)
+      frame.addEventListener(
+        'load',
+        () => {
+          try {
+            const doc = frame.contentDocument
+            const target = frame.contentWindow as BaiduWindow | null
+            if (
+              !doc?.head ||
+              doc.querySelector('#root') ||
+              !target ||
+              disabled
+            ) {
+              disable()
+              return
+            }
+            // 只替换子文档地址，不改用户历史、授权码、付款参数或顶层页面的来源策略。
+            target.history.replaceState(null, '', template)
+            const commands: BaiduCommand[] = [
+              ['_setReferrerOverride', externalReferrer()],
+            ]
+            target._hmt = commands
+            const script = doc.createElement('script')
+            script.src = `https://hm.baidu.com/hm.js?${siteId}`
+            script.async = true
+            // 无 Referer 时百度可能返回空脚本，只给 hm.js 提供本站来源。
+            script.referrerPolicy = 'strict-origin'
+            script.addEventListener('error', disable)
+            script.addEventListener('load', () => {
+              client = target
+              flush()
+            })
+            doc.head.appendChild(script)
+          } catch {
+            disable()
+          }
+        },
+        { once: true }
+      )
+      document.body.appendChild(frame)
+    } catch {
+      disable()
+    }
+  }
+
+  visit(location.pathname)
+  return visit
 }
 
 /**

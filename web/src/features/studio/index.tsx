@@ -69,6 +69,7 @@ import {
 } from '@/features/channels/retail-pricing-api'
 import { ApiKeyPricePolicy } from '@/features/keys/components/api-key-price-policy'
 import { useIsMobile } from '@/hooks/use-mobile'
+import { observeRetailProgress } from '@/lib/retail-umami'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -185,7 +186,7 @@ function StudioSession(props: { identity: string }) {
   )
 }
 
-/** 在当前会话内编辑草稿；聊天默认使用所选模型的上限，手动调低只影响当前工作台。
+/** 在当前会话内编辑草稿；聊天默认使用所选模型的上限，只有完成的结果才确认首次调用。
  * @param props 当前登录身份及该身份恢复出的本地记录。
  * @return 包含结果、草稿和按模式显示的生成设置的工作台。
  */
@@ -199,6 +200,7 @@ function StudioWorkspace(props: {
 }) {
   const { t } = useTranslation()
   const isRoot = useAuthStore((s) => s.auth.user?.role === ROLE.SUPER_ADMIN)
+  const userId = useAuthStore((s) => s.auth.user?.id)
   const { storageKey, saved, initial } = props
   const [mode, setMode] = useState<StudioSelection['mode']>(
     initial?.mode ?? saved?.mode ?? 'text'
@@ -398,6 +400,10 @@ function StudioWorkspace(props: {
     name: 'outputFormat',
   })
   const model = useWatch({ control: form.control, name: 'model' })
+  const videoDuration = useWatch({
+    control: form.control,
+    name: 'videoDuration',
+  })
   const selected = models.find((item) => item.id === model)
   const extendedImage = selected?.reference_image === true
   const canAttachImage = Boolean(selected && (mode === 'text' || extendedImage))
@@ -495,6 +501,10 @@ function StudioWorkspace(props: {
         )
       }
       const last = item.entries.at(-1)
+      // 受理请求、开始流式响应、用户中止都不能确认使用。和账户累计次数共享首次跨零标记。
+      if (savedId === item.id && last?.complete && !last.error) {
+        observeRetailProgress('requests', userId, 1)
+      }
       if (visible && last?.error && !form.getValues('prompt')) {
         form.setValue('prompt', last.prompt)
       }
@@ -1373,7 +1383,7 @@ function StudioWorkspace(props: {
             <StudioVideoImages
               key={`${draftEpoch}:${selectedProductId}:${model}`}
               advanced={model === 'grok-imagine-video-1.5'}
-              duration={form.watch('videoDuration') ?? 1}
+              duration={videoDuration ?? 1}
               frameInput={frameInput}
               refsInput={refsInput}
               lastFrameInput={lastFrameInput}

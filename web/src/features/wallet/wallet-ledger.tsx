@@ -17,6 +17,7 @@ import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
+import { observeRetailProgress } from '@/lib/retail-umami'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { BalanceTrend } from './components/balance-trend'
@@ -109,6 +110,29 @@ function useWalletActivity(
       )
       if (!res.data.success || !(res.data.data?.quota_per_unit > 0)) {
         throw new Error('wallet history unavailable')
+      }
+      // 只看本人默认账单首页。管理员代查、历史翻页和切换日期都不能触发充值统计。
+      if (
+        ownerId === undefined &&
+        view === 'activity' &&
+        days === 1 &&
+        !pageParam
+      ) {
+        const receipts = res.data.data.events ?? []
+        const topup = receipts.find(
+          (entry) =>
+            (entry.kind === 'topup' || entry.kind === 'other_topup') &&
+            entry.delta > 0
+        )
+        // 流水未展示完时，首页没有充值不能证明本日从未充值。
+        if (topup || !res.data.data.more) {
+          observeRetailProgress('topup', id, topup?.at ?? 0)
+        }
+        // 手机付款后可能直接回到账单。积分核销流水与充值页轮询共享同一个去重序号。
+        const vibe = receipts.find(
+          (entry) => entry.kind === 'vibe_redeem' && entry.delta > 0
+        )
+        if (vibe) observeRetailProgress('vibe', id, Number(vibe.key))
       }
       return res.data.data
     },

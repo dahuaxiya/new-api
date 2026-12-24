@@ -10,6 +10,7 @@ import {
 } from '@/components/ui/dialog'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
+import { observeRetailProgress } from '@/lib/retail-umami'
 
 const endpoint = '/api/user/wallet/vibe-points'
 const unavailable = 'Top-up is temporarily unavailable'
@@ -47,7 +48,12 @@ function intent(key: string) {
   return id
 }
 
-/** 展示充值金额、付款入口和账户实际入账。关闭页面只停止展示，后台会继续处理。 */
+/**
+ * 展示充值金额、付款入口和实际入账。关闭页面只停止展示，后台会继续处理。
+ * @param props.buyer 当前购买账号，未登录时不查询付款状态。
+ * @param props.onCredit 服务端确认余额入账后的刷新操作，历史流水也会触发刷新。
+ * @return 支付表单使用的档位、付款操作和反馈内容。
+ */
 export function useVibePayment({
   buyer,
   onCredit,
@@ -86,6 +92,8 @@ export function useVibePayment({
     const seq = credit.data?.sequence
     if (seq === undefined || seq === seen.current) return
     seen.current = seq
+    // 首次查询也可能返回历史入账；统计按服务端流水递增判断，不能按下单或付款回跳判断。
+    observeRetailProgress('vibe', buyer, seq)
     if (seq > 0) {
       void onCredit()
       void cache.invalidateQueries({
