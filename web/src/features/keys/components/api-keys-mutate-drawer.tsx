@@ -378,9 +378,9 @@ export function ApiKeysMutateDrawer({
     (isUpdate && !mappingBase && pricing.isPending) ||
     (showMappings && catalog.isPending)
 
-  // Correct group after groups load: if the form value is not in available groups, fall back
+  // 只为新密钥选择默认组。目录可能已下架历史分组，编辑名称时不能顺带切组。
   useEffect(() => {
-    if (groups.length === 0) return
+    if (!open || !isFormInitialized || isUpdate || groups.length === 0) return
     const currentGroup = selectedGroup
     if (currentGroup && !groups.some((g) => g.value === currentGroup)) {
       const fallback =
@@ -394,7 +394,7 @@ export function ApiKeysMutateDrawer({
         form.setValue('cross_group_retry', false)
       }
     }
-  }, [groups, form, selectedGroup])
+  }, [open, isFormInitialized, isUpdate, groups, form, selectedGroup])
 
   /** 只在用户修改映射时提交初次编辑的版本和完整规则，空列表明确删除全部映射。
    * @param data 通过表单校验的密钥资料；已有密钥不得通过编辑接口切组。

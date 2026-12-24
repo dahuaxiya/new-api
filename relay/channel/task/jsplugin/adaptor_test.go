@@ -2223,19 +2223,20 @@ func TestNativeSubmitCancellationBoundary(t *testing.T) {
 	plugin, err := pluginruntime.CompilePlugin(documentStreamPlugin, pluginruntime.Options{})
 	require.NoError(t, err)
 	for _, tc := range []struct {
-		name  string
-		abort bool
-	}{{"no headers", true}, {"stream accepted", false}} {
+		name   string
+		status int
+	}{{"no headers", 0}, {"rate limited", http.StatusTooManyRequests}, {"bad gateway", http.StatusBadGateway}, {"stream accepted", http.StatusOK}} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				// 模拟提交已经发出，客户端在供应商回复之前断开。
 				cancel()
-				if tc.abort {
+				if tc.status == 0 {
 					panic(http.ErrAbortHandler)
 				}
 				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(tc.status)
 				_, _ = io.WriteString(w, "data: {}\n\n")
 			}))
 			defer server.Close()
@@ -2251,14 +2252,19 @@ func TestNativeSubmitCancellationBoundary(t *testing.T) {
 			require.NoError(t, err)
 			resp, err := adaptor.DoRequest(c, info, body)
 			require.ErrorIs(t, ctx.Err(), context.Canceled)
-			if tc.abort {
+			if tc.status == 0 {
 				require.Error(t, err)
 				require.ErrorIs(t, c.Request.Context().Err(), context.Canceled)
 				return
 			}
 			require.NoError(t, err)
 			defer resp.Body.Close()
-			require.NoError(t, c.Request.Context().Err())
+			require.Equal(t, tc.status, resp.StatusCode)
+			if tc.status == http.StatusOK {
+				require.NoError(t, c.Request.Context().Err())
+			} else {
+				require.ErrorIs(t, c.Request.Context().Err(), context.Canceled)
+			}
 			data, err := io.ReadAll(resp.Body)
 			require.NoError(t, err)
 			require.Equal(t, "data: {}\n\n", string(data))

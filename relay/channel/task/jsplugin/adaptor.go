@@ -465,8 +465,11 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bod
 		if err != nil || resp == nil {
 			release()
 		} else {
-			// 已收到上游响应，读流和结算不再依赖客户端是否在线。
-			afterSubmit = detached
+			// 与 RelayTaskSubmit 的成功判定一致。旧版网关可能将流汇总成 2xx JSON，
+			// 也要完成结算；429、5xx 等失败响应仍需让下一次重试看见客户端取消。
+			if resp.StatusCode/100 == 2 {
+				afterSubmit = detached
+			}
 			resp.Body = deadlineBody{ReadCloser: resp.Body, release: release}
 		}
 	}

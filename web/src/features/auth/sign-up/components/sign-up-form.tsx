@@ -697,6 +697,16 @@ export function SignUpForm({
           </div>
         )}
 
+        {/* 邮箱验证首屏允许第三方注册，不能要求先进入密码设置步骤才可同意协议。 */}
+        {passwordRegisterEnabled &&
+          oauthRegisterEnabled &&
+          resolvedStep === 'email' && (
+            <LegalConsent
+              status={status}
+              checked={agreedToLegal}
+              onCheckedChange={setAgreedToLegal}
+            />
+          )}
         {oauthRegisterEnabled &&
           (!passwordRegisterEnabled || resolvedStep !== 'verification') && (
             <OAuthProviders

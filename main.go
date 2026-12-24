@@ -334,7 +334,8 @@ func startScheduledTasks(ctx context.Context) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if common.WaitRetailTaskOwner(ctx) {
+		// 等待期间收到退出信号时，不再拉起进程级的常驻任务。
+		if common.WaitRetailTaskOwner(ctx) && ctx.Err() == nil {
 			<-start()
 		}
 	}()

@@ -25,7 +25,7 @@ import (
 
 const (
 	InitialScannerBufferSize    = 64 << 10  // 64KB (64*1024)
-	DefaultMaxScannerBufferSize = 128 << 20 // 64MB (64*1024*1024) default SSE buffer size
+	DefaultMaxScannerBufferSize = 128 << 20 // 128 MiB default SSE buffer size
 	DefaultPingInterval         = 10 * time.Second
 	// streamWriteTimeout bounds a write blocked on a client that stopped
 	// reading so the unconditional wg.Wait() in cleanup can always finish.
@@ -44,12 +44,6 @@ const (
 
 // responsesWriteBudget 复用官方写端的累计预算；原生 Responses 另有三十分钟排空上限。
 type responsesWriteBudget = StreamWriteBudget
-
-// deadline 仅供原生 Responses 使用，心跳只延续预算，不能重新计算大帧字节。
-func (b *StreamWriteBudget) deadline(now time.Time, frameBytes int) time.Time {
-	b.capped = true
-	return b.Deadline(now, frameBytes)
-}
 
 // streamBudgetWriter 沿响应包装链查找实际写端，避免插件包裹后重复计入帧字节或绕过排空上限。
 func streamBudgetWriter(writer http.ResponseWriter) *streamResponseWriter {
@@ -86,7 +80,7 @@ func applyResponsesWriteDeadline(c *gin.Context, frameBytes int) bool {
 		return false
 	}
 	budget := value.(*responsesWriteBudget)
-	_ = http.NewResponseController(c.Writer).SetWriteDeadline(budget.deadline(time.Now(), frameBytes))
+	_ = http.NewResponseController(c.Writer).SetWriteDeadline(budget.Deadline(time.Now(), frameBytes))
 	return true
 }
 

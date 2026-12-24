@@ -161,12 +161,14 @@ func TestResponsesFrameDeadline(t *testing.T) {
 	ExtendWriteDeadline(ctx)
 	assert.Equal(t, frameDeadline, recorder.deadline)
 
-	var budget responsesWriteBudget
+	// 取真实启用后的预算副本，验证心跳不会改写上限，并独立控制测试时钟。
+	budget := *ctx.MustGet(responsesWriteBudgetKey).(*responsesWriteBudget)
+	budget.drainBy = time.Time{}
 	start := time.Unix(1_800_000_000, 0)
-	assert.Equal(t, start.Add(1830*time.Second), budget.deadline(start, 128<<20))
-	assert.Equal(t, start.Add(1830*time.Second), budget.deadline(start, 128<<20))
+	assert.Equal(t, start.Add(1830*time.Second), budget.Deadline(start, 128<<20))
+	assert.Equal(t, start.Add(1830*time.Second), budget.Deadline(start, 128<<20))
 	later := start.Add(time.Hour)
-	assert.Equal(t, later.Add(31*time.Second), budget.deadline(later, 8<<10))
+	assert.Equal(t, later.Add(31*time.Second), budget.Deadline(later, 8<<10))
 }
 
 // ---------- Basic correctness ----------

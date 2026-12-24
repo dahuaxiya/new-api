@@ -99,6 +99,24 @@ it('keeps third-party registration available when password registration is close
   expect(screen.getByRole('button', { name: /GitHub/ })).toBeEnabled()
 })
 
+/** 同时开启邮箱和第三方注册时，用户无需先发邮件才能同意条款并选择第三方。 */
+it('allows OAuth consent before the email challenge', async () => {
+  await renderAuthPage(SignUp, {
+    register_enabled: true,
+    password_register_enabled: true,
+    email_verification: true,
+    github_oauth: true,
+    user_agreement_enabled: true,
+  })
+  const github = screen.getByRole('button', { name: /GitHub/ })
+  expect(github).toBeDisabled()
+  await userEvent.setup().click(screen.getByRole('checkbox'))
+  expect(github).toBeEnabled()
+  expect(
+    screen.getByRole('button', { name: 'Send verification code' })
+  ).toBeVisible()
+})
+
 it('allows registration without sending mail when email verification is off', async () => {
   await renderAuthPage(SignUp, { email_verification: false })
   expect(
