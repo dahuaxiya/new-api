@@ -98,7 +98,7 @@ func TestAdminRechargeHostingOrders(t *testing.T) {
 	}
 }
 
-// TestAdminRechargeOverview 验证混合充值只累计一次到账，积分不增加实付金额，同级管理员与订阅订单不进入汇总。
+// TestAdminRechargeOverview 验证各页都能按站点单位换算到账额度；积分只计一次且不增加实付，同级管理员与订阅订单不进入汇总。
 func TestAdminRechargeOverview(t *testing.T) {
 	t.Setenv("SITE_MODE", "retail")
 	actor, identity, target := setupAdminUserTest(t)
@@ -125,6 +125,7 @@ func TestAdminRechargeOverview(t *testing.T) {
 		require.NoError(t, common.Unmarshal(resp.Body.Bytes(), &v))
 		require.EqualValues(t, tc.users, v.Data.Users)
 		require.EqualValues(t, 1, v.Data.Payers)
+		assert.Equal(t, common.QuotaPerUnit, v.Data.Unit)
 		assert.Equal(t, model.RechargeFigures{Paid: 4, Pending: 1, Credit: 34_000_000, Cents: 1200, Missing: 1}, v.Data.RechargeFigures)
 		require.Len(t, v.Data.Items, tc.rows)
 		if tc.rows > 0 {
@@ -205,7 +206,7 @@ func TestAdminRechargeStream(t *testing.T) {
 	require.Equal(t, 403, adminUserRequest("GET", "/", "", "", identity, 100, nil, GetAdminRechargeStream).Code)
 }
 
-// TestAdminRechargeQueriesDatabaseMatrix 在三种隔离数据库核对两笔真实核销的展示、统计及个人查询期限。
+// TestAdminRechargeQueriesDatabaseMatrix 在三种隔离数据库核对两笔核销的展示、金额换算、统计及个人查询期限。
 func TestAdminRechargeQueriesDatabaseMatrix(t *testing.T) {
 	t.Setenv("SITE_MODE", "retail")
 	previousDB, previousLogDB := model.DB, model.LOG_DB
@@ -324,6 +325,7 @@ func TestAdminRechargeQueriesDatabaseMatrix(t *testing.T) {
 			require.Equal(t, target.Id, overview.Items[0].ID)
 			require.Equal(t, "目标%_昵称", overview.Items[0].DisplayName)
 			assert.EqualValues(t, 1, overview.Payers)
+			assert.Equal(t, common.QuotaPerUnit, overview.Unit)
 			assert.Equal(t, model.RechargeFigures{Paid: 2, Credit: 50_000_000, Pending: 1}, overview.RechargeFigures)
 			assert.Equal(t, overview.RechargeFigures, overview.Items[0].RechargeFigures)
 

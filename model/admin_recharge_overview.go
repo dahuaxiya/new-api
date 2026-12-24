@@ -153,9 +153,9 @@ func ReadRetailTopUps(ctx context.Context, admin, owner int, keyword string, pag
 	return items, total, err
 }
 
-// ReadAdminRechargeOverview 在同一快照中汇总可见用户的全部充值，保留没有充值的账户。
+// ReadAdminRechargeOverview 在同一快照中汇总可见用户的全部充值，保留没有充值的账户，并返回到账额度的换算单位。
 func ReadAdminRechargeOverview(ctx context.Context, actor int, keyword string, page int) (RechargeOverview, error) {
-	result := RechargeOverview{Items: []RechargeAccount{}, Unit: common.QuotaPerUnit}
+	var result RechargeOverview
 	err := rechargeSnapshot(ctx, func(tx *gorm.DB) error {
 		accounts, err := adminRechargeOwners(tx, actor, keyword)
 		if err != nil {
@@ -176,6 +176,8 @@ func ReadAdminRechargeOverview(ctx context.Context, actor int, keyword string, p
 		if err := tx.Table("(?) a", accounts).Select(`COUNT(*) AS users,COALESCE(SUM(CASE WHEN paid>0 THEN 1 ELSE 0 END),0) AS payers,COALESCE(SUM(paid),0) AS paid,COALESCE(SUM(pending),0) AS pending,COALESCE(SUM(credit),0) AS credit,COALESCE(SUM(cents),0) AS cents,COALESCE(SUM(missing),0) AS missing`).Scan(&result).Error; err != nil {
 			return err
 		}
+		// GORM 的 Scan 会先清零整个结构体，包括不在查询列中的 Unit。必须在汇总后填入，否则前端会除以零。
+		result.Unit = common.QuotaPerUnit
 		return tx.Table("(?) a", accounts).Order("credit DESC, paid DESC, id ASC").Offset((page - 1) * 20).Limit(20).Scan(&result.Items).Error
 	})
 	return result, err
