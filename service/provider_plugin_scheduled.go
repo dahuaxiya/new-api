@@ -46,9 +46,9 @@ type pluginScheduler struct {
 
 var scheduledPlugins = &pluginScheduler{}
 
-// ScanScheduledPlugins scans plugin channels after a channels topic change.
+// ScanScheduledPlugins 在渠道变更后扫描插件。蓝绿实例以任务交接为准，不能靠启动迁移权限判断。
 func ScanScheduledPlugins(ctx context.Context) error {
-	if !common.IsMasterNode {
+	if !common.OwnsScheduledTasks() {
 		return nil
 	}
 	for _, plugin := range jsplugin.DefaultRegistry.Generation().Plugins() {
@@ -68,7 +68,7 @@ func ScanScheduledPlugins(ctx context.Context) error {
 // scan examines a plugin-channel snapshot. Workers exist
 // only while a hook is running; a busy key waits for the next scan.
 func (s *pluginScheduler) scan(channels []*model.Channel, now time.Time) {
-	if !common.IsMasterNode {
+	if !common.OwnsScheduledTasks() {
 		return
 	}
 	s.mu.Lock()
@@ -144,7 +144,7 @@ func (s *pluginScheduler) scan(channels []*model.Channel, now time.Time) {
 // disabled receives the channel reread after UpdateChannelStatus succeeds.
 // Checking the export table precedes all scheduler allocation and JS work.
 func (s *pluginScheduler) disabled(channel *model.Channel, usingKey string, now time.Time) {
-	if !common.IsMasterNode {
+	if !common.OwnsScheduledTasks() {
 		return
 	}
 	plugin, ok := PluginOfChannel(channel)
@@ -258,7 +258,7 @@ func scheduledKeyEligible(channel *model.Channel, plugin *jsplugin.LoadedPlugin,
 // runScheduledPlugin calls the hook without channel locks. Its result is
 // applied only while the prepared key still matches the stored key.
 func runScheduledPlugin(ctx context.Context, channel *model.Channel, plugin *jsplugin.LoadedPlugin, keyIndex int, line, reason string) (time.Duration, int, bool, error) {
-	if !common.IsMasterNode {
+	if !common.OwnsScheduledTasks() {
 		return 0, 0, false, nil
 	}
 	prepared, err := FreshPluginCredentialLine(ctx, plugin, channel.Id, keyIndex, line)

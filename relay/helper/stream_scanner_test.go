@@ -878,3 +878,25 @@ func TestStreamScannerHandler_WithFirstResponsePredicate(t *testing.T) {
 		assert.Equal(t, 2, info.ReceivedResponseCount)
 	})
 }
+
+// TestResponsesWrappedWriteBudget 验证先设 SSE 头、再经插件包装的原生响应仍使用唯一且有上限的预算。
+func TestResponsesWrappedWriteBudget(t *testing.T) {
+	recorder := &responsesDeadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	SetEventStreamHeaders(ctx)
+	// 使用和回复检查插件相同的 Unwrap 约定，不启动实际心跳。
+	ctx.Writer = &budgetTestWrapper{ctx.Writer}
+	EnableResponsesWriteBudget(ctx)
+	before := time.Now()
+	require.NoError(t, ResponseChunkData(ctx, dto.ResponsesStreamResponse{Type: "response.output_text.delta"}, strings.Repeat("a", 81920)))
+	assert.WithinDuration(t, before.Add(40*time.Second), recorder.deadline, time.Second)
+	budget := streamBudgetWriter(ctx.Writer)
+	require.NotNil(t, budget)
+	assert.Equal(t, before.Add(1830*time.Second), budget.budget.Deadline(before, 128<<20))
+}
+
+type budgetTestWrapper struct{ gin.ResponseWriter }
+
+// Unwrap 暴露被插件包裹的原始 SSE 写端。
+func (w *budgetTestWrapper) Unwrap() http.ResponseWriter { return w.ResponseWriter }

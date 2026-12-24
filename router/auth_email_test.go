@@ -80,7 +80,7 @@ func TestPublicEmailDeliveryRequiresEnabledFlowAndTurnstile(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			server.FlushAll()
 			// 每个用例独立模拟一次挑战；只清除本测试库的注册冷却，不影响同一用例内的限流。
-			require.NoError(t, model.DB.Where("purpose = ?", "registration_code").Delete(&model.AuthFlow{}).Error)
+			require.NoError(t, model.DB.Unscoped().Where("purpose = ?", "registration_code").Delete(&model.AuthFlow{}).Error)
 			common.RegisterEnabled, common.PasswordRegisterEnabled = true, true
 			common.EmailVerificationEnabled, common.PasswordLoginEnabled = true, true
 			if tc.disable != nil {

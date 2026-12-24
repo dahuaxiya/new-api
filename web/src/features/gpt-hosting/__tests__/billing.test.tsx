@@ -29,11 +29,18 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { Wallet } from '@/features/wallet'
 import { api } from '@/lib/api'
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { Route as WalletRoute } from '@/routes/_authenticated/wallet'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { HostingSelf } from '../api'
 import { HostingBilling } from '../billing'
+
+// 这里只验证两站的账单内容，保留真实路由的参数校验，隔离面包屑的导航上下文。
+vi.mock('@tanstack/react-router', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@tanstack/react-router')>()),
+  Link: 'a',
+}))
 
 let client: QueryClient
 const gptSeat = 'legacy-2'
@@ -197,29 +204,41 @@ it('does not fall back to another seat when the requested seat is unavailable', 
   expect(api.post).not.toHaveBeenCalled()
 })
 
-/** 使用完整账单页验证托管分区可由链接打开，原充值兑换分区仍能正常切回。 */
-it('shows hosting plans and orders in the wallet tab while preserving redemption', async () => {
-  const user = userEvent.setup()
+/** 托管站必须保留续费链接指定的名额，同时不能露出零售兑换入口。 */
+it('shows the selected seat and orders only on the hosting wallet', async () => {
+  client.setQueryData(STATUS_QUERY_KEY, { site_mode: 'hosting' })
   render(
     <QueryClientProvider client={client}>
       <Wallet initialTab='hosting' hostingSeatId={claudeSeat} />
     </QueryClientProvider>
-  )
-  expect(screen.getByRole('tab', { name: 'Hosting plans' })).toHaveAttribute(
-    'aria-selected',
-    'true'
   )
   expect(await screen.findByLabelText('Hosting seat')).toHaveValue(claudeSeat)
   expect(await screen.findByText('¥40')).toBeVisible()
   expect(
     await screen.findByRole('region', { name: 'Hosting orders' })
   ).toBeVisible()
-  await user.click(screen.getByRole('tab', { name: 'Balance and redemption' }))
   expect(
-    screen.getByRole('tab', { name: 'Balance and redemption' })
-  ).toHaveAttribute('aria-selected', 'true')
+    screen.queryByRole('button', { name: /Redeem/ })
+  ).not.toBeInTheDocument()
+})
+
+/** 零售站即使收到旧名额参数，也只挂载本站兑换流程，不应请求托管数据。 */
+it('keeps redemption separate from hosting orders on the retail wallet', async () => {
+  client.setQueryData(STATUS_QUERY_KEY, { site_mode: 'retail' })
+  render(
+    <QueryClientProvider client={client}>
+      <Wallet initialTab='balance' hostingSeatId={claudeSeat} />
+    </QueryClientProvider>
+  )
+  await userEvent.setup().click(await screen.findByText('Redemption Code'))
+  expect(await screen.findByRole('button', { name: /Redeem/ })).toBeVisible()
+  expect(screen.queryByLabelText('Hosting seat')).not.toBeInTheDocument()
   expect(
     screen.queryByRole('region', { name: 'Hosting orders' })
   ).not.toBeInTheDocument()
-  expect(screen.getByRole('button', { name: /Redeem/ })).toBeVisible()
+  expect(
+    vi
+      .mocked(api.get)
+      .mock.calls.some(([url]) => url.startsWith('/api/gpt-hosting/'))
+  ).toBe(false)
 })

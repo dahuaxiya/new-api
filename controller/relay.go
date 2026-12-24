@@ -190,7 +190,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}()
 
 	// 在预留之前登记同步 HTTP 请求，所有重试共用同一存活标记；异步视频单独恢复。
-	if c.GetBool("retail_request") && (c.Request.URL.Path == "/v1/responses" || c.Request.URL.Path == "/v1/chat/completions" || c.Request.URL.Path == "/v1/images/generations" || c.Request.URL.Path == "/v1/images/edits") {
+	retailPath := common.NormalizeRelayPath(c.Request.URL.Path)
+	if c.GetBool("retail_request") && (retailPath == "/v1/responses" || retailPath == "/v1/chat/completions" || retailPath == "/v1/images/generations" || retailPath == "/v1/images/edits") {
 		owner, finish := model.TrackRetailRelay(requestId)
 		defer finish()
 		c.Set("retail_relay_owner", owner)
@@ -425,6 +426,8 @@ func RelayMidjourney(c *gin.Context) {
 	relayInfo, err := relaycommon.GenRelayInfo(c, types.RelayFormatMjProxy, nil, nil)
 
 	if err != nil {
+		// 提前失败也要向请求插件报告错误，不能把未初始化的中转记录成成功。
+		reportErr = types.NewError(err, types.ErrorCodeGenRelayInfoFailed)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"description": fmt.Sprintf("failed to generate relay info: %s", common.PublicError(err)),
 			"type":        "upstream_error",
@@ -591,11 +594,9 @@ func RelayTask(c *gin.Context) {
 	}()
 	relayInfo, err := relaycommon.GenRelayInfo(c, types.RelayFormatTask, nil, nil)
 	if err != nil {
-		respondTaskSubmissionError(c, &taskdto.TaskError{
-			Code:       "gen_relay_info_failed",
-			Message:    err.Error(),
-			StatusCode: http.StatusInternalServerError,
-		})
+		// defer 读取 taskErr；响应与插件上报必须使用同一个失败结果。
+		taskErr = &taskdto.TaskError{Code: "gen_relay_info_failed", Message: err.Error(), StatusCode: http.StatusInternalServerError}
+		respondTaskSubmissionError(c, taskErr)
 		return
 	}
 	if action := c.GetString("task_action"); action != "" {

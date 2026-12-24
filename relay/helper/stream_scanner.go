@@ -51,11 +51,26 @@ func (b *StreamWriteBudget) deadline(now time.Time, frameBytes int) time.Time {
 	return b.Deadline(now, frameBytes)
 }
 
+// streamBudgetWriter 沿响应包装链查找实际写端，避免插件包裹后重复计入帧字节或绕过排空上限。
+func streamBudgetWriter(writer http.ResponseWriter) *streamResponseWriter {
+	for writer != nil {
+		if budget, ok := writer.(*streamResponseWriter); ok {
+			return budget
+		}
+		outer, ok := writer.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return nil
+		}
+		writer = outer.Unwrap()
+	}
+	return nil
+}
+
 // EnableResponsesWriteBudget 启用本轮原生 HTTP Responses 的按字节限时。
 // 在启动 scanner 前调用；Claude、独立图片接口和 WebSocket 保留原有超时策略。
 func EnableResponsesWriteBudget(c *gin.Context) {
 	// 插件可能已经设置了 SSE 头，此时直接使用现有写端，不能嵌套包装。
-	if w, ok := c.Writer.(*streamResponseWriter); ok {
+	if w := streamBudgetWriter(c.Writer); w != nil {
 		w.budget.capped = true
 		c.Set(responsesWriteBudgetKey, &w.budget)
 		return

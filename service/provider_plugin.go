@@ -461,14 +461,15 @@ var (
 	pluginCredentialScanRunning atomic.Bool
 )
 
-// StartPluginCredentialRefreshTask makes the master node refresh, every
+// StartPluginCredentialRefreshTask makes the scheduled task owner refresh, every
 // minute, the plugin credentials that expire within max(10 minutes, three
 // channel cache sync intervals), so every node's cache holds a fresh one.
 func StartPluginCredentialRefreshTask() {
+	// 等待接管的实例不能提前消耗 Once，否则交接后无法启动刷新。
+	if !common.OwnsScheduledTasks() {
+		return
+	}
 	pluginCredentialScanOnce.Do(func() {
-		if !common.IsMasterNode {
-			return
-		}
 		gopool.Go(func() {
 			ticker := time.NewTicker(pluginCredentialScanInterval)
 			defer ticker.Stop()
@@ -491,7 +492,7 @@ func RefreshExpiringPluginCredentials(now time.Time) {
 		common.SysError(common.LogText("plugin credential refresh: query channels failed: %v", err))
 		return
 	}
-	if common.IsMasterNode {
+	if common.OwnsScheduledTasks() {
 		scheduledPlugins.scan(channels, now)
 	}
 	for _, channel := range channels {

@@ -429,7 +429,7 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 		return nil, err
 	}
 	// 复用官方按字段流式读取，避免为提取会话 ID 把已落盘的大图请求重新载入内存。
-	if c.Request.URL.Path == "/v1/responses" || c.Request.URL.Path == "/v1/responses/compact" {
+	if path := common.NormalizeRelayPath(c.Request.URL.Path); path == "/v1/responses" || path == "/v1/responses/compact" {
 		common.CaptureUsageSession(c, gjson.Parse(values[2].Raw))
 	}
 	model, err := getJSONStringValue(values[0], "model")

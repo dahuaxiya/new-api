@@ -249,8 +249,8 @@ func writeStreamEvent(c *gin.Context, eventType, data string) error {
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
-	// 已设置 SSE 头的流由写端按实际字节计费；直接调用时才使用整帧估算。
-	if _, wrapped := c.Writer.(*streamResponseWriter); !wrapped {
+	// 已设置 SSE 头的流由写端按实际字节计算超时；直接调用时才使用整帧估算。
+	if streamBudgetWriter(c.Writer) == nil {
 		applyResponsesWriteDeadline(c, len(eventType)+len(data)+len("event: \ndata: \n\n"))
 	}
 	event := common.CustomEvent{Data: "event: " + eventType + "\n"}
