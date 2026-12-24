@@ -240,7 +240,7 @@ func (s *Store) Records(group, id string) (any, error) {
 }
 
 // OpenDetail opens a retained sample under the ring lock, then releases it before streaming an arbitrarily long conversation to the browser.
-func (s *Store) OpenDetail(group, id string) (io.ReadCloser, error) {
+func (s *Store) OpenDetail(group, id string) (*Detail, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	names, err := s.pruneLocked(group, time.Now())
@@ -255,9 +255,16 @@ func (s *Store) OpenDetail(group, id string) (io.ReadCloser, error) {
 		return nil, err
 	}
 	r := bufio.NewReader(f)
-	if _, err = r.ReadBytes('\n'); err != nil {
+	header, err := r.ReadBytes('\n')
+	if err != nil {
 		f.Close()
 		return nil, err
 	}
-	return observedBody{r, f}, nil
+	// 预览和单图只在同一个已校验的文件上定位；即使清理任务移除了目录项也不重新按路径打开。
+	info, err := f.Stat()
+	if err != nil || info.Size() <= int64(len(header)) {
+		f.Close()
+		return nil, os.ErrInvalid
+	}
+	return &Detail{io.NewSectionReader(f, int64(len(header)), info.Size()-int64(len(header))), f}, nil
 }

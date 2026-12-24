@@ -7,6 +7,7 @@ import os
 import re
 import signal
 import socket
+import sqlite3
 import ssl
 import subprocess
 import time
@@ -17,6 +18,49 @@ from retail_cutover import (COMPOSE_DIRECTORY, DIRECT, RetailCutover, atomic_tex
 
 
 SERVICE = "new-api-retail"
+
+
+def prepare_retail_schema(path, *, verify_only=False):
+    """仅适配已演练的零售 SQLite WAL 库。旧版仍在服务，禁止重建表、删除旧选项或启动主节点。"""
+    if path.resolve(strict=True) != path or not path.is_file():
+        raise RuntimeError("unexpected retail database path")
+    # mode=rw 禁止在挂载失效时创建空库。短暂等待现有写事务，不能无限期阻塞旧版写入。
+    with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=3,
+                                           isolation_level=None)) as db, db:
+        if db.execute("PRAGMA journal_mode").fetchone() != ("wal",):
+            raise RuntimeError("expected retail WAL database")
+        db.execute("BEGIN" if verify_only else "BEGIN IMMEDIATE")
+        if db.execute("""SELECT 1 FROM options WHERE key IN
+                       ('CheckSensitiveEnabled','CheckSensitiveOnPromptEnabled','StopOnSensitiveEnabled',
+                        'SensitiveWords','StreamCacheQueueLength') LIMIT 1""").fetchone():
+            raise RuntimeError("legacy sensitive word options require a separate migration")
+
+        columns = {row[1]: row for row in db.execute("PRAGMA table_info(quota_data)")}
+        if not {"id", "user_id", "model_name", "created_at", "token_used", "count", "quota"} <= columns.keys():
+            raise RuntimeError("unexpected quota_data schema")
+        if not verify_only:
+            if "cache_read_tokens" not in columns:
+                db.execute("ALTER TABLE quota_data ADD COLUMN cache_read_tokens INTEGER DEFAULT 0")
+            if "cache_creation_tokens" not in columns:
+                db.execute("ALTER TABLE quota_data ADD COLUMN cache_creation_tokens INTEGER DEFAULT 0")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_system_tasks_type_id ON system_tasks(type,id)")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_audit_time_event ON audit_logs(created_at,event_id)")
+
+        # IF NOT EXISTS 不保证同名索引属于目标表或列顺序正确。任何偏差都必须在提交前回滚。
+        columns = {row[1]: row for row in db.execute("PRAGMA table_info(quota_data)")}
+        for key in ("cache_read_tokens", "cache_creation_tokens"):
+            col = columns.get(key)
+            if not col or col[2].upper() != "INTEGER" or col[4] != "0" or col[5]:
+                raise RuntimeError(f"incompatible quota_data.{key}")
+        for table, name, expected in (
+            ("system_tasks", "idx_system_tasks_type_id", ["type", "id"]),
+            ("audit_logs", "idx_audit_time_event", ["created_at", "event_id"]),
+        ):
+            index = db.execute('SELECT "unique", partial FROM pragma_index_list(?) WHERE name=?',
+                               (table, name)).fetchone()
+            keys = db.execute("SELECT name FROM pragma_index_info(?) ORDER BY seqno", (name,))
+            if index != (0, 0) or [row[0] for row in keys] != expected:
+                raise RuntimeError(f"incompatible retail index {name}")
 
 
 class LocalIngress(http.client.HTTPSConnection):
@@ -160,8 +204,7 @@ class BlueGreen(RetailCutover):
                 or env.get("SITE_MODE") != "retail" or env.get("BATCH_UPDATE_ENABLED") != "false"
                 or env.get("MEMORY_CACHE_ENABLED") != "false" or env.get("REDIS_CONN_STRING")
                 or env.get("SQL_DSN") or env.get("LOG_SQL_DSN")
-                or not all(part in env.get("SQLITE_PATH", "") for part in
-                           ("/data/new-api.db?", "journal_mode(WAL)", "_txlock=immediate", "busy_timeout("))
+                or env.get("SQLITE_PATH") != "/data/new-api.db?_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)&_txlock=immediate"
                 or any(expected.get(key) != value for key, value in env.items())):
             raise RuntimeError("incompatible retail compose configuration")
         mounts = {(item["Destination"], item["Source"], item["RW"]) for item in old["Mounts"]}
@@ -169,6 +212,8 @@ class BlueGreen(RetailCutover):
         if (mounts != proposed or ("/run/new-api", str(self.owner.parent), False) not in mounts
                 or ("/data", str(self.app / "data"), True) not in mounts):
             raise RuntimeError("retail shared mounts changed")
+        # 两槽均为从节点，必须在预热之前完成增量变更；之后若预热失败，旧版继续使用兼容结构。
+        prepare_retail_schema(self.app / "data/new-api.db")
         self.run(*compose, "up", "-d", "--no-deps", "--no-build", "--pull", "never", SERVICE, timeout=30)
         wait_for(lambda: self.ready(version, port, slot, "waiting"), self.start_seconds,
                  "candidate not ready; original route retained")
@@ -220,6 +265,7 @@ class BlueGreen(RetailCutover):
                 or live_old["State"]["StartedAt"] != old["State"]["StartedAt"]
                 or live_new["State"]["StartedAt"] != new["State"]["StartedAt"]):
             raise RuntimeError("baseline changed during warmup")
+        prepare_retail_schema(self.app / "data/new-api.db", verify_only=True)
         previous = self.workers()
         record = dict(old_slot=old_slot, old_name=old_name, old_version=old_version, old_id=old["Id"],
                       old_started=old["State"]["StartedAt"], new_started=new["State"]["StartedAt"],

@@ -465,6 +465,8 @@ func SetApiRouter(router *gin.Engine) {
 		captureRoute.PUT("", controller.CapturePolicy)
 		captureRoute.GET("/:group", controller.CaptureSamples)
 		captureRoute.GET("/:group/:id", controller.CaptureSamples)
+		captureRoute.GET("/:group/:id/preview", controller.CapturePreview)
+		captureRoute.GET("/:group/:id/images/:index", controller.CapturePreview)
 		logRoute.GET("/stat", middleware.AdminAuth(), controller.GetLogsStat)
 		logRoute.GET("/self/stat", middleware.UserAuth(), controller.GetLogsSelfStat)
 		logRoute.GET("/channel_affinity_usage_cache", middleware.AdminAuth(), controller.GetChannelAffinityUsageCacheStats)

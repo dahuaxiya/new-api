@@ -60,6 +60,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/log/capture":                               accessTokenSessionRule,
 	"GET /api/log/capture/:group":                        accessTokenSessionRule,
 	"GET /api/log/capture/:group/:id":                    accessTokenSessionRule,
+	"GET /api/log/capture/:group/:id/preview":            accessTokenSessionRule,
+	"GET /api/log/capture/:group/:id/images/:index":      accessTokenSessionRule,
 	"GET /api/models/capabilities":                       accessTokenSessionRule,
 	"GET /api/retail/admin/credentials":                  accessTokenSessionRule,
 	"GET /api/retail/admin/key-library":                  accessTokenSessionRule,

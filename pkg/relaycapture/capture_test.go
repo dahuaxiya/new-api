@@ -2,14 +2,18 @@ package relaycapture
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -165,4 +169,48 @@ func TestMalformedLargeRequestKeepsFailure(t *testing.T) {
 	require.NoError(t, common.DecodeJson(f, &sample))
 	require.Equal(t, "[unreadable or incomplete body omitted]", sample.Input)
 	require.Contains(t, sample.Output, "invalid JSON")
+}
+
+// TestDetailPreview 验证长对话中的图片独立提取、错误响应保留和原始下载不变。
+func TestDetailPreview(t *testing.T) {
+	store := NewStore(t.TempDir())
+	now := time.Now()
+	meta := Meta{Time: now, ID: fmt.Sprintf("%019d-preview.jsonl", now.UnixNano())}
+	png := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{42}, 128<<10)...)
+	raw := base64.StdEncoding.EncodeToString(png)
+	// 折行的 Base64 在外层 JSON 内二次转义，预览和单图下载都不能在换行处截断。
+	wrapped := raw[:76] + `\r\n` + raw[76:65536] + `\n` + raw[65536:]
+	sample := Sample{Input: `{"a":"data:image/png;base64,` + raw + `","b":"` + strings.Repeat("中文", 12000) + `","data":"` + wrapped + `"}`, Output: "data: {\"msg\":\"failed\"}\n", UpOutput: `{"data":"data:image/svg+xml;base64,PHN2Zy8+"}`, UpStatus: 502}
+	body, err := common.Marshal(sample)
+	require.NoError(t, err)
+	require.NoError(t, store.save("failures", meta, bytes.NewReader(body)))
+	detail, err := store.OpenDetail("failures", meta.ID)
+	require.NoError(t, err)
+	defer detail.Close()
+	preview, err := detail.Preview(t.Context())
+	require.NoError(t, err)
+	// SVG 不可在详情中展示，不能给管理员一个点击后必定 404 的按钮。
+	require.Len(t, preview.Images, 2)
+	assert.NotContains(t, preview.UpOutput, "base64")
+	assert.Equal(t, int64(len(png)), preview.Images[0].Bytes)
+	assert.Equal(t, int64(len(png)), preview.Images[1].Bytes)
+	assert.True(t, preview.Truncated)
+	assert.Contains(t, preview.Input, `"a":"[image 1]"`)
+	assert.NotContains(t, preview.Input, "base64")
+	assert.LessOrEqual(t, len(preview.Input), 16<<10)
+	assert.Equal(t, sample.Output, preview.Output)
+	assert.Equal(t, 502, preview.UpStatus)
+	r, mime, err := detail.Image(t.Context(), 2)
+	require.NoError(t, err)
+	assert.Equal(t, "image/png", mime)
+	image, err := io.ReadAll(r)
+	require.NoError(t, err)
+	assert.Equal(t, png, image)
+	for _, index := range []int{0, 3, 4} {
+		_, _, err = detail.Image(t.Context(), index)
+		assert.Error(t, err)
+	}
+	full, err := io.ReadAll(detail)
+	require.NoError(t, err)
+	assert.Equal(t, body, full)
 }

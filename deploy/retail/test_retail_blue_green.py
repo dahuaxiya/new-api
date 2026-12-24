@@ -10,6 +10,7 @@ import secrets
 import shutil
 import signal
 import socket
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -27,6 +28,60 @@ IMAGE = os.getenv("RETAIL_HANDOFF_TEST_IMAGE")
 BINARY = os.getenv("RETAIL_HANDOFF_TEST_BINARY")
 LEGACY_BINARY = os.getenv("RETAIL_HANDOFF_TEST_LEGACY_BINARY")
 HERE = Path(__file__).resolve().parent
+
+
+def legacy_database(path):
+    """模拟旧版的统计、任务和审计表，真实进程用例由旧版程序自己建库。"""
+    with contextlib.closing(sqlite3.connect(path)) as db:
+        db.executescript("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE options(key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE quota_data(id INTEGER PRIMARY KEY, user_id INTEGER, model_name TEXT,
+                                    created_at INTEGER, token_used INTEGER, count INTEGER, quota INTEGER);
+            CREATE TABLE system_tasks(id INTEGER PRIMARY KEY, type TEXT);
+            CREATE TABLE audit_logs(event_id TEXT UNIQUE, created_at INTEGER);
+            INSERT INTO quota_data VALUES (1, 2, 'test', 3, 4, 5, 6);
+        """)
+
+
+class SchemaTest(unittest.TestCase):
+    """使用独立 WAL 文件验证成功、重复发布和失败回滚。"""
+
+    def setUp(self):
+        """每个用例持有旧版长连接，覆盖迁移期间的共库访问。"""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name).resolve() / "new-api.db"
+        legacy_database(self.path)
+        self.old = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(self.old.close)
+
+    def test_migrate_twice_retains_new_counts_and_old_writes(self):
+        """回退代码不回退列：新写入的缓存值和旧客户端的增量均保留。"""
+        release.prepare_retail_schema(self.path)
+        self.assertEqual(self.old.execute("SELECT cache_read_tokens,cache_creation_tokens FROM quota_data").fetchone(), (0, 0))
+        self.old.execute("UPDATE quota_data SET cache_read_tokens=7, cache_creation_tokens=3")
+        self.old.execute("UPDATE quota_data SET token_used=token_used+1")
+        release.prepare_retail_schema(self.path)
+        release.prepare_retail_schema(self.path, verify_only=True)
+        self.assertEqual(self.old.execute("SELECT token_used,cache_read_tokens,cache_creation_tokens FROM quota_data").fetchone(), (5, 7, 3))
+
+    def test_conflicting_index_rolls_back_all_changes(self):
+        """同名错误索引不能掩盖结构漂移，也不能留下部分已提交的列。"""
+        self.old.execute("CREATE INDEX idx_audit_time_event ON audit_logs(event_id,created_at)")
+        before = self.old.execute("SELECT sql FROM sqlite_master").fetchall()
+        with self.assertRaisesRegex(RuntimeError, "incompatible retail index"):
+            release.prepare_retail_schema(self.path)
+        self.assertEqual(self.old.execute("SELECT sql FROM sqlite_master").fetchall(), before)
+
+    def test_option_added_during_warmup_blocks_switch(self):
+        """候选预热期间出现旧配置时必须停止，不代替主节点删除它。"""
+        release.prepare_retail_schema(self.path)
+        self.old.execute("INSERT INTO options VALUES ('SensitiveWords','test')")
+        for verify in (True, False):
+            with self.assertRaisesRegex(RuntimeError, "legacy sensitive"):
+                release.prepare_retail_schema(self.path, verify_only=verify)
+        self.assertEqual(self.old.execute("SELECT value FROM options").fetchone(), ("test",))
 
 
 class SlotBackend(fixture.Backend):
@@ -96,6 +151,8 @@ class BlueGreenTest(unittest.TestCase):
         gate.nginx = (fixture.NGINX, "-p", str(self.root), "-c", str(self.root / "nginx.conf"))
         data = self.root / "data"
         data.mkdir()
+        if self._testMethodName != "test_real_retail_process_handoff":
+            legacy_database(data / "new-api.db")
         for source in ("test_retail_blue_green.py", "test_retail_cutover.py", "retail_blue_green.py", "retail_cutover.py"):
             shutil.copyfile(HERE / source, self.root / source)
         config = {"name": name, "services": {name: {
@@ -302,6 +359,8 @@ http {{
             warming = pool.submit(self.promote)
             retail_cutover.wait_for(lambda: self.gate.run("ss", "-Hltn", f"( sport = :{self.gate.ports['green']} )"),
                                     5, "candidate did not start")
+            # 候选仍未就绪时，旧库必须已经能读新列；不能依赖切流完成后补表。
+            release.prepare_retail_schema(self.root / "data/new-api.db", verify_only=True)
             self.assertEqual(self.request("POST", "/v1/responses"), (200, b"old"))
             self.assertFalse(warming.done())
             with self.assertRaisesRegex(TimeoutError, "candidate not ready"):

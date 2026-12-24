@@ -174,6 +174,37 @@ func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 	}
 }
 
+// TestCaptureRequiresSession 私有诊断内容即使对有日志读取权限的管理员令牌也不可见。
+func TestCaptureRequiresSession(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.UserAccessToken{}, &model.AuditLog{}))
+	engine := gin.New()
+	SetApiRouter(engine)
+	user := model.User{Username: "capture-admin", AffCode: "cap", Role: common.RoleAdminUser, Group: "default", Status: common.UserStatusEnabled}
+	require.NoError(t, model.DB.Create(&user).Error)
+	suffix, err := common.GenerateRandomCharsKey(43)
+	require.NoError(t, err)
+	raw := model.AccessTokenPrefix + suffix
+	pat := model.UserAccessToken{Name: "capture", TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw)}
+	require.NoError(t, pat.SetScopes([]string{"log:read"}))
+	require.NoError(t, model.CreateUserAccessToken(user.Id, &pat, service.AccessTokenMaxPerUser))
+	for _, path := range []string{"/preview", "/images/1", ""} {
+		for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+			req := httptest.NewRequest(http.MethodGet, "/api/log/capture/failures/sample.jsonl"+path, nil)
+			if status == http.StatusForbidden {
+				req.Header.Set("Authorization", "Bearer "+raw)
+			}
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, req)
+			assert.Equal(t, status, w.Code, path)
+			assert.Contains(t, w.Header().Get("Cache-Control"), "no-store")
+			if status == http.StatusForbidden {
+				assert.Contains(t, w.Body.String(), "AUTH_SESSION_REQUIRED")
+			}
+		}
+	}
+}
+
 func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
 	setupRelayRouterTestDB(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.UserAccessToken{}, &model.AuditLog{}, &model.PerfMetric{}))
