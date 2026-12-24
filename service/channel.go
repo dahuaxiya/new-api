@@ -26,7 +26,7 @@ func shouldCloseActiveWebSocketsAfterDisable(channelId int) (bool, *model.Channe
 	return channel.Status != common.ChannelStatusEnabled, channel
 }
 
-// disable & notify
+// DisableChannel 自动禁用失败渠道并通知订阅者，只有状态写入成功时才触发插件回调。
 func DisableChannel(channelError types.ChannelError, reason string) {
 	common.SysLog(common.LogText("channel %q (#%d) failed, disabling it, reason: %s", channelError.ChannelName, channelError.ChannelId, common.LocalLogPreview(reason)))
 
@@ -46,7 +46,8 @@ func DisableChannel(channelError types.ChannelError, reason string) {
 		NotifyChannelWatchers(formatNotifyType(channelError.ChannelId, common.ChannelStatusAutoDisabled), func(lang string) (string, string) {
 			return i18n.Translate(lang, i18n.MsgChannelNotifyDisabledSubject, params), i18n.Translate(lang, i18n.MsgChannelNotifyDisabledContent, params)
 		})
-		if common.IsMasterNode && channel != nil {
+		// 蓝绿实例接管后仍是从节点，任务归属由 disabled 统一校验，避免外层提前拦截。
+		if channel != nil {
 			scheduledPlugins.disabled(channel, channelError.UsingKey, time.Now())
 		}
 	}
