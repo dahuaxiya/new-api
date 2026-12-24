@@ -20,6 +20,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
   createRootRoute,
+  createRoute,
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
@@ -35,12 +36,27 @@ import { ForgotPassword } from '../forgot-password'
 import { SignUp } from '../sign-up'
 import type { SystemStatus } from '../types'
 
+// input-otp 会探测密码管理器是否遮住输入框，jsdom 没有布局命中测试。
+Object.defineProperty(document, 'elementFromPoint', {
+  configurable: true,
+  value: () => null,
+})
+
+/** 使用真实的注册路由 ID，让分站注册能够读取路由上下文及邀请参数。 */
 async function renderAuthPage(page: typeof SignUp, status: SystemStatus) {
   const client = new QueryClient()
   client.setQueryData(STATUS_QUERY_KEY, status)
+  const root = createRootRoute()
+  const auth = createRoute({ getParentRoute: () => root, id: '(auth)' })
+  const path = page === SignUp ? 'sign-up' : 'forgot-password'
+  const child = createRoute({
+    getParentRoute: () => auth,
+    path,
+    component: page,
+  })
   const router = createRouter({
-    routeTree: createRootRoute({ component: page }),
-    history: createMemoryHistory({ initialEntries: ['/'] }),
+    routeTree: root.addChildren([auth.addChildren([child])]),
+    history: createMemoryHistory({ initialEntries: [`/${path}`] }),
   })
   render(
     <QueryClientProvider client={client}>
@@ -61,7 +77,9 @@ it('hides registration and email delivery when registration is closed', async ()
     email_verification: true,
     github_oauth: true,
   })
-  expect(screen.queryByRole('button', { name: 'Send code' })).toBeNull()
+  expect(
+    screen.queryByRole('button', { name: 'Send verification code' })
+  ).toBeNull()
   expect(screen.queryByRole('button', { name: 'Create account' })).toBeNull()
   expect(screen.queryByRole('button', { name: /GitHub/ })).toBeNull()
   expect(screen.getByRole('link', { name: 'Sign in' })).toBeVisible()
@@ -74,14 +92,18 @@ it('keeps third-party registration available when password registration is close
     email_verification: true,
     github_oauth: true,
   })
-  expect(screen.queryByRole('button', { name: 'Send code' })).toBeNull()
+  expect(
+    screen.queryByRole('button', { name: 'Send verification code' })
+  ).toBeNull()
   expect(screen.queryByRole('button', { name: 'Create account' })).toBeNull()
   expect(screen.getByRole('button', { name: /GitHub/ })).toBeEnabled()
 })
 
 it('allows registration without sending mail when email verification is off', async () => {
   await renderAuthPage(SignUp, { email_verification: false })
-  expect(screen.queryByRole('button', { name: 'Send code' })).toBeNull()
+  expect(
+    screen.queryByRole('button', { name: 'Send verification code' })
+  ).toBeNull()
   expect(screen.getByRole('button', { name: 'Create account' })).toBeEnabled()
 })
 
@@ -98,10 +120,12 @@ it('shows a conditional notice and cooldown for an accepted registration email r
   })
   await renderAuthPage(SignUp, { email_verification: true })
   await user.type(
-    screen.getByRole('textbox', { name: /email/i }),
+    screen.getByRole('combobox', { name: /email/i }),
     'user@example.org'
   )
-  await user.click(screen.getByRole('button', { name: 'Send code' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Send verification code' })
+  )
   expect(await screen.findByRole('button', { name: /Resend/ })).toBeDisabled()
   expect(
     await screen.findByText(/If this email is available for registration/)
@@ -170,7 +194,7 @@ it('waits for a pending Turnstile script after navigating to password recovery',
 })
 
 it.each([
-  { page: SignUp, name: 'Send code', path: '/api/verification' },
+  { page: SignUp, name: 'Send verification code', path: '/api/verification' },
   {
     page: ForgotPassword,
     name: 'Send reset email',
@@ -199,7 +223,9 @@ it.each([
       turnstile_site_key: 'test-site',
     })
     await user.type(
-      screen.getByRole('textbox', { name: /email/i }),
+      screen.getByRole(page === SignUp ? 'combobox' : 'textbox', {
+        name: /email/i,
+      }),
       'user@example.org'
     )
     const send = screen.getByRole('button', { name })

@@ -96,7 +96,14 @@ test('a started update reloads the list as channels are queried and reports the 
     'Balances are updating in the background. The list will refresh on its own.'
   )
   expect(onSuccess).toHaveBeenCalledOnce()
-  expect(invalidate).not.toHaveBeenCalled()
+  // 萝卜在接收批量更新后还会刷新供应商和报价缓存；分开断言后续的进度轮询。
+  expect(invalidate).toHaveBeenCalledWith({
+    queryKey: ['retail-group-bindings'],
+  })
+  expect(invalidate).toHaveBeenCalledWith({
+    queryKey: channelsQueryKeys.lists(),
+  })
+  invalidate.mockClear()
 
   await vi.advanceTimersByTimeAsync(5_000)
   expect(invalidate).toHaveBeenCalledTimes(1)
@@ -172,7 +179,14 @@ test('a failed progress check stops following after one last reload', async () =
   await vi.advanceTimersByTimeAsync(30_000)
 
   expect(get).toHaveBeenCalledTimes(2)
-  expect(invalidate).toHaveBeenCalledOnce()
+  // 启动时和进度查询失败时各刷新一次列表；其他零售缓存不计入列表刷新次数。
+  expect(
+    invalidate.mock.calls.filter(
+      ([filter]) =>
+        JSON.stringify(filter?.queryKey) ===
+        JSON.stringify(channelsQueryKeys.lists())
+    )
+  ).toHaveLength(2)
   expect(error).not.toHaveBeenCalled()
 })
 

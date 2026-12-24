@@ -47,7 +47,8 @@ vi.mock('@/features/auth/hooks/use-turnstile', () => ({
     turnstileSiteKey: '',
     turnstileToken: '',
     setTurnstileToken: vi.fn(),
-    validateTurnstile: () => true,
+    turnstileReady: true,
+    consumeTurnstileToken: () => '',
   }),
 }))
 

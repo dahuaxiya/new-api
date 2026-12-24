@@ -59,7 +59,12 @@ export function useEmailVerification(
       if (res?.success) {
         // Use the policy captured when the server created this challenge.
         startCountdown(res.data?.resend_seconds ?? EMAIL_VERIFICATION_COUNTDOWN)
-        toast.success(i18next.t('Verification email sent'))
+        // 已接受发码请求并不代表邮件一定会投递，提示不能泄露邮箱是否已注册。
+        toast.success(
+          i18next.t(
+            'If this email is available for registration, we will send a verification code.'
+          )
+        )
         return true
       }
       handleServerError(

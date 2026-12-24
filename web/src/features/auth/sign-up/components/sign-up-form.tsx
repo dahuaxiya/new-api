@@ -27,14 +27,19 @@ import {
   type FormEvent,
   type ReactNode,
 } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import type { z } from 'zod'
 
 import { Dialog } from '@/components/dialog'
 import { PasswordInput } from '@/components/password-input'
+import {
+  PasswordStrength,
+  PasswordConfirmationStatus,
+} from '@/components/password-strength'
 import { Turnstile } from '@/components/turnstile'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   Form,
@@ -122,7 +127,15 @@ export function SignUpForm({
     },
   })
 
-  const emailVerificationRequired = Boolean(status?.email_verification)
+  const passwordValue = useWatch({ control: form.control, name: 'password' })
+  const registrationEnabled =
+    status?.register_enabled ?? status?.data?.register_enabled ?? true
+  const passwordRegisterEnabled =
+    status?.password_register_enabled ??
+    status?.data?.password_register_enabled ??
+    true
+  const emailVerificationRequired =
+    status?.email_verification ?? status?.data?.email_verification ?? false
   const hasUserAgreement = Boolean(status?.user_agreement_enabled)
   const hasPrivacyPolicy = Boolean(status?.privacy_policy_enabled)
   const requiresLegalConsent = hasUserAgreement || hasPrivacyPolicy
@@ -199,10 +212,12 @@ export function SignUpForm({
     setStep('account')
   }
 
+  /** 分步表单共用提交事件，第三方登录模式下不能通过回车进入发码或建号流程。 */
   async function handleFormSubmit(
     event: FormEvent<HTMLFormElement>
   ): Promise<void> {
     event.preventDefault()
+    if (!registrationEnabled || !passwordRegisterEnabled) return
 
     if (emailVerificationRequired && resolvedStep === 'email') {
       await startEmailVerification()
@@ -338,6 +353,17 @@ export function SignUpForm({
     }
   }
 
+  // 统一身份站仍保留分步注册，但两种注册方式都必须遵守管理员的总开关。
+  if (!registrationEnabled) {
+    return (
+      <Alert>
+        <AlertDescription>
+          {t('New user registration has been disabled by administrator')}
+        </AlertDescription>
+      </Alert>
+    )
+  }
+
   let verificationCodeAction: ReactNode = t('Send code')
   if (isActive) {
     verificationCodeAction = t('Resend ({{seconds}}s)', {
@@ -366,285 +392,322 @@ export function SignUpForm({
         noValidate
         {...props}
       >
-        <div key={resolvedStep} className='luobo-signup-step grid gap-5'>
-          {resolvedStep === 'email' && emailVerificationRequired && (
-            <>
-              <div className='space-y-2'>
-                <p className='text-muted-foreground text-sm leading-6'>
-                  {t(
-                    "We'll email you a 6-digit code to verify this address. You'll set your username and password next."
-                  )}
-                </p>
-              </div>
-
-              <FormField
-                control={form.control}
-                name='email'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Email')}</FormLabel>
-                    <FormControl>
-                      <EmailAutocomplete
-                        id={field.name}
-                        value={field.value ?? ''}
-                        onValueChange={field.onChange}
-                        onBlur={field.onBlur}
-                        disabled={isSendingCode}
-                        invalid={Boolean(form.formState.errors.email)}
-                        aria-describedby={`${field.name}-hint`}
-                        autoFocus
-                      />
-                    </FormControl>
-                    <p
-                      id={`${field.name}-hint`}
-                      className='text-muted-foreground text-xs leading-5'
-                    >
-                      {t('Suggestions appear as you type after the @ symbol.')}
-                    </p>
-                    <FormMessage />
-                  </FormItem>
+        {!passwordRegisterEnabled && (
+          <>
+            <Alert>
+              <AlertDescription>
+                {t(
+                  'Password registration has been disabled by administrator, please use third-party account verification'
                 )}
-              />
-
-              <Button
-                type='submit'
-                className='luobo-primary h-12 w-full justify-center rounded-xl text-base'
-                disabled={primaryActionDisabled}
-              >
-                {isSendingCode ? (
-                  <Loader2 className='size-4 animate-spin' />
-                ) : (
-                  <Mail className='size-4' />
-                )}
-                {t('Send verification code')}
-                {!isSendingCode && <ArrowRight className='size-4' />}
-              </Button>
-            </>
-          )}
-
-          {resolvedStep === 'verification' && emailVerificationRequired && (
-            <>
-              <div className='space-y-2'>
-                <div className='bg-primary/8 text-primary flex size-10 items-center justify-center rounded-full'>
-                  <Mail className='size-5' aria-hidden='true' />
-                </div>
-                <p className='text-muted-foreground text-sm leading-6'>
-                  {t('Enter the 6-digit code sent to')}{' '}
-                  <strong className='text-foreground font-medium break-all'>
-                    {verificationEmail}
-                  </strong>
-                </p>
-              </div>
-
-              <div className='grid gap-2'>
-                <Label htmlFor='registration-code'>
-                  {t('Verification code')}
-                </Label>
-                <InputOTP
-                  ref={otpInputRef}
-                  id='registration-code'
-                  value={verificationCode}
-                  onChange={(value) => {
-                    setVerificationCode(value)
-                    setVerificationError('')
-                  }}
-                  onComplete={(code) => completeEmailVerification(code)}
-                  maxLength={6}
-                  pattern={REGEXP_ONLY_DIGITS}
-                  inputMode='numeric'
-                  autoComplete='one-time-code'
-                  aria-label={t('6-digit email verification code')}
-                  aria-invalid={verificationError ? true : undefined}
-                  aria-describedby='registration-code-help'
-                  containerClassName='w-full'
-                >
-                  <InputOTPGroup className='grid w-full grid-cols-6 gap-2'>
-                    {Array.from({ length: 6 }, (_, index) => (
-                      <InputOTPSlot
-                        key={index}
-                        index={index}
-                        className='h-12 w-full rounded-xl border text-lg font-medium sm:h-13'
-                      />
-                    ))}
-                  </InputOTPGroup>
-                </InputOTP>
-                <p
-                  id='registration-code-help'
-                  className={cn(
-                    'text-xs leading-5',
-                    verificationError
-                      ? 'text-destructive'
-                      : 'text-muted-foreground'
-                  )}
-                  role={verificationError ? 'alert' : 'status'}
-                >
-                  {verificationError ||
-                    t(
-                      'The form continues automatically after the sixth digit.'
+              </AlertDescription>
+            </Alert>
+            <LegalConsent
+              status={status}
+              checked={agreedToLegal}
+              onCheckedChange={setAgreedToLegal}
+            />
+          </>
+        )}
+        {passwordRegisterEnabled && (
+          <div key={resolvedStep} className='luobo-signup-step grid gap-5'>
+            {resolvedStep === 'email' && emailVerificationRequired && (
+              <>
+                <div className='space-y-2'>
+                  <p className='text-muted-foreground text-sm leading-6'>
+                    {t(
+                      "We'll email you a 6-digit code to verify this address. You'll set your username and password next."
                     )}
-                </p>
-              </div>
+                  </p>
+                </div>
 
-              <Button
-                type='submit'
-                className='luobo-primary h-12 w-full justify-center rounded-xl text-base'
-                disabled={primaryActionDisabled}
-              >
-                {t('Continue')}
-                <ArrowRight className='size-4' />
-              </Button>
+                <FormField
+                  control={form.control}
+                  name='email'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Email')}</FormLabel>
+                      <FormControl>
+                        <EmailAutocomplete
+                          id={field.name}
+                          value={field.value ?? ''}
+                          onValueChange={field.onChange}
+                          onBlur={field.onBlur}
+                          disabled={isSendingCode}
+                          invalid={Boolean(form.formState.errors.email)}
+                          aria-describedby={`${field.name}-hint`}
+                          autoFocus
+                        />
+                      </FormControl>
+                      <p
+                        id={`${field.name}-hint`}
+                        className='text-muted-foreground text-xs leading-5'
+                      >
+                        {t(
+                          'Suggestions appear as you type after the @ symbol.'
+                        )}
+                      </p>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
 
-              <div className='flex flex-wrap items-center justify-between gap-2 text-sm'>
                 <Button
-                  type='button'
-                  variant='ghost'
-                  className='h-9 px-2'
-                  onClick={changeEmail}
+                  type='submit'
+                  className='luobo-primary h-12 w-full justify-center rounded-xl text-base'
+                  disabled={primaryActionDisabled}
                 >
-                  <ArrowLeft className='size-4' />
-                  {t('Change email')}
+                  {isSendingCode ? (
+                    <Loader2 className='size-4 animate-spin' />
+                  ) : (
+                    <Mail className='size-4' />
+                  )}
+                  {t('Send verification code')}
+                  {!isSendingCode && <ArrowRight className='size-4' />}
                 </Button>
-                <Button
-                  type='button'
-                  variant='ghost'
-                  className='h-9 px-2'
-                  disabled={isSendingCode || isActive || !turnstileReady}
-                  onClick={() => void resendVerificationCode()}
-                >
-                  {verificationCodeAction}
-                </Button>
-              </div>
-            </>
-          )}
+              </>
+            )}
 
-          {resolvedStep === 'account' && (
-            <>
-              {emailVerificationRequired && verificationEmail && (
-                <div className='border-border/70 bg-muted/35 flex items-center gap-3 rounded-xl border px-3.5 py-3'>
-                  <span className='bg-primary/10 text-primary flex size-8 shrink-0 items-center justify-center rounded-full'>
-                    <Check className='size-4' aria-hidden='true' />
-                  </span>
-                  <span className='min-w-0 flex-1'>
-                    <span className='text-muted-foreground block text-xs'>
-                      {t('Verified email')}
-                    </span>
-                    <strong className='block truncate text-sm font-medium'>
+            {resolvedStep === 'verification' && emailVerificationRequired && (
+              <>
+                <div className='space-y-2'>
+                  <div className='bg-primary/8 text-primary flex size-10 items-center justify-center rounded-full'>
+                    <Mail className='size-5' aria-hidden='true' />
+                  </div>
+                  <p className='text-muted-foreground text-sm leading-6'>
+                    {t('Enter the 6-digit code sent to')}{' '}
+                    <strong className='text-foreground font-medium break-all'>
                       {verificationEmail}
                     </strong>
-                  </span>
+                  </p>
+                </div>
+
+                <div className='grid gap-2'>
+                  <Label htmlFor='registration-code'>
+                    {t('Verification code')}
+                  </Label>
+                  <InputOTP
+                    ref={otpInputRef}
+                    id='registration-code'
+                    value={verificationCode}
+                    onChange={(value) => {
+                      setVerificationCode(value)
+                      setVerificationError('')
+                    }}
+                    onComplete={(code) => completeEmailVerification(code)}
+                    maxLength={6}
+                    pattern={REGEXP_ONLY_DIGITS}
+                    inputMode='numeric'
+                    autoComplete='one-time-code'
+                    aria-label={t('6-digit email verification code')}
+                    aria-invalid={verificationError ? true : undefined}
+                    aria-describedby='registration-code-help'
+                    containerClassName='w-full'
+                  >
+                    <InputOTPGroup className='grid w-full grid-cols-6 gap-2'>
+                      {Array.from({ length: 6 }, (_, index) => (
+                        <InputOTPSlot
+                          key={index}
+                          index={index}
+                          className='h-12 w-full rounded-xl border text-lg font-medium sm:h-13'
+                        />
+                      ))}
+                    </InputOTPGroup>
+                  </InputOTP>
+                  <p
+                    id='registration-code-help'
+                    className={cn(
+                      'text-xs leading-5',
+                      verificationError
+                        ? 'text-destructive'
+                        : 'text-muted-foreground'
+                    )}
+                    role={verificationError ? 'alert' : 'status'}
+                  >
+                    {verificationError ||
+                      t(
+                        'The form continues automatically after the sixth digit.'
+                      )}
+                  </p>
+                </div>
+
+                <Button
+                  type='submit'
+                  className='luobo-primary h-12 w-full justify-center rounded-xl text-base'
+                  disabled={primaryActionDisabled}
+                >
+                  {t('Continue')}
+                  <ArrowRight className='size-4' />
+                </Button>
+
+                <div className='flex flex-wrap items-center justify-between gap-2 text-sm'>
                   <Button
                     type='button'
                     variant='ghost'
-                    size='sm'
-                    className='shrink-0'
+                    className='h-9 px-2'
                     onClick={changeEmail}
                   >
-                    {t('Change')}
+                    <ArrowLeft className='size-4' />
+                    {t('Change email')}
+                  </Button>
+                  <Button
+                    type='button'
+                    variant='ghost'
+                    className='h-9 px-2'
+                    disabled={isSendingCode || isActive || !turnstileReady}
+                    onClick={() => void resendVerificationCode()}
+                  >
+                    {verificationCodeAction}
                   </Button>
                 </div>
-              )}
-
-              <p className='text-muted-foreground text-sm leading-6'>
-                {t('Choose the credentials you will use to sign in.')}
-              </p>
-
-              <FormField
-                control={form.control}
-                name='username'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Username')}</FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder={t('Enter your username')}
-                        autoComplete='username'
-                        className='h-12 rounded-xl px-4'
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name='password'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Password')}</FormLabel>
-                    <FormControl>
-                      <PasswordInput
-                        placeholder={t('Enter password (8–128 characters)')}
-                        autoComplete='new-password'
-                        className='[&_input]:h-12 [&_input]:rounded-xl [&_input]:px-4'
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name='confirmPassword'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Confirm password')}</FormLabel>
-                    <FormControl>
-                      <PasswordInput
-                        placeholder={t('Confirm password')}
-                        autoComplete='new-password'
-                        className='[&_input]:h-12 [&_input]:rounded-xl [&_input]:px-4'
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <LegalConsent
-                status={status}
-                checked={agreedToLegal}
-                onCheckedChange={setAgreedToLegal}
-              />
-
-              <Button
-                type='submit'
-                className='luobo-primary h-12 w-full justify-center rounded-xl text-base'
-                disabled={primaryActionDisabled}
-              >
-                {isLoading ? <Loader2 className='size-4 animate-spin' /> : null}
-                {t('Create account')}
-              </Button>
-            </>
-          )}
-        </div>
-
-        {!accountStepVisible && emailVerificationRequired && (
-          <p className='text-muted-foreground text-center text-xs leading-5'>
-            {t(
-              'Your address is only used for verification and account recovery.'
+              </>
             )}
-          </p>
+
+            {resolvedStep === 'account' && (
+              <>
+                {emailVerificationRequired && verificationEmail && (
+                  <div className='border-border/70 bg-muted/35 flex items-center gap-3 rounded-xl border px-3.5 py-3'>
+                    <span className='bg-primary/10 text-primary flex size-8 shrink-0 items-center justify-center rounded-full'>
+                      <Check className='size-4' aria-hidden='true' />
+                    </span>
+                    <span className='min-w-0 flex-1'>
+                      <span className='text-muted-foreground block text-xs'>
+                        {t('Verified email')}
+                      </span>
+                      <strong className='block truncate text-sm font-medium'>
+                        {verificationEmail}
+                      </strong>
+                    </span>
+                    <Button
+                      type='button'
+                      variant='ghost'
+                      size='sm'
+                      className='shrink-0'
+                      onClick={changeEmail}
+                    >
+                      {t('Change')}
+                    </Button>
+                  </div>
+                )}
+
+                <p className='text-muted-foreground text-sm leading-6'>
+                  {t('Choose the credentials you will use to sign in.')}
+                </p>
+
+                <FormField
+                  control={form.control}
+                  name='username'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Username')}</FormLabel>
+                      <FormControl>
+                        <Input
+                          placeholder={t('Enter your username')}
+                          autoComplete='username'
+                          className='h-12 rounded-xl px-4'
+                          {...field}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <FormField
+                  control={form.control}
+                  name='password'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Password')}</FormLabel>
+                      <FormControl describedBy='sign-up-password-strength'>
+                        <PasswordInput
+                          placeholder={t('Enter password (8–128 characters)')}
+                          autoComplete='new-password'
+                          className='[&_input]:h-12 [&_input]:rounded-xl [&_input]:px-4'
+                          {...field}
+                        />
+                      </FormControl>
+                      <PasswordStrength
+                        id='sign-up-password-strength'
+                        value={passwordValue}
+                      />
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <FormField
+                  control={form.control}
+                  name='confirmPassword'
+                  render={({ field, fieldState }) => (
+                    <FormItem>
+                      <FormLabel>{t('Confirm password')}</FormLabel>
+                      <FormControl describedBy='sign-up-password-confirmation-status'>
+                        <PasswordInput
+                          placeholder={t('Confirm password')}
+                          autoComplete='new-password'
+                          className='[&_input]:h-12 [&_input]:rounded-xl [&_input]:px-4'
+                          {...field}
+                        />
+                      </FormControl>
+                      <PasswordConfirmationStatus
+                        id='sign-up-password-confirmation-status'
+                        password={passwordValue}
+                        confirmation={field.value}
+                        hasFieldError={!!fieldState.error}
+                      />
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <LegalConsent
+                  status={status}
+                  checked={agreedToLegal}
+                  onCheckedChange={setAgreedToLegal}
+                />
+
+                <Button
+                  type='submit'
+                  className='luobo-primary h-12 w-full justify-center rounded-xl text-base'
+                  disabled={primaryActionDisabled}
+                >
+                  {isLoading ? (
+                    <Loader2 className='size-4 animate-spin' />
+                  ) : null}
+                  {t('Create account')}
+                </Button>
+              </>
+            )}
+          </div>
         )}
 
-        {isTurnstileEnabled && (
+        {passwordRegisterEnabled &&
+          !accountStepVisible &&
+          emailVerificationRequired && (
+            <p className='text-muted-foreground text-center text-xs leading-5'>
+              {t(
+                'Your address is only used for verification and account recovery.'
+              )}
+            </p>
+          )}
+
+        {passwordRegisterEnabled && isTurnstileEnabled && (
           <div className='border-border/60 bg-muted/20 flex min-h-16 items-center justify-center rounded-xl border px-3 py-2'>
             <Turnstile key={turnstileWidgetKey} {...turnstileProps} />
           </div>
         )}
 
-        {oauthRegisterEnabled && resolvedStep !== 'verification' && (
-          <OAuthProviders
-            status={status}
-            disabled={isLoading || (requiresLegalConsent && !agreedToLegal)}
-            onWeChatLogin={hasWeChatLogin ? handleOpenWeChatDialog : undefined}
-            isWeChatLoading={isWeChatSubmitting}
-          />
-        )}
+        {oauthRegisterEnabled &&
+          (!passwordRegisterEnabled || resolvedStep !== 'verification') && (
+            <OAuthProviders
+              status={status}
+              disabled={isLoading || (requiresLegalConsent && !agreedToLegal)}
+              onWeChatLogin={
+                hasWeChatLogin ? handleOpenWeChatDialog : undefined
+              }
+              isWeChatLoading={isWeChatSubmitting}
+            />
+          )}
       </form>
 
       {hasWeChatLogin && (

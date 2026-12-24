@@ -2217,6 +2217,55 @@ export function extractUsageOnComplete(ctx,result,body){
 }
 `
 
+// TestNativeSubmitCancellationBoundary 验证提交失败时重试能感知断连，已接收的流仍可独立读完并结算。
+func TestNativeSubmitCancellationBoundary(t *testing.T) {
+	service.InitHttpClient()
+	plugin, err := pluginruntime.CompilePlugin(documentStreamPlugin, pluginruntime.Options{})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name  string
+		abort bool
+	}{{"no headers", true}, {"stream accepted", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// 模拟提交已经发出，客户端在供应商回复之前断开。
+				cancel()
+				if tc.abort {
+					panic(http.ErrAbortHandler)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: {}\n\n")
+			}))
+			defer server.Close()
+			info := &relaycommon.RelayInfo{OriginModelName: "alias", ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "document", ChannelBaseUrl: server.URL}, TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "public-document"}}
+			adaptor := New(plugin)
+			adaptor.Init(info)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/compile", nil)
+			c.Set(pluginruntime.ContextKeyPinnedRoute, pluginruntime.PinnedRoute{Plugin: plugin, Route: pluginruntime.Route{Method: http.MethodPost, Path: "/compile", Type: pluginruntime.RouteTypeSubmit}})
+			c.Set("task_request", map[string]any{})
+			require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+			body, err := adaptor.BuildRequestBody(c, info)
+			require.NoError(t, err)
+			resp, err := adaptor.DoRequest(c, info, body)
+			require.ErrorIs(t, ctx.Err(), context.Canceled)
+			if tc.abort {
+				require.Error(t, err)
+				require.ErrorIs(t, c.Request.Context().Err(), context.Canceled)
+				return
+			}
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.NoError(t, c.Request.Context().Err())
+			data, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			require.Equal(t, "data: {}\n\n", string(data))
+		})
+	}
+}
+
 func TestTaskSubmitStreamContract(t *testing.T) {
 	plugin, err := pluginruntime.CompilePlugin(documentStreamPlugin, pluginruntime.Options{})
 	require.NoError(t, err)

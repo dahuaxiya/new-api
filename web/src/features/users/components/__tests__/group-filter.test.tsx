@@ -161,9 +161,12 @@ it('shows and searches a user group named like a translated unit key verbatim', 
   await user.click(option)
 
   await waitFor(() =>
-    expect(get).toHaveBeenLastCalledWith(
-      '/api/user/search?keyword=&group=image&p=1&page_size=20'
-    )
+    // 列表返回后会补查每个用户的密钥数量，只比较最后一次用户搜索。
+    expect(
+      [...get.mock.calls]
+        .reverse()
+        .find(([url]) => url.startsWith('/api/user/search?'))
+    ).toEqual(['/api/user/search?keyword=&group=image&p=1&page_size=20'])
   )
   expect(getGroupFilterTrigger()).toHaveTextContent('image')
   expect(screen.queryByText('张')).not.toBeInTheDocument()

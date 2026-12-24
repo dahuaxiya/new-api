@@ -38,7 +38,7 @@ import { Search } from '../search'
 const adminEntries = ['Channels', 'Models', 'Users', 'Redemption Codes']
 const superAdminEntries = [
   'System Info',
-  'Plugins',
+  'Task Plugins',
   'Request processing',
   'System Settings',
 ]
@@ -73,12 +73,14 @@ afterEach(() => {
   window.localStorage.clear()
 })
 
+/** 命令菜单跟随当前工作区；用户区和后台要在各自的真实路径下检查可见性。 */
 async function searchEntriesFor(role: number, sidebarModulesAdmin = '') {
   useAuthStore.getState().auth.setUser({ id: 1, username: 'alice', role })
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   client.setQueryData(STATUS_QUERY_KEY, {
+    site_mode: 'retail',
     SidebarModulesAdmin: sidebarModulesAdmin,
   })
   const router = createRouter({
@@ -90,7 +92,11 @@ async function searchEntriesFor(role: number, sidebarModulesAdmin = '') {
         </SearchProvider>
       ),
     }),
-    history: createMemoryHistory({ initialEntries: ['/dashboard/overview'] }),
+    history: createMemoryHistory({
+      initialEntries: [
+        role >= ROLE.ADMIN ? '/channels' : '/dashboard/overview',
+      ],
+    }),
   })
   await router.load()
   render(
@@ -108,7 +114,7 @@ test('regular users only find their own console pages in search', async () => {
   const entries = await searchEntriesFor(ROLE.USER)
 
   expect(entries).toEqual(
-    expect.arrayContaining(['API Keys', 'Usage Logs', 'Wallet', 'Profile'])
+    expect.arrayContaining(['API Keys', 'Usage Logs', 'Wallet', 'Model studio'])
   )
   for (const entry of [...adminEntries, ...superAdminEntries]) {
     expect(entries).not.toContain(entry)
@@ -124,12 +130,12 @@ test('admins find admin pages in search but not super admin pages', async () => 
   }
 })
 
-test('super admins find Request processing right after Plugins', async () => {
+test('super admins find Request processing right after Task Plugins', async () => {
   const entries = await searchEntriesFor(ROLE.SUPER_ADMIN)
 
   expect(entries).toEqual(expect.arrayContaining(superAdminEntries))
   expect(entries.indexOf('Request processing')).toBe(
-    entries.indexOf('Plugins') + 1
+    entries.indexOf('Task Plugins') + 1
   )
 })
 
@@ -140,5 +146,5 @@ test('pages hidden in the sidebar settings stay out of search', async () => {
   )
 
   expect(entries).not.toContain('Wallet')
-  expect(entries).toContain('Profile')
+  expect(entries).toContain('Model studio')
 })

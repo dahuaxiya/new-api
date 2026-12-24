@@ -459,6 +459,8 @@ export function UsersTable() {
                 label: group,
                 value: group,
               })),
+              // 分组名由管理员定义，即使与翻译键同名也必须保持原文。
+              translateOptionLabels: false,
               singleSelect: true,
             },
           ].filter((filter) => !retail || filter.columnId !== 'hosting'),

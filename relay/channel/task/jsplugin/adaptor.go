@@ -410,6 +410,8 @@ func inlineJSONFilePlaceholders(c *gin.Context, body any) (any, error) {
 	return pluginkit.EncodeFilePlaceholders(cloned, form, maxInlineFileBytes())
 }
 
+// DoRequest 提交任务。原生 SSE 在收到上游响应前允许本次提交独立完成，
+// 但不能把失败后的重试也与客户端取消信号解绑；成功后由响应体负责释放超时计时器。
 func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, body io.Reader) (*http.Response, error) {
 	wasStream := info.IsStream
 	info.IsStream = false
@@ -439,8 +441,10 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bod
 	// idle timeout, so the upstream request is bounded by the submission
 	// deadline of the host protocols (TASK_PLUGIN_PROTOCOL_TIMEOUT_SECONDS).
 	var release context.CancelFunc
+	var detached *http.Request
+	afterSubmit := c.Request
 	if a.submit != nil && a.submit.ResponseType == "sse" && relaysSubmitEvents(c) {
-		detached := c.Request.WithContext(context.WithoutCancel(c.Request.Context()))
+		detached = c.Request.WithContext(context.WithoutCancel(c.Request.Context()))
 		timeout := time.Duration(constant.TaskPluginProtocolTimeoutSeconds) * time.Second
 		if timeout <= 0 {
 			timeout = 10 * time.Minute
@@ -448,7 +452,8 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bod
 		var upstream context.Context
 		upstream, release = context.WithTimeout(detached.Context(), timeout)
 		c.Request = detached.WithContext(upstream)
-		defer func() { c.Request = detached }()
+		// 默认恢复原请求，确保提交失败后选路循环能看到断连并停止重试。
+		defer func() { c.Request = afterSubmit }()
 	}
 	if a.submit != nil && strings.TrimSpace(a.submit.Method) != "" {
 		originalMethod := c.Request.Method
@@ -460,6 +465,8 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bod
 		if err != nil || resp == nil {
 			release()
 		} else {
+			// 已收到上游响应，读流和结算不再依赖客户端是否在线。
+			afterSubmit = detached
 			resp.Body = deadlineBody{ReadCloser: resp.Body, release: release}
 		}
 	}

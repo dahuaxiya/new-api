@@ -206,6 +206,10 @@ it('removes hosting instructions from the retail guide', async () => {
   )
   window.location.hash = 'gpt-hosting'
   mountDocs()
+  // 零售首访弹窗会把正文标为不可访问，按用户实际操作关闭后再检查章节。
+  await userEvent
+    .setup()
+    .click(await screen.findByRole('button', { name: 'Close' }))
   await screen.findByRole('heading', { name: 'Before you start' })
   expect(screen.queryByRole('link', { name: 'Hosted accounts' })).toBeNull()
   await act(async () => {
