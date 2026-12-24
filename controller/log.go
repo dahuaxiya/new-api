@@ -206,10 +206,7 @@ func GetLogByKey(c *gin.Context) {
 	}
 	logs, err := model.GetLogByTokenId(tokenId)
 	if err != nil {
-		c.JSON(200, gin.H{
-			"success": false,
-			"message": err.Error(),
-		})
+		common.ApiError(c, err)
 		return
 	}
 	c.JSON(200, gin.H{
@@ -247,8 +244,14 @@ func GetLogsStat(c *gin.Context) {
 }
 
 // GetLogsSelfStat 按已认证账号 ID 汇总，用户名变更和同名会话都不影响归属。
+// GetLogsSelfStat 只统计已认证用户，即使按会话筛选也不能退化成全站用量。
 func GetLogsSelfStat(c *gin.Context) {
 	ownerID := c.GetInt("id")
+	// 缺失身份不是合法的用户 0；不要对匿名记录执行统计。
+	if ownerID <= 0 {
+		common.ApiErrorT(c, "Invalid user ID")
+		return
+	}
 	logType, _ := strconv.Atoi(c.Query("type"))
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)

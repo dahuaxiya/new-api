@@ -101,4 +101,7 @@ export const defaultBillingSettings: BillingSettings = {
   'checkin_setting.enabled': false,
   'checkin_setting.min_quota': 1000,
   'checkin_setting.max_quota': 10000,
+  'payment_setting.epay_sign_type': 'MD5',
+  'payment_setting.epay_merchant_private_key': '',
+  'payment_setting.epay_platform_public_key': '',
 }

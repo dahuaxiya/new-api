@@ -86,7 +86,8 @@ beforeEach(() => {
   vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
     let data: unknown = {}
     if (url === '/api/gpt-hosting/self') {
-      const selected = config?.params?.seat_id || gptSeat
+      const selected =
+        (config?.params as { seat_id?: string } | undefined)?.seat_id || gptSeat
       const seat = seats.find((item) => item.grant?.seat_id === selected)
       if (!seat) throw new Error('The selected seat is unavailable')
       data = { ...seat, seats }

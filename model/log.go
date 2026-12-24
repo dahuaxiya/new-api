@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/types"
 
@@ -119,7 +120,7 @@ func assignDisplayLogIds(logs []*Log, startIdx int) {
 func formatUserLogs(logs []*Log, startIdx int) {
 	for i := range logs {
 		logs[i].ChannelName = ""
-		logs[i].Other = formatLogOtherJSON(logs[i].Other, logOtherVisibilityUser)
+		logs[i].formatForViewer(logOtherVisibilityUser)
 	}
 	assignDisplayLogIds(logs, startIdx)
 }
@@ -128,7 +129,7 @@ func formatUserLogs(logs []*Log, startIdx int) {
 // admin_info. Root callers must not pass their results through this formatter.
 func FormatAdminLogs(logs []*Log) {
 	for i := range logs {
-		logs[i].Other = formatLogOtherJSON(logs[i].Other, logOtherVisibilityAdmin)
+		logs[i].formatForViewer(logOtherVisibilityAdmin)
 	}
 }
 
@@ -136,8 +137,15 @@ func FormatAdminLogs(logs []*Log) {
 // without removing root-only diagnostics.
 func FormatRootLogs(logs []*Log) {
 	for i := range logs {
-		logs[i].Other = formatLogOtherJSON(logs[i].Other, logOtherVisibilityRoot)
+		logs[i].formatForViewer(logOtherVisibilityRoot)
 	}
+}
+
+func (log *Log) formatForViewer(visibility logOtherVisibility) {
+	if log.Type == LogTypeError || log.Type == LogTypeRefund {
+		log.Content = common.PublicErrorText(log.Content)
+	}
+	log.Other = common.PublicErrorFieldsJSON(formatLogOtherJSON(log.Other, visibility))
 }
 
 func GetLogByTokenId(tokenId int) (logs []*Log, err error) {
@@ -345,6 +353,9 @@ type RecordConsumeLogParams struct {
 
 // RecordConsumeLog 写入消费记录，并保留请求中的客户端会话标识。
 func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) {
+	// Request plugin report hooks read what the request settled, whether or
+	// not consume logs are kept.
+	common.SetContextKey(c, constant.ContextKeyConsumeLog, &params)
 	if !common.LogConsumeEnabled {
 		return
 	}
@@ -395,17 +406,26 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		logger.LogError(c, common.LogText("failed to record log: %s", err.Error()))
 	}
 	if common.DataExportEnabled {
+		var cacheReadTokens, cacheCreationTokens int
+		if other != nil {
+			cacheReadTokens, _ = other.public["cache_tokens"].(int)
+			// The settlement path already normalizes the cache creation total.
+			// Do not add the 5m/1h breakdown again or infer tokens from prices.
+			cacheCreationTokens, _ = other.public["cache_write_tokens"].(int)
+		}
 		LogQuotaData(QuotaDataLogParams{
-			UserID:    userId,
-			Username:  username,
-			ModelName: params.ModelName,
-			Quota:     params.Quota,
-			CreatedAt: createdAt,
-			TokenUsed: params.PromptTokens + params.CompletionTokens,
-			UseGroup:  params.Group,
-			TokenID:   params.TokenId,
-			ChannelID: params.ChannelId,
-			NodeName:  common.NodeName,
+			UserID:              userId,
+			Username:            username,
+			ModelName:           params.ModelName,
+			Quota:               params.Quota,
+			CreatedAt:           createdAt,
+			TokenUsed:           params.PromptTokens + params.CompletionTokens,
+			CacheReadTokens:     int64(cacheReadTokens),
+			CacheCreationTokens: int64(cacheCreationTokens),
+			UseGroup:            params.Group,
+			TokenID:             params.TokenId,
+			ChannelID:           params.ChannelId,
+			NodeName:            common.NodeName,
 		})
 	}
 }
@@ -492,8 +512,8 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) error {
 	return nil
 }
 
-// LogFilter is the usage-log search shared by the log list and the log export.
-// Username and Channel are administrator filters.
+// LogFilter holds usage-log search criteria. Personal queries scope the logs
+// by user ID before applying these filters.
 type LogFilter struct {
 	SkipTotal         bool // 仅个人日志预览使用；调用方无需分页总数。
 	SessionId         string
@@ -686,7 +706,7 @@ func StreamAllLogs(ctx context.Context, filter LogFilter, role int, fn func(*Log
 			}
 			log.ChannelName = name
 		}
-		log.Other = formatLogOtherJSON(log.Other, visibility)
+		log.formatForViewer(visibility)
 		return fn(log)
 	})
 }
@@ -704,7 +724,7 @@ func StreamUserLogs(ctx context.Context, userId int, filter LogFilter, fn func(*
 		count++
 		log.Id = count
 		log.ChannelName = ""
-		log.Other = formatLogOtherJSON(log.Other, logOtherVisibilityUser)
+		log.formatForViewer(logOtherVisibilityUser)
 		return fn(log)
 	})
 }
@@ -727,7 +747,10 @@ func streamLogs(tx *gorm.DB, order string, fn func(*Log) error) error {
 			return err
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return reportDirectDatabaseError(tx, err)
+	}
+	return nil
 }
 
 type Stat struct {

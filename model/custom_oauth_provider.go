@@ -3,11 +3,13 @@ package model
 import (
 	"errors"
 	"fmt"
-	"gorm.io/gorm"
+
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+
+	"gorm.io/gorm"
 )
 
 type accessPolicyPayload struct {
@@ -107,30 +109,47 @@ func GetCustomOAuthProviderBySlug(slug string) (*CustomOAuthProvider, error) {
 	return &provider, nil
 }
 
-// CreateCustomOAuthProvider creates a new custom OAuth provider
+// CreateCustomOAuthProvider creates a new custom OAuth provider. No periodic
+// reload covers the providers, so the sync topic bumps in the same
+// transaction: a change other nodes never learn of is not stored either.
 func CreateCustomOAuthProvider(provider *CustomOAuthProvider) error {
 	if err := validateCustomOAuthProvider(provider); err != nil {
 		return err
 	}
-	return DB.Create(provider).Error
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(provider).Error; err != nil {
+			return err
+		}
+		return bumpSyncTopic(tx, SyncTopicOAuthProviders)
+	})
 }
 
-// UpdateCustomOAuthProvider updates an existing custom OAuth provider
+// UpdateCustomOAuthProvider updates an existing custom OAuth provider, with
+// its sync topic bump in the same transaction.
 func UpdateCustomOAuthProvider(provider *CustomOAuthProvider) error {
 	if err := validateCustomOAuthProvider(provider); err != nil {
 		return err
 	}
-	return DB.Save(provider).Error
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(provider).Error; err != nil {
+			return err
+		}
+		return bumpSyncTopic(tx, SyncTopicOAuthProviders)
+	})
 }
 
-// DeleteCustomOAuthProvider deletes a custom OAuth provider by ID
+// DeleteCustomOAuthProvider deletes a custom OAuth provider by ID, with its
+// sync topic bump in the same transaction.
 func DeleteCustomOAuthProvider(id int) error {
 	return DB.Transaction(func(tx *gorm.DB) error {
 		// Keep provider and bindings consistent if a later update fails.
 		if err := archiveUniqueRows(tx.Where("provider_id = ?", id), &UserOAuthBinding{}).Error; err != nil {
 			return err
 		}
-		return archiveUniqueRows(tx.Where("id = ?", id), &CustomOAuthProvider{}).Error
+		if err := archiveUniqueRows(tx.Where("id = ?", id), &CustomOAuthProvider{}).Error; err != nil {
+			return err
+		}
+		return bumpSyncTopic(tx, SyncTopicOAuthProviders)
 	})
 }
 

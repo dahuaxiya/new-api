@@ -27,41 +27,40 @@ const (
 	InitialScannerBufferSize    = 64 << 10  // 64KB (64*1024)
 	DefaultMaxScannerBufferSize = 128 << 20 // 64MB (64*1024*1024) default SSE buffer size
 	DefaultPingInterval         = 10 * time.Second
-	// streamWriteTimeout bounds a single blocked write to a slow client so the
-	// unconditional wg.Wait() in cleanup can always finish. Without it, a slow
-	// but connected client (full TCP buffer, no server WriteTimeout) could hang
-	// the handler forever.
-	streamWriteTimeout      = 30 * time.Second
-	responsesMinClientRate  = 8 << 10
+	// streamWriteTimeout bounds a write blocked on a client that stopped
+	// reading so the unconditional wg.Wait() in cleanup can always finish.
+	// Without it, a connected client with a full TCP buffer (no server
+	// WriteTimeout) could hang the handler forever. StreamWriteBudget adds the
+	// time a client reading at streamMinClientRate needs for the data.
+	streamWriteTimeout  = 30 * time.Second
+	streamMinClientRate = 8 << 10 // bytes per second
+	// maxNonEventText bounds what is kept of upstream text sent outside SSE
+	// events in a stream that carries none.
+	maxNonEventText = 2 << 10
+
 	responsesMaxDrainTime   = 30 * time.Minute
 	responsesWriteBudgetKey = "native_responses_sse_write_budget"
 )
 
-// responsesWriteBudget 按一个原生 Responses 请求累计已交给 HTTP 写端的字节。
-// Scanner 的心跳、帧写入共用写锁；离开 scanner 后只有请求处理器可以继续写。
-type responsesWriteBudget struct {
-	drainBy time.Time
-}
+// responsesWriteBudget 复用官方写端的累计预算；原生 Responses 另有三十分钟排空上限。
+type responsesWriteBudget = StreamWriteBudget
 
-// deadline 给已写入内核缓冲区的字节留出排空时间。连续短帧不应清掉大帧的预算；
-// 最多允许再排空 30 分钟，以免一个已停止读取的客户端长期占住处理器。
-func (budget *responsesWriteBudget) deadline(now time.Time, frameBytes int) time.Time {
-	if budget.drainBy.Before(now) {
-		budget.drainBy = now
-	}
-	maxBytes := int(responsesMaxDrainTime/time.Second) * responsesMinClientRate
-	drainTime := time.Duration(min(frameBytes, maxBytes)) * time.Second / responsesMinClientRate
-	budget.drainBy = budget.drainBy.Add(drainTime)
-	if limit := now.Add(responsesMaxDrainTime); budget.drainBy.After(limit) {
-		budget.drainBy = limit
-	}
-	return budget.drainBy.Add(streamWriteTimeout)
+// deadline 仅供原生 Responses 使用，心跳只延续预算，不能重新计算大帧字节。
+func (b *StreamWriteBudget) deadline(now time.Time, frameBytes int) time.Time {
+	b.capped = true
+	return b.Deadline(now, frameBytes)
 }
 
 // EnableResponsesWriteBudget 启用本轮原生 HTTP Responses 的按字节限时。
 // 在启动 scanner 前调用；Claude、独立图片接口和 WebSocket 保留原有超时策略。
 func EnableResponsesWriteBudget(c *gin.Context) {
-	c.Set(responsesWriteBudgetKey, &responsesWriteBudget{})
+	// 插件可能已经设置了 SSE 头，此时直接使用现有写端，不能嵌套包装。
+	if w, ok := c.Writer.(*streamResponseWriter); ok {
+		w.budget.capped = true
+		c.Set(responsesWriteBudgetKey, &w.budget)
+		return
+	}
+	c.Set(responsesWriteBudgetKey, &responsesWriteBudget{capped: true})
 }
 
 // applyResponsesWriteDeadline 只对已启用预算的流生效。字节只在实际发送时计入，
@@ -127,16 +126,102 @@ func ExtendWriteDeadline(c *gin.Context) {
 	_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(streamWriteTimeout))
 }
 
-// StreamScannerHandler 转发上游 SSE，并在所有读写协程退出后确定本次流结束的原因。
-func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(data string, sr *StreamResult)) {
+// StreamWriteBudget gives the writes of one stream a deadline of
+// streamWriteTimeout past the time a client reading at streamMinClientRate
+// needs for everything written so far. A fixed deadline per write cut slow
+// clients off in the middle of a multi-megabyte image event, and the timeout
+// looked like a client disconnect. The budget carries over between writes
+// because the kernel can still hold megabytes of earlier writes and wakes a
+// blocked writer only after a large part of them drains. A client that stops
+// reading is still cut off once the budget runs out. Callers serialize writes.
+type StreamWriteBudget struct {
+	capped  bool
+	drainBy time.Time
+}
+
+// Deadline returns the write deadline for n more bytes written at now.
+func (b *StreamWriteBudget) Deadline(now time.Time, n int) time.Time {
+	if b.drainBy.Before(now) {
+		b.drainBy = now
+	}
+	// 限制累计排空时间，防止多个超大图片帧连续写出时无限延长连接。
+	if b.capped {
+		n = min(n, int(responsesMaxDrainTime/time.Second)*streamMinClientRate)
+	}
+	b.drainBy = b.drainBy.Add(time.Duration(n) * time.Second / streamMinClientRate)
+	if b.capped && b.drainBy.After(now.Add(responsesMaxDrainTime)) {
+		b.drainBy = now.Add(responsesMaxDrainTime)
+	}
+	return b.drainBy.Add(streamWriteTimeout)
+}
+
+// streamResponseWriter sets the connection write deadline from its budget
+// before every write. Writers that don't support deadlines (e.g. httptest
+// recorders) are silently ignored.
+type streamResponseWriter struct {
+	gin.ResponseWriter
+	budget StreamWriteBudget
+}
+
+func (w *streamResponseWriter) Write(p []byte) (int, error) {
+	_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(w.budget.Deadline(time.Now(), len(p)))
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *streamResponseWriter) WriteString(s string) (int, error) {
+	_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(w.budget.Deadline(time.Now(), len(s)))
+	return w.ResponseWriter.WriteString(s)
+}
+
+// Unwrap lets http.ResponseController reach the connection.
+func (w *streamResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+// StreamScannerOption customizes StreamScannerHandler behavior.
+type StreamScannerOption func(*streamScannerConfig)
+
+type streamScannerConfig struct {
+	isFirstResponse func(data string) bool
+}
+
+// WithFirstResponsePredicate delays info.SetFirstResponseTime until a
+// non-[DONE] SSE data frame satisfies pred. A nil predicate preserves the
+// default behavior of recording the first non-[DONE] data frame.
+func WithFirstResponsePredicate(pred func(data string) bool) StreamScannerOption {
+	return func(cfg *streamScannerConfig) {
+		cfg.isFirstResponse = pred
+	}
+}
+
+func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(data string, sr *StreamResult), opts ...StreamScannerOption) {
 
 	if resp == nil || dataHandler == nil {
 		return
 	}
 
+	var cfg streamScannerConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	// Finish the request keepalive before changing headers. The scanner owns
+	// subsequent ping and data writes through its shared write mutex.
+	if writer := keepAliveWriter(c); writer != nil {
+		writer.stop()
+	}
+
 	// 无条件新建 StreamStatus
 	info.StreamStatus = relaycommon.NewStreamStatus()
 	diagnostic := common.DiagnosticForResponse(resp)
+	// Text the upstream sends outside SSE events before its first event, such
+	// as a JSON error body returned with status 200, explains a stream that
+	// never produces one. Only the scanner goroutine writes it, and it is read
+	// after that goroutine has exited.
+	receivedBefore := info.ReceivedResponseCount
+	var nonEventText strings.Builder
 
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -227,7 +312,6 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 					func() {
 						writeMutex.Lock()
 						defer writeMutex.Unlock()
-						ExtendWriteDeadline(c)
 						err = PingData(c)
 					}()
 					if err != nil {
@@ -269,7 +353,6 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			func() {
 				writeMutex.Lock()
 				defer writeMutex.Unlock()
-				ExtendWriteDeadline(c)
 				dataHandler(data, sr)
 			}()
 			if sr.IsStopped() {
@@ -307,19 +390,26 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			diagnostic.Frame(data)
 			logger.LogDebug(c, "stream scanner data: %s", data)
 
-			if len(data) < 6 {
-				continue
-			}
-			if data[:5] != "data:" && data[:6] != "[DONE]" {
-				continue
-			}
-			data = data[5:]
+			data, hasDataPrefix := strings.CutPrefix(data, "data:")
 			data = strings.TrimSpace(data)
+			if !hasDataPrefix && data != "[DONE]" {
+				field, _, _ := strings.Cut(data, ":")
+				sseField := field == "" || field == "event" || field == "id" || field == "retry"
+				if info.ReceivedResponseCount == receivedBefore && !sseField && nonEventText.Len() < maxNonEventText {
+					if nonEventText.Len() > 0 {
+						nonEventText.WriteByte('\n')
+					}
+					nonEventText.WriteString(data[:min(len(data), maxNonEventText-nonEventText.Len())])
+				}
+				continue
+			}
 			if data == "" {
 				continue
 			}
-			if !strings.HasPrefix(data, "[DONE]") {
-				info.SetFirstResponseTime()
+			if data != "[DONE]" {
+				if info.IsFirstResponsePending() && (cfg.isFirstResponse == nil || cfg.isFirstResponse(data)) {
+					info.SetFirstResponseTime()
+				}
 				info.ReceivedResponseCount++
 
 				select {
@@ -336,7 +426,8 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			}
 		}
 
-		// cleanup 会主动关闭上游 body 来唤醒读协程。这次关闭不是上游故障。
+		// Closing the upstream body is part of stopping the scanner. Its EOF or
+		// read error must not replace the actual stop reason or add a false error.
 		if ctx.Err() != nil {
 			return
 		}
@@ -362,8 +453,12 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	}
 
 	cleanup()
-	// 客户端可能在收到终帧后立即取消，抢先写入 client_gone。只在所有协程退出、
-	// 终帧确实已刷出且没有其他错误时纠正；超时、真断流和写失败保留原结果。
+	if info.ReceivedResponseCount == receivedBefore {
+		info.StreamStatus.MarkNoEvent(strings.ToValidUTF8(nonEventText.String(), ""), c.Writer.Size())
+	}
+	// All stream goroutines have joined. Done from a successfully delivered
+	// protocol completion can now correct a cancellation that won while its
+	// callback was still running. Bare EOF and failed writes never qualify.
 	if sr.done && info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted) &&
 		info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone &&
 		errors.Is(info.StreamStatus.EndError, context.Canceled) && !info.StreamStatus.HasErrors() {

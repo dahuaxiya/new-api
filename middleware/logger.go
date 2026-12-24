@@ -21,33 +21,41 @@ func RouteTag(tag string) gin.HandlerFunc {
 // SetUpLogger 记录访问路径，不修改处理器收到的请求，也不把查询凭据写回日志。
 func SetUpLogger(server *gin.Engine) {
 	server.Use(redactTaskArtifactAccessQuery())
-	server.Use(gin.LoggerWithFormatter(func(param gin.LogFormatterParams) string {
-		var requestID string
-		if param.Keys != nil {
-			requestID, _ = param.Keys[common.RequestIdKey].(string)
-		}
-		tag, _ := param.Keys[RouteTagKey].(string)
-		if tag == "" {
-			tag = "web"
-		}
-		requestURL := param.Request.URL
-		path := requestURL.EscapedPath()
-		// 登录回调的 code、state 和未来扩展参数都不能记录。其他路由从处理后的查询
-		// 重建日志路径；Gin 的 param.Path 仍可能带着处理器已经取走的原始密钥。
-		if requestURL.Path != "/sso" && !strings.HasPrefix(requestURL.Path, "/api/oauth/") && !strings.HasPrefix(requestURL.Path, "/oauth/") && requestURL.RawQuery != "" {
-			if query := requestURL.Query().Encode(); query != "" {
-				path += relaycommon.SanitizeURLForLog("?" + query)
+	server.Use(gin.LoggerWithConfig(gin.LoggerConfig{
+		Output: common.LogWriter,
+		Formatter: func(param gin.LogFormatterParams) string {
+			var requestID string
+			if param.Keys != nil {
+				requestID, _ = param.Keys[common.RequestIdKey].(string)
 			}
-		}
-		return fmt.Sprintf("[GIN] %s | %s | %s | %3d | %13v | %15s | %7s %s\n",
-			param.TimeStamp.Format("2006/01/02 - 15:04:05"),
-			tag,
-			requestID,
-			param.StatusCode,
-			param.Latency,
-			param.ClientIP,
-			param.Method,
-			path,
-		)
+			tag, _ := param.Keys[RouteTagKey].(string)
+			if tag == "" {
+				tag = "web"
+			}
+			path := param.Path
+			// OAuth callbacks carry one-time codes and state in the query string.
+			// Redact the log value only; the handler still needs the original query.
+			if param.Request.URL.Path == "/sso" || strings.HasPrefix(path, "/api/oauth/") || strings.HasPrefix(path, "/oauth/") {
+				path, _, _ = strings.Cut(path, "?")
+			} else if param.Request.URL.RawQuery != "" {
+				query := param.Request.URL.Query().Encode()
+				path = param.Request.URL.EscapedPath() + relaycommon.SanitizeURLForLog("?"+query)
+			} else {
+				// param.Path keeps the query the request arrived with, including a
+				// credential a handler took out of it, as the Gemini API routes do
+				// with ?key=.
+				path = param.Request.URL.Path
+			}
+			return fmt.Sprintf("[GIN] %s | %s | %s | %3d | %13v | %15s | %7s %s\n",
+				param.TimeStamp.Format("2006/01/02 - 15:04:05"),
+				tag,
+				requestID,
+				param.StatusCode,
+				param.Latency,
+				param.ClientIP,
+				param.Method,
+				path,
+			)
+		},
 	}))
 }

@@ -62,8 +62,10 @@ function Fixture(props: {
   logs?: UsageLog[]
   loading?: boolean
 }) {
+  // 测试需要真实表格实例追踪列可见性，TanStack Table 的回调依赖可变表格状态。
   const columns = useCommonLogsColumns(props.admin ?? true, false)
   const context = useUsageLogsContext()
+  // oxlint-disable-next-line react/incompatible-library -- 与生产页使用同一表格实现，测试不缓存表格回调。
   const table = useReactTable({
     data: props.logs ?? [log],
     columns,
@@ -382,4 +384,21 @@ it('shows the recorded sale factor beside the filterable retail group', () => {
   const group = screen.getByRole('button', { name: 'Filter: Group: retail' })
   expect(within(group).getByText('×0.32')).toBeVisible()
   expect(screen.queryByText(/Group Ratio/)).not.toBeInTheDocument()
+})
+
+it('labels a no-output upstream failure apart from other errors', () => {
+  const errorLog = { ...log, type: 5, quota: 0, content: 'status_code=500' }
+  renderLogs({
+    logs: [
+      { ...errorLog, id: 11 },
+      {
+        ...errorLog,
+        id: 12,
+        content: 'status_code=400, Invalid signature',
+        other: JSON.stringify({ empty_failure: true }),
+      },
+    ],
+  })
+  expect(screen.getAllByText('Error')).toHaveLength(1)
+  expect(screen.getAllByText('No-output failure')).toHaveLength(1)
 })

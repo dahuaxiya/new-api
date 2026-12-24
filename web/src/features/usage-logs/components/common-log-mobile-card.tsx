@@ -73,7 +73,7 @@ export function CommonLogMobileCard<TData>(props: {
   const displayable = isDisplayableLogType(log.type)
   const timing = isTimingLogType(log.type)
   const model = formatModelName(log)
-  const config = getLogTypeConfig(log.type)
+  const config = getLogTypeConfig(log.type, other)
   const cacheHitRate = logCacheHitRate(log, other)
   const groupCell = displayable ? props.cells.get('group') : undefined
   const fields: Record<FieldName, LogField> = {

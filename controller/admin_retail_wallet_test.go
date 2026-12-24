@@ -198,21 +198,21 @@ func TestAdminRechargeQueriesDatabaseMatrix(t *testing.T) {
 				Password: "placeholder",
 				Role:     common.RoleRootUser,
 				Status:   common.UserStatusEnabled,
-				AffCode:  fmt.Sprintf("matrix-root-%d", time.Now().UnixNano()),
+				AffCode:  fmt.Sprintf("m-root-%d", time.Now().UnixNano()),
 			}
 			target := model.User{
 				Username:    "matrix-target",
 				DisplayName: "目标%_昵称",
 				Role:        common.RoleCommonUser,
 				Status:      common.UserStatusEnabled,
-				AffCode:     fmt.Sprintf("matrix-target-%d", time.Now().UnixNano()),
+				AffCode:     fmt.Sprintf("m-targ-%d", time.Now().UnixNano()),
 			}
 			lookalike := model.User{
 				Username:    "matrix-lookalike",
 				DisplayName: "目标ABC昵称",
 				Role:        common.RoleCommonUser,
 				Status:      common.UserStatusEnabled,
-				AffCode:     fmt.Sprintf("matrix-lookalike-%d", time.Now().UnixNano()),
+				AffCode:     fmt.Sprintf("m-look-%d", time.Now().UnixNano()),
 			}
 			require.NoError(t, db.Create(&actor).Error)
 			require.NoError(t, db.Create(&target).Error)

@@ -98,7 +98,7 @@ func (instance *SystemInstance) ToResponse(now int64) SystemInstanceResponse {
 		StaleAfterSeconds: SystemInstanceStaleAfterSeconds,
 		StartedAt:         instance.StartedAt,
 		LastSeenAt:        instance.LastSeenAt,
-		Info:              decodeSystemInstanceInfo(instance.Info),
+		Info:              decodeSystemInstanceInfo(common.PublicErrorFieldsJSON(instance.Info)),
 	}
 }
 

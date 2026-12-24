@@ -61,6 +61,8 @@ func registrationRequest(t *testing.T, method, path, ip, body string) *httptest.
 	req.RemoteAddr = ip + ":1234"
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, req)
+	// 在检查投递和重置全局邮箱配置前，等待异步发件完成。
+	require.NoError(t, WaitForAccountEmails(t.Context()))
 	return response
 }
 
@@ -271,7 +273,8 @@ func TestRegistrationSMTPFailure(t *testing.T) {
 	setupRegistrationTest(t)
 	common.SMTPPort = 1
 	response := registrationRequest(t, "GET", "/api/verification?email=fail@example.com", "203.0.113.60", "")
-	require.Contains(t, response.Body.String(), "Verification email could not be sent")
+	// 异步接口只确认已受理；实际发送失败后数据库中的挑战必须仍不可用。
+	require.Contains(t, response.Body.String(), `"success":true`)
 	require.NotContains(t, response.Body.String(), "connection refused")
 	var flow model.AuthFlow
 	require.NoError(t, model.DB.Where("purpose = ?", "registration_code").First(&flow).Error)

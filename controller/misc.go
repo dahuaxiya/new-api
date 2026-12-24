@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,7 +11,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
-	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/sync/semaphore"
 )
 
 func TestStatus(c *gin.Context) {
@@ -220,10 +221,49 @@ func GetHomePageContent(c *gin.Context) {
 	serveRevalidatedJSON(c, homePageContent)
 }
 
+// Limit anonymous email work independently of the per-IP request limits.
+const maxAccountEmails = 32
+
+var accountEmailSlots = semaphore.NewWeighted(maxAccountEmails)
+
+// WaitForAccountEmails drains accepted work after HTTP shutdown, before the DB closes.
+func WaitForAccountEmails(ctx context.Context) error {
+	if err := accountEmailSlots.Acquire(ctx, maxAccountEmails); err != nil {
+		return err
+	}
+	accountEmailSlots.Release(maxAccountEmails)
+	return nil
+}
+
+// Keep both the account lookup and provider latency out of the HTTP response.
+// Never pass a pooled Gin context or the original request to the worker.
+func dispatchAccountEmail(c *gin.Context, email string, deliver func(email, lang, requestID string), resendSeconds int) {
+	lang, requestID := i18n.StatedLang(c), c.GetString(common.RequestIdKey)
+	if !accountEmailSlots.TryAcquire(1) {
+		common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Please try again later."))
+		return
+	}
+	go func() {
+		defer accountEmailSlots.Release(1)
+		defer func() {
+			if recover() != nil {
+				common.SysError(common.LogText("Account email worker panicked (request %s)", requestID))
+			}
+		}()
+		deliver(email, lang, requestID)
+	}()
+	// 只在注册时返回数据库挑战的冷却时间，密码重置沿用统一匿名响应。
+	if resendSeconds > 0 {
+		common.ApiSuccess(c, gin.H{"resend_seconds": resendSeconds})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
+}
+
 // SendEmailVerification 仅在开放邮箱注册时发信；挑战、预算和错误次数由共享数据库控制。
 func SendEmailVerification(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	if !common.RegisterEnabled || !common.PasswordRegisterEnabled || !common.EmailVerificationEnabled {
+	if enabled, err := passwordRegistrationPolicy(); err != nil || !enabled {
 		common.ApiErrorT(c, "New user registration has been disabled by administrator")
 		return
 	}
@@ -241,27 +281,43 @@ func SendEmailVerification(c *gin.Context) {
 		}
 		return
 	}
-	// 已注册地址同样收到验证码，响应和 SMTP 路径一致，避免公开接口枚举用户。
-	systemName := map[string]any{"SystemName": common.SystemName}
-	subject := i18n.T(c, i18n.MsgEmailVerificationSubject, systemName)
-	content := fmt.Sprintf("<p>%s</p><p>%s</p><p>%s</p>",
-		i18n.T(c, i18n.MsgEmailVerificationGreeting, systemName),
-		i18n.T(c, i18n.MsgEmailVerificationCode, map[string]any{"Code": challenge.Code}),
-		i18n.T(c, i18n.MsgEmailVerificationValidity, map[string]any{"Minutes": challenge.ValidMinutes}))
-	if err := common.SendEmail(subject, email, content); err != nil {
-		// 不回传供应商错误或激活未发送成功的验证码，也不退回发送预算。
-		common.ApiErrorT(c, "Verification email could not be sent. Start email verification again.")
-		return
-	}
-	if err := model.MarkRegistrationEmailDelivered(email, challenge.Code); err != nil {
-		common.ApiErrorT(c, "Verification email could not be sent. Start email verification again.")
-		return
-	}
-	common.ApiSuccess(c, gin.H{"resend_seconds": challenge.ResendSeconds})
+	// 先在共享库校验预算，后台只使用挑战快照，不持有可被 Gin 复用的请求上下文。
+	dispatchAccountEmail(c, email, func(email, lang, requestID string) {
+		count, err := model.CountUsersByEmail(email)
+		if err != nil || count != 0 {
+			// 查询失败和已注册邮箱都不能激活挑战，公开响应与未注册邮箱一致。
+			if err != nil {
+				common.SysError(common.LogText("Registration email lookup failed (request %s)", requestID))
+			}
+			return
+		}
+		if enabled, err := passwordRegistrationPolicy(); err != nil || !enabled {
+			return
+		}
+		common.OptionMapRWMutex.RLock()
+		systemName := map[string]any{"SystemName": common.SystemName}
+		common.OptionMapRWMutex.RUnlock()
+		subject := i18n.Translate(lang, i18n.MsgEmailVerificationSubject, systemName)
+		content := fmt.Sprintf("<p>%s</p><p>%s</p><p>%s</p>",
+			i18n.Translate(lang, i18n.MsgEmailVerificationGreeting, systemName),
+			i18n.Translate(lang, i18n.MsgEmailVerificationCode, map[string]any{"Code": challenge.Code}),
+			i18n.Translate(lang, i18n.MsgEmailVerificationValidity, map[string]any{"Minutes": challenge.ValidMinutes}))
+		// 只有供应商确认后才激活本次挑战，迟到的投递结果不能覆盖更新的验证码。
+		if err := common.SendEmail(subject, email, content); err != nil {
+			common.SysError(common.LogText("Registration email delivery failed (request %s, error %T)", requestID, err))
+			return
+		}
+		if err := model.MarkRegistrationEmailDelivered(email, challenge.Code); err != nil {
+			common.SysError(common.LogText("Registration challenge activation failed (request %s)", requestID))
+		}
+	}, challenge.ResendSeconds)
 }
 
 // SendPasswordResetEmail 与注册共用匿名邮件预算，避免通过重置入口消耗全部发信额度。
 func SendPasswordResetEmail(c *gin.Context) {
+	if !requirePasswordLogin(c) {
+		return
+	}
 	c.Header("Cache-Control", "no-store")
 	email := model.NormalizeEmail(c.Query("email"))
 	if err := common.Validate.Var(email, "required,email"); err != nil {
@@ -272,42 +328,48 @@ func SendPasswordResetEmail(c *gin.Context) {
 		writeAccountStatusError(c, http.StatusTooManyRequests, model.ErrRegistrationRateLimit.Error())
 		return
 	}
-	if user, err := model.GetUniqueUserByEmail(email); err == nil {
-		storedEmail := model.NormalizeEmail(user.Email)
-		if storedEmail != "" && storedEmail == email {
-			code := common.GenerateVerificationCode(0)
-			common.RegisterVerificationCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
-			link := fmt.Sprintf("%s/user/reset?email=%s&token=%s", system_setting.ServerAddress, url.QueryEscape(storedEmail), url.QueryEscape(code))
-			lang := user.GetSetting().Language
-			if lang == "" {
-				lang = i18n.StatedLang(c)
-			}
-			systemName := map[string]any{"SystemName": common.SystemName}
-			linkParams := map[string]any{"Link": link}
-			subject := i18n.Translate(lang, i18n.MsgEmailPasswordResetSubject, systemName)
-			content := fmt.Sprintf("<p>%s</p>"+
-				"<p>%s</p>"+
-				"<p>%s </p>"+
-				"<p>%s</p>",
-				i18n.Translate(lang, i18n.MsgEmailPasswordResetGreeting, systemName),
-				i18n.Translate(lang, i18n.MsgEmailPasswordResetLink, linkParams),
-				i18n.Translate(lang, i18n.MsgEmailPasswordResetLinkFallback, linkParams),
-				i18n.Translate(lang, i18n.MsgEmailPasswordResetValidity, map[string]any{"Minutes": common.VerificationValidMinutes}))
-			// Keep the mailbox spelling on file for delivery, including legacy mixed-case local parts.
-			err := common.SendEmail(subject, strings.TrimSpace(user.Email), content)
-			if err != nil {
-				// A newer delivery may already have replaced this code.
-				common.ConsumeCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
-				logger.LogError(c.Request.Context(), common.LogText("failed to send password reset email to %s: %s", storedEmail, err.Error()))
-			}
+	// 先占用匿名预算，再把账户查询和发送交给工作线程，避免响应时长暴露邮箱归属。
+	dispatchAccountEmail(c, email, deliverPasswordResetEmail, 0)
+}
+
+// deliverPasswordResetEmail 只向数据库中的原始邮箱发信，发送失败仅撤销本次签发的令牌。
+func deliverPasswordResetEmail(email, lang, requestID string) {
+	user, err := model.GetUniqueUserByEmail(email)
+	if err != nil {
+		if !errors.Is(err, model.ErrEmailNotFound) {
+			common.SysError(common.LogText("Password reset email lookup failed (request %s)", requestID))
 		}
-	} else if err != nil && !errors.Is(err, model.ErrEmailNotFound) {
-		logger.LogWarn(c.Request.Context(), common.LogText("skip password reset email for %s: %s", email, err.Error()))
+		return
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-	})
+	storedEmail := model.NormalizeEmail(user.Email)
+	if storedEmail == "" || storedEmail != email {
+		return
+	}
+	common.OptionMapRWMutex.RLock()
+	enabled, serverAddress := common.PasswordLoginEnabled, system_setting.ServerAddress
+	systemName := map[string]any{"SystemName": common.SystemName}
+	common.OptionMapRWMutex.RUnlock()
+	if !enabled {
+		return
+	}
+	if preferred := user.GetSetting().Language; preferred != "" {
+		lang = preferred
+	}
+	code := common.GenerateVerificationCode(0)
+	link := fmt.Sprintf("%s/user/reset?email=%s&token=%s", serverAddress, url.QueryEscape(storedEmail), url.QueryEscape(code))
+	linkParams := map[string]any{"Link": link}
+	subject := i18n.Translate(lang, i18n.MsgEmailPasswordResetSubject, systemName)
+	content := fmt.Sprintf("<p>%s</p><p>%s</p><p>%s </p><p>%s</p>",
+		i18n.Translate(lang, i18n.MsgEmailPasswordResetGreeting, systemName),
+		i18n.Translate(lang, i18n.MsgEmailPasswordResetLink, linkParams),
+		i18n.Translate(lang, i18n.MsgEmailPasswordResetLinkFallback, linkParams),
+		i18n.Translate(lang, i18n.MsgEmailPasswordResetValidity, map[string]any{"Minutes": common.VerificationValidMinutes}))
+	// Keep the mailbox spelling on file for delivery, including legacy mixed-case local parts.
+	common.RegisterVerificationCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
+	if err := common.SendEmail(subject, strings.TrimSpace(user.Email), content); err != nil {
+		common.ConsumeCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
+		common.SysError(common.LogText("Password reset email delivery failed (request %s, error %T)", requestID, err))
+	}
 }
 
 type PasswordResetRequest struct {
@@ -318,6 +380,10 @@ type PasswordResetRequest struct {
 // ResetPassword consumes the one-time credential before changing the password.
 // A failed database write requires a fresh code to preserve the single-use guarantee.
 func ResetPassword(c *gin.Context) {
+	// 管理员关闭密码登录后，旧重置链接同样不能再修改密码或消耗令牌。
+	if !requirePasswordLogin(c) {
+		return
+	}
 	var req PasswordResetRequest
 	err := common.DecodeJson(c.Request.Body, &req)
 	if err != nil {

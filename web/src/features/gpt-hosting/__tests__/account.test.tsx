@@ -532,7 +532,8 @@ it('selects a seat and clears the authorization form before switching accounts',
         .mock.calls.some(
           ([url, config]) =>
             url === '/api/gpt-hosting/self' &&
-            config?.params?.seat_id === 'seat-second'
+            (config?.params as { seat_id?: string } | undefined)?.seat_id ===
+              'seat-second'
         )
     ).toBe(true)
   )

@@ -64,13 +64,14 @@ if (recordPageview) {
   router.subscribe('onResolved', ({ toLocation }) => {
     const page = router.state.matches.at(-1)
     if (!page) return
-    const template = page.globalNotFound ? '/404' : page.fullPath
+    const template =
+      'globalNotFound' in page && page.globalNotFound ? '/404' : page.fullPath
     recordPageview(toLocation.pathname, template)
   })
 }
 
 // 成功、错误和已登录分支都要释放首帧。密码表单交给布局，在真实插画解码后接管。
-if (document.getElementById('retail-arrival-frame')) {
+if (document.querySelector('#retail-arrival-frame')) {
   const unsubscribe = router.subscribe('onResolved', ({ toLocation }) => {
     if (toLocation.pathname === '/sign-in') return
     window.dispatchEvent(new Event('retail-arrival-ready'))

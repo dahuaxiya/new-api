@@ -169,6 +169,7 @@ func StartSystemTaskRunner(ctx context.Context) <-chan struct{} {
 					runSystemTaskScheduler()
 				}
 				runSystemTaskClaimPass(ctx, runnerID, &running)
+				finishAppliedSyncTasks()
 			}
 
 			runPass()
@@ -558,7 +559,7 @@ func NewSystemTaskProgressReporter(task *model.SystemTask, runnerID string) func
 
 func failSystemTask(task *model.SystemTask, runnerID string, err error) {
 	logger.LogWarn(context.Background(), common.LogText("system task %s failed: %v", task.TaskID, err))
-	if finishErr := model.FinishSystemTask(task.TaskID, runnerID, model.SystemTaskStatusFailed, nil, err.Error()); finishErr != nil {
+	if finishErr := model.FinishSystemTask(task.TaskID, runnerID, model.SystemTaskStatusFailed, nil, common.PublicError(err).Error()); finishErr != nil {
 		logger.LogWarn(context.Background(), common.LogText("system task %s failed to save failure state: %v", task.TaskID, finishErr))
 	}
 }

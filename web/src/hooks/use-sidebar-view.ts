@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 
 import { resolveSidebarView } from '@/components/layout/lib/sidebar-view-registry'
 import type { NavGroup, ResolvedSidebarView } from '@/components/layout/types'
+import { useModelPricingIssueBadge } from '@/features/system-settings/models/pricing-issues'
 import { isRetiredPortalPage } from '@/lib/portal-navigation'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -42,6 +43,7 @@ export function useSidebarView(): ResolvedSidebarView {
   const { status } = useStatus()
   const pathname = useLocation({ select: (l) => l.pathname })
   const userRole = useAuthStore((s) => s.auth.user?.role)
+  const modelPricing = useModelPricingIssueBadge()
   const rootSidebarData = useSidebarData()
   const configFilteredRoot = useSidebarConfig(rootSidebarData.navGroups)
 
@@ -61,7 +63,9 @@ export function useSidebarView(): ResolvedSidebarView {
   // 管理工作区也经过原有角色及菜单配置过滤，避免嵌套导航绕过隐藏设置。
   const candidateView = resolveSidebarView(pathname)
   const view = (userRole ?? ROLE.GUEST) >= ROLE.ADMIN ? candidateView : null
-  const configuredViewGroups = useSidebarConfig(view?.getNavGroups(t) ?? [])
+  const configuredViewGroups = useSidebarConfig(
+    view?.getNavGroups(t, { modelPricing }) ?? []
+  )
 
   if (view) {
     return {

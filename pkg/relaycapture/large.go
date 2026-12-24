@@ -3,8 +3,8 @@ package relaycapture
 import (
 	"bufio"
 	"bytes"
-	"encoding/json"
 	"errors"
+	json "github.com/MoeForge/moego/json"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/shirou/gopsutil/disk"
 	"io"

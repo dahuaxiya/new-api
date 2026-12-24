@@ -51,11 +51,20 @@ func GetPasswordEncryptionKey(c *gin.Context) {
 	})
 }
 
-// Login 保留既有密码与 MFA 校验；统一身份消费站仅允许本地 root 用于故障恢复。
-// @param c 包含本站登录凭据的请求，普通用户必须使用身份源。
-func Login(c *gin.Context) {
-	if !common.PasswordLoginEnabled {
+// requirePasswordLogin 按当前登录开关统一拦截登录和密码重置请求。
+func requirePasswordLogin(c *gin.Context) bool {
+	common.OptionMapRWMutex.RLock()
+	enabled := common.PasswordLoginEnabled
+	common.OptionMapRWMutex.RUnlock()
+	if !enabled {
 		common.ApiErrorT(c, "Password login has been disabled by administrator")
+	}
+	return enabled
+}
+
+// Login 只在本站密码登录开启时继续执行原有身份源和多因素检查。
+func Login(c *gin.Context) {
+	if !requirePasswordLogin(c) {
 		return
 	}
 	var loginRequest LoginRequest
@@ -222,19 +231,30 @@ func writeLoginResponse(c *gin.Context, user *model.User, bundle *service.AuthBu
 	})
 }
 
-// Register 在服务端检查邮箱挑战并原子创建普通用户，防止重放和并发超额注册。
-func Register(c *gin.Context) {
-	c.Header("Cache-Control", "no-store")
+// Read the registration and email requirements together so a settings change
+// cannot make a single request skip verification and still bind an email.
+func passwordRegistrationPolicy() (requireEmail bool, err error) {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
 	if !common.RegisterEnabled {
-		common.ApiErrorT(c, "New user registration has been disabled by administrator")
-		return
+		return false, common.NewMessage("New user registration has been disabled by administrator")
 	}
 	if !common.PasswordRegisterEnabled {
-		common.ApiErrorT(c, "Password registration has been disabled by administrator, please use third-party account verification")
+		return false, common.NewMessage("Password registration has been disabled by administrator, please use third-party account verification")
+	}
+	return common.EmailVerificationEnabled, nil
+}
+
+// Register 读取同一次注册策略快照，仍由数据库事务校验并消费邮箱挑战。
+func Register(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	requireEmail, policyErr := passwordRegistrationPolicy()
+	if policyErr != nil {
+		common.ApiErrorT(c, policyErr.Error())
 		return
 	}
-	// 必须邮箱验证是本门户的注册约束；关闭邮件配置时不能降级为免验证注册。
-	if !common.EmailVerificationEnabled {
+	// 萝卜不允许通过关闭邮件服务来跳过注册验证。
+	if !requireEmail {
 		common.ApiErrorT(c, "Email verification is required for registration.")
 		return
 	}
@@ -729,6 +749,7 @@ func UpdateUser(c *gin.Context) {
 		return
 	}
 	if authzTouched {
+		model.BumpSyncTopic(model.SyncTopicAuthz)
 		if err := authz.ReloadPolicy(); err != nil {
 			common.ApiError(c, err)
 			return
@@ -1098,6 +1119,7 @@ func CreateUser(c *gin.Context) {
 		return
 	}
 	if authzTouched {
+		model.BumpSyncTopic(model.SyncTopicAuthz)
 		if err := authz.ReloadPolicy(); err != nil {
 			common.ApiError(c, err)
 			return
@@ -1244,6 +1266,7 @@ func ManageUser(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
+		model.BumpSyncTopic(model.SyncTopicAuthz)
 		if err := authz.ReloadPolicy(); err != nil {
 			common.ApiError(c, err)
 			return

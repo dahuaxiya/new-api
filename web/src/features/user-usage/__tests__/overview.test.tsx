@@ -244,7 +244,10 @@ it('refreshes saved data without sending a probe and supports a different period
   await user.click(await screen.findByRole('option', { name: 'Last 24 hours' }))
   await waitFor(() => {
     const calls = get.mock.calls.filter(([url]) => url === '/api/data/users')
-    const params = calls.at(-1)?.[1]?.params
+    const params = calls.at(-1)?.[1]?.params as {
+      start_timestamp: number
+      end_timestamp: number
+    }
     expect(params.end_timestamp - params.start_timestamp).toBe(86400)
   })
 })

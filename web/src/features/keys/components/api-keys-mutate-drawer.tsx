@@ -20,7 +20,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, KeyRound, Settings2, WalletCards } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { useForm, type SubmitErrorHandler } from 'react-hook-form'
+import { useWatch, useForm, type SubmitErrorHandler } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -255,11 +255,20 @@ export function ApiKeysMutateDrawer({
   const formTarget = currentRow
     ? `update:${identity}:${currentRow.id}`
     : 'create'
+  // 关闭或切换目标时立即丢弃上个目标的报价快照，不能沿用旧版本提交。
+  if (
+    initializedTarget !== null &&
+    (!open || initializedTarget !== formTarget)
+  ) {
+    setInitializedTarget(null)
+    setMappingBase(undefined)
+  }
   // 同一把 Key 的后台刷新不应覆盖用户正在编辑的内容；换行或重新打开时丢弃草稿。
   useEffect(() => {
     if (!open) {
-      setInitializedTarget(null)
-      setMappingBase(undefined)
+      form.reset(
+        getApiKeyFormDefaultValues(defaultUseAutoGroup && backendHasAuto)
+      )
       return
     }
     if (
@@ -274,7 +283,6 @@ export function ApiKeysMutateDrawer({
     if (!isUpdate && statusLoading) return
 
     if (initializedTarget === formTarget) return
-    setMappingBase(undefined)
     if (isUpdate && currentRow) {
       if (apiKeyData?.success && apiKeyData.data) {
         form.reset(
@@ -284,7 +292,8 @@ export function ApiKeysMutateDrawer({
             maxAutoGroups
           )
         )
-        setInitializedTarget(formTarget)
+      } else {
+        return
       }
     } else {
       form.reset({
@@ -293,7 +302,14 @@ export function ApiKeysMutateDrawer({
         ),
         service_mode: retailSite ? 'retail' : '',
       })
-      setInitializedTarget(formTarget)
+    }
+    // reset 会通知 useWatch 订阅者，等订阅值生效再允许提交。切换抽屉时取消上一行的就绪通知。
+    let active = true
+    queueMicrotask(() => {
+      if (active) setInitializedTarget(formTarget)
+    })
+    return () => {
+      active = false
     }
   }, [
     open,
@@ -318,10 +334,14 @@ export function ApiKeysMutateDrawer({
   ])
 
   const isFormInitialized = initializedTarget === formTarget
-  const selectedGroup = form.watch('group')
-  const retailMode = form.watch('service_mode') === 'retail'
+  const selectedGroup = useWatch({ control: form.control, name: 'group' })
+  const retailMode =
+    useWatch({ control: form.control, name: 'service_mode' }) === 'retail'
   const saved = isUpdate ? (mappingBase ?? pricing.data) : undefined
-  const selectedGroupId = form.watch('call_product_id')
+  const selectedGroupId = useWatch({
+    control: form.control,
+    name: 'call_product_id',
+  })
   const productId = isUpdate ? saved?.policy.product_id : selectedGroupId
   const catalog = useQuery({
     queryKey: ['retail-catalog', viewer, sid],
@@ -333,7 +353,8 @@ export function ApiKeysMutateDrawer({
   const models = retailMode ? modes.data?.data?.models || [] : hostedModels
   const product = catalog.data?.products.find((item) => item.id === productId)
   const originalRules = saved?.policy.model_mappings ?? []
-  const rules = form.watch('model_mappings') ?? originalRules
+  const rules =
+    useWatch({ control: form.control, name: 'model_mappings' }) ?? originalRules
   const draft = retailMappingDraft(product, rules, t)
   // 仅编辑名称、额度或把草稿改回原样时，不重写策略；已下架的目标也不应阻塞这些修改。
   const mappingsChanged =
@@ -503,7 +524,7 @@ export function ApiKeysMutateDrawer({
 
   const handleSetExpiry = (months: number, days: number, hours: number) => {
     if (months === 0 && days === 0 && hours === 0) {
-      form.setValue('expired_time', undefined)
+      form.setValue('expired_time', null)
       return
     }
 
@@ -525,8 +546,14 @@ export function ApiKeysMutateDrawer({
   const quotaPlaceholder = tokensOnly
     ? t('Enter quota in tokens')
     : t('Enter quota in {{currency}}', { currency: currencyLabel })
-  const autoGroupsMode = form.watch('auto_groups_mode')
-  const unlimitedQuota = form.watch('unlimited_quota')
+  const autoGroupsMode = useWatch({
+    control: form.control,
+    name: 'auto_groups_mode',
+  })
+  const unlimitedQuota = useWatch({
+    control: form.control,
+    name: 'unlimited_quota',
+  })
 
   return (
     <Sheet
@@ -555,7 +582,7 @@ export function ApiKeysMutateDrawer({
         <Form {...form}>
           <form
             id='api-key-form'
-            onSubmit={form.handleSubmit(onSubmit, onInvalid)}
+            onSubmit={(event) => form.handleSubmit(onSubmit, onInvalid)(event)}
             aria-busy={!isFormInitialized}
             inert={!isFormInitialized || isSubmitting ? true : undefined}
             className={sideDrawerFormClassName('gap-5')}
@@ -867,8 +894,8 @@ export function ApiKeysMutateDrawer({
                     <div className='grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center'>
                       <FormControl>
                         <DateTimePicker
-                          value={field.value}
-                          onChange={field.onChange}
+                          value={field.value ?? undefined}
+                          onChange={(date) => field.onChange(date ?? null)}
                           placeholder={t('Never expires')}
                           className='min-w-0 [&_input[type=time]]:w-24 sm:[&_input[type=time]]:w-32'
                         />

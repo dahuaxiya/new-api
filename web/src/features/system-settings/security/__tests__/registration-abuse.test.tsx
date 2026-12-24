@@ -125,7 +125,7 @@ test('registration countdown follows the server cooldown instead of sixty second
   vi.spyOn(api, 'get').mockResolvedValue({
     data: { success: true, data: { resend_seconds: 90 } },
   })
-  const { result } = renderHook(() => useEmailVerification())
+  const { result } = renderHook(() => useEmailVerification(() => ''))
   await act(async () => {
     expect(await result.current.sendCode('test@example.com')).toBe(true)
   })

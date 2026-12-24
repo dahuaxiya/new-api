@@ -43,7 +43,7 @@ import type { SidebarView } from '../types'
 export const ADMIN_VIEW: SidebarView = {
   id: 'administration',
   pathPattern:
-    /^\/(?:failure-logs|user-usage|users|channels|upstream-keys|models|groups|redemption-codes|subscriptions|system-info|task-plugins|usage-logs|dashboard\/(?:models|flow|users))(?:\/|$)/,
+    /^\/(?:failure-logs|user-usage|users|channels|upstream-keys|models|groups|redemption-codes|subscriptions|system-info|request-processing|task-plugins|usage-logs|dashboard\/(?:models|flow|users))(?:\/|$)/,
   parent: { to: '/dashboard/overview', label: 'Back to user center' },
   getNavGroups: (t) => [
     {
@@ -124,6 +124,12 @@ export const ADMIN_VIEW: SidebarView = {
         {
           title: t('Task Plugins'),
           url: '/task-plugins',
+          icon: PlugZap,
+          requiredRole: ROLE.SUPER_ADMIN,
+        },
+        {
+          title: t('Request processing'),
+          url: '/request-processing',
           icon: PlugZap,
           requiredRole: ROLE.SUPER_ADMIN,
         },

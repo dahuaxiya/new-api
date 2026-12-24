@@ -479,6 +479,7 @@ func TestSeparatedSiteWalletProofBoundary(t *testing.T) {
 	for _, mode := range []string{"hosting", "retail"} {
 		t.Run(mode, func(t *testing.T) {
 			actor, identity := setupSecurityEnrollmentTest(t)
+			require.NoError(t, model.DB.AutoMigrate(&model.RetailWalletMovement{}))
 			t.Setenv("SITE_MODE", mode)
 			t.Setenv("GPT_HOSTING_ENABLED", "false")
 			require.NoError(t, model.DB.Model(actor).Update("role", common.RoleRootUser).Error)

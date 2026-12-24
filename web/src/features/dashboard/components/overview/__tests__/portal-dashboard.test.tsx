@@ -139,8 +139,13 @@ it('keeps an administrator personal dashboard on self endpoints without fetching
   const urls = vi.mocked(api.get).mock.calls.map(([url]) => url)
   expect(urls).toContain('/api/data/self')
   expect(
-    vi.mocked(api.get).mock.calls.find(([url]) => url === '/api/data/self')?.[1]
-      ?.params.breakdown
+    (
+      vi
+        .mocked(api.get)
+        .mock.calls.find(([url]) => url === '/api/data/self')?.[1]?.params as
+        | { breakdown?: string }
+        | undefined
+    )?.breakdown
   ).toBe(true)
   expect(urls.some((url) => url.startsWith('/api/log/self?'))).toBe(true)
   expect(urls).not.toContain('/api/data')
@@ -185,7 +190,10 @@ it('preserves the selected period when opening all usage logs', async () => {
     .getAttribute('href')
   const params = vi
     .mocked(api.get)
-    .mock.calls.find(([url]) => url === '/api/data/self')?.[1]?.params
+    .mock.calls.find(([url]) => url === '/api/data/self')?.[1]?.params as {
+    start_timestamp: number
+    end_timestamp: number
+  }
   if (!href) throw new Error('Usage link is missing its destination')
   const url = new URL(href, 'http://localhost')
   expect(url.searchParams.get('username')).toBe('admin')
@@ -222,9 +230,10 @@ it('shows wallet usage without fetching hosted quota on retail', async () => {
     'href',
     '/keys'
   )
-  expect(
-    actions.getByRole('button', { name: 'Wallet' })
-  ).toHaveAttribute('href', '/wallet')
+  expect(actions.getByRole('button', { name: 'Wallet' })).toHaveAttribute(
+    'href',
+    '/wallet'
+  )
   expect(actions.getByRole('button', { name: 'Model Square' })).toHaveAttribute(
     'href',
     '/pricing'
@@ -245,9 +254,7 @@ it('offers hosted account and plan actions on the shared hosting dashboard', asy
   expect(
     actions.getByRole('button', { name: 'Hosting plans' })
   ).toHaveAttribute('href', '/wallet')
-  expect(
-    actions.queryByRole('button', { name: 'Wallet' })
-  ).toBeNull()
+  expect(actions.queryByRole('button', { name: 'Wallet' })).toBeNull()
   expect(actions.queryByRole('button', { name: 'Model Square' })).toBeNull()
 })
 
@@ -277,9 +284,7 @@ it('respects administrator and user menu settings in dashboard quick access', as
     screen.getByRole('navigation', { name: 'Quick access' })
   )
   expect(actions.queryByRole('button', { name: 'API Keys' })).toBeNull()
-  expect(
-    actions.queryByRole('button', { name: 'Wallet' })
-  ).toBeNull()
+  expect(actions.queryByRole('button', { name: 'Wallet' })).toBeNull()
   expect(actions.getByRole('button', { name: 'Model Square' })).toHaveAttribute(
     'href',
     '/pricing'
@@ -379,7 +384,10 @@ it('updates both trend charts and recent logs with the same selected range', asy
   await waitFor(() => {
     const params = [...vi.mocked(api.get).mock.calls]
       .reverse()
-      .find(([url]) => url === '/api/data/self')?.[1]?.params
+      .find(([url]) => url === '/api/data/self')?.[1]?.params as {
+      start_timestamp: number
+      end_timestamp: number
+    }
     expect(params.end_timestamp - params.start_timestamp).toBe(86400)
   })
   expect(
@@ -388,7 +396,10 @@ it('updates both trend charts and recent logs with the same selected range', asy
   expect(screen.getByRole('figure', { name: 'Site consumption' })).toBeVisible()
   const params = [...vi.mocked(api.get).mock.calls]
     .reverse()
-    .find(([url]) => url === '/api/data/self')?.[1]?.params
+    .find(([url]) => url === '/api/data/self')?.[1]?.params as {
+    start_timestamp: number
+    end_timestamp: number
+  }
   const logs = [...vi.mocked(api.get).mock.calls]
     .reverse()
     .find(([url]) => url.startsWith('/api/log/self?'))?.[0]

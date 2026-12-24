@@ -221,6 +221,7 @@ var accessTokenVerificationScopes = map[string]string{
 	VerificationScopeGPTHosting:            "",
 	VerificationScopeSiteSSO:               "", // 跨站身份授权只能由登录会话确认。
 	VerificationScopeChannelKeyRead:        AccessTokenScopeOf(authz.ChannelSecretView),
+	VerificationScopeAdminBatchDelete:      "", // 批量删除必须使用浏览器会话和二次验证。
 	VerificationScopeAdminUserToken:        "", // 跨用户密钥操作只允许浏览器会话。
 	VerificationScopeAdminUserCreate:       "user:write",
 	VerificationScopeAdminUserUpdate:       "user:write",

@@ -93,17 +93,16 @@ export function SignUpForm({
   const [wechatCode, setWeChatCode] = useState('')
   const [isWeChatDialogOpen, setIsWeChatDialogOpen] = useState(false)
   const [isWeChatSubmitting, setIsWeChatSubmitting] = useState(false)
-  const [turnstileWidgetKey, setTurnstileWidgetKey] = useState(0)
   const otpInputRef = useRef<HTMLInputElement>(null)
   const legalConsentErrorMessage = t('Please agree to the legal terms first')
 
   const { status, loading: isStatusLoading } = useStatus()
   const {
     isTurnstileEnabled,
-    turnstileSiteKey,
-    turnstileToken,
-    setTurnstileToken,
-    validateTurnstile,
+    turnstileReady,
+    turnstileWidgetKey,
+    turnstileProps,
+    consumeTurnstileToken,
   } = useTurnstile()
   const { redirectToLogin, handleLoginResult } = useAuthRedirect()
   const {
@@ -111,10 +110,7 @@ export function SignUpForm({
     secondsLeft,
     isActive,
     sendCode,
-  } = useEmailVerification({
-    turnstileToken,
-    validateTurnstile,
-  })
+  } = useEmailVerification(consumeTurnstileToken)
 
   const form = useForm<z.infer<typeof registerFormSchema>>({
     resolver: zodResolver(registerFormSchema),
@@ -135,7 +131,6 @@ export function SignUpForm({
     status?.data?.oauth_register_enabled ??
     true
   const hasWeChatLogin = Boolean(status?.wechat_login)
-  const turnstileReady = !isTurnstileEnabled || Boolean(turnstileToken)
   const resolvedStep =
     !isStatusLoading && status && !emailVerificationRequired ? 'account' : step
   const accountStepVisible = resolvedStep === 'account'
@@ -171,8 +166,6 @@ export function SignUpForm({
     // Turnstile 令牌由本次发码挑战消费，下一阶段必须重新完成人机校验。
     setVerificationCode('')
     setVerificationError('')
-    setTurnstileToken('')
-    setTurnstileWidgetKey((current) => current + 1)
     return true
   }
 
@@ -244,7 +237,8 @@ export function SignUpForm({
       }
     }
 
-    if (!validateTurnstile()) return
+    const turnstileToken = consumeTurnstileToken()
+    if (turnstileToken === null) return
 
     setIsLoading(true)
     try {
@@ -639,12 +633,7 @@ export function SignUpForm({
 
         {isTurnstileEnabled && (
           <div className='border-border/60 bg-muted/20 flex min-h-16 items-center justify-center rounded-xl border px-3 py-2'>
-            <Turnstile
-              key={turnstileWidgetKey}
-              siteKey={turnstileSiteKey}
-              onVerify={setTurnstileToken}
-              onExpire={() => setTurnstileToken('')}
-            />
+            <Turnstile key={turnstileWidgetKey} {...turnstileProps} />
           </div>
         )}
 

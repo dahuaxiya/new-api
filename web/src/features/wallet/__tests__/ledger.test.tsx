@@ -38,14 +38,18 @@ it('shows the final charge once and opens all outstanding holds from the balance
         today: 9350,
         pending: 73050000,
         quota_per_unit: 500000,
-        more: config?.params.days !== 1,
+        more: (config?.params as { days?: number } | undefined)?.days !== 1,
         trend: {
-          from: 1795570000 - ((config?.params.days ?? 1) - 1) * 86400,
+          from:
+            1795570000 -
+            (((config?.params as { days?: number } | undefined)?.days ?? 1) -
+              1) *
+              86400,
           to: common.at,
           points: [{ at: common.at, after: common.after }],
         },
         events: [
-          config?.params.view === 'pending'
+          (config?.params as { view?: string } | undefined)?.view === 'pending'
             ? {
                 ...common,
                 kind: 'pending',
@@ -88,7 +92,8 @@ it('shows the final charge once and opens all outstanding holds from the balance
     expect(within(sheet).getByText('¥0.0187')).toBeVisible()
     expect(within(sheet).getByText('+¥0.131876')).toBeVisible()
     await user.keyboard('{Escape}')
-    const chart = screen.getByRole('slider').closest('.wl-chart')!
+    const chart = screen.getByRole('slider').closest('.wl-chart')
+    if (!chart) throw new Error('Missing wallet chart')
     const start = chart.querySelector('footer time')?.textContent
     await user.click(screen.getByRole('button', { name: '7 days' }))
     expect(
@@ -190,7 +195,10 @@ it('keeps admin orders and outstanding holds scoped to the selected user', async
       within(dialog).queryByRole('button', { name: 'Complete Order' })
     ).toBeNull()
     expect(
-      get.mock.calls.some(([, cfg]) => cfg?.params?.view === 'pending')
+      get.mock.calls.some(
+        ([, cfg]) =>
+          (cfg?.params as { view?: string } | undefined)?.view === 'pending'
+      )
     ).toBe(true)
     expect(
       get.mock.calls.every(
