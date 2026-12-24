@@ -580,10 +580,15 @@ func RequestAmount(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "success", "data": strconv.FormatFloat(payMoney, 'f', 2, 64)})
 }
 
+// GetUserTopUps 只查登录用户本人；零售站同时展示已入账的积分核销，托管站仍只查询原支付订单。
 func GetUserTopUps(c *gin.Context) {
 	userId := c.GetInt("id")
 	pageInfo := common.GetPageQuery(c)
 	keyword := c.Query("keyword")
+	if common.IsRetailSite() {
+		readRetailTopUps(c, 0, userId, keyword, pageInfo)
+		return
+	}
 
 	var (
 		topups []*model.TopUp
@@ -605,10 +610,17 @@ func GetUserTopUps(c *gin.Context) {
 	common.ApiSuccess(c, pageInfo)
 }
 
-// GetAllTopUps 管理员获取全平台充值记录
+// GetAllTopUps 为管理员钱包弹窗查单。零售站沿用充值流水的管理范围，不允许通过请求参数指定操作人。
 func GetAllTopUps(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
 	keyword := c.Query("keyword")
+	if common.IsRetailSite() {
+		actor := adminWalletOperator(c)
+		if actor != 0 {
+			readRetailTopUps(c, actor, 0, keyword, pageInfo)
+		}
+		return
+	}
 
 	var (
 		topups []*model.TopUp

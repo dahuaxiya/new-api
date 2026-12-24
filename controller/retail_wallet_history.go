@@ -92,8 +92,7 @@ func GetAdminRechargeStream(c *gin.Context) {
 	common.ApiSuccess(c, result)
 }
 
-// GetAdminRetailWalletDetails serves one account's ledger or top-up orders, never a global list.
-// The self-service endpoint deliberately does not accept this target parameter.
+// GetAdminRetailWalletDetails 仅返回已授权目标用户的余额或充值记录，不允许退回全站查询。
 func GetAdminRetailWalletDetails(c *gin.Context) {
 	actor := adminWalletOperator(c)
 	if actor == 0 {
@@ -124,10 +123,24 @@ func GetAdminRetailWalletDetails(c *gin.Context) {
 		c.AbortWithStatus(http.StatusBadRequest)
 		return
 	}
-	info := &common.PageInfo{Page: page, PageSize: size}
-	items, total, err := model.SearchAccountTopUps(target, kw, info)
+	readRetailTopUps(c, actor, target, kw, &common.PageInfo{Page: page, PageSize: size})
+}
+
+// readRetailTopUps 保持三种充值弹窗的分页响应一致。admin 为零时 owner 必须来自登录身份。
+func readRetailTopUps(c *gin.Context, admin, owner int, keyword string, info *common.PageInfo) {
+	c.Header("Cache-Control", "private, no-store")
+	items, total, err := model.ReadRetailTopUps(c.Request.Context(), admin, owner, keyword, info)
+	if errors.Is(err, model.ErrAdminTokenForbidden) {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
 	if err != nil {
-		c.AbortWithStatus(http.StatusInternalServerError)
+		// 保留搜索条件的校验提示，数据库错误可能包含原始 SQL，只返回通用文案。
+		if message, ok := errors.AsType[*common.Message](err); ok {
+			common.ApiError(c, message)
+			return
+		}
+		common.ApiErrorT(c, "Failed to search top-up records")
 		return
 	}
 	info.SetItems(items)

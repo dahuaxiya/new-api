@@ -15,6 +15,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { BillingHistoryDialog } from '@/features/wallet/components/dialogs/billing-history-dialog'
+import { formatRechargeAmount } from '@/features/wallet/lib/billing'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -33,7 +34,7 @@ type Overview = Figures & {
   items: Account[]
 }
 
-/** Shows lifetime totals across manageable users. Updating the search resets pagination and scopes every card to that search. */
+/** 汇总可管理用户的历史充值，钱包到账与官方支付宝实付分别按各自的凭据单位展示。 */
 export function RechargeOverview() {
   const { t } = useTranslation()
   const actor = useAuthStore((s) => s.auth.user?.id)
@@ -55,12 +56,6 @@ export function RechargeOverview() {
     },
   })
   const data = query.data
-  // Wallet credit and cash use different units. Never apply the current payment exchange rate to a historical receipt.
-  const money = (amount: number) =>
-    `¥${amount.toLocaleString('zh-CN', {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 6,
-    })}`
   return (
     <section
       className='recharge-overview space-y-4'
@@ -104,8 +99,14 @@ export function RechargeOverview() {
         <>
           <div className='recharge-metrics'>
             {[
-              [t('Verified wallet credits'), money(data.credit / data.unit)],
-              [t('Verified Alipay payments'), money(data.cents / 100)],
+              [
+                t('Verified wallet credits'),
+                formatRechargeAmount(data.credit, data.unit),
+              ],
+              [
+                t('Verified Alipay payments'),
+                formatRechargeAmount(data.cents, 100),
+              ],
               [t('Paying users'), `${data.payers} / ${data.users}`],
               [t('Successful orders'), data.paid],
             ].map(([label, value]) => (
@@ -155,9 +156,9 @@ export function RechargeOverview() {
                       </strong>
                     </TableCell>
                     <TableCell className='font-semibold tabular-nums'>
-                      {money(r.credit / data.unit)}
+                      {formatRechargeAmount(r.credit, data.unit)}
                     </TableCell>
-                    <TableCell>{money(r.cents / 100)}</TableCell>
+                    <TableCell>{formatRechargeAmount(r.cents, 100)}</TableCell>
                     <TableCell>{r.paid}</TableCell>
                     <TableCell>{r.pending}</TableCell>
                     {data.missing > 0 && <TableCell>{r.missing}</TableCell>}
@@ -195,8 +196,14 @@ export function RechargeOverview() {
                 </div>
                 <dl className='mt-3 grid grid-cols-2 gap-x-3 gap-y-2 border-t pt-3'>
                   {[
-                    [t('Verified wallet credits'), money(r.credit / data.unit)],
-                    [t('Verified Alipay payments'), money(r.cents / 100)],
+                    [
+                      t('Verified wallet credits'),
+                      formatRechargeAmount(r.credit, data.unit),
+                    ],
+                    [
+                      t('Verified Alipay payments'),
+                      formatRechargeAmount(r.cents, 100),
+                    ],
                     [t('Successful orders'), r.paid],
                     [t('Pending orders'), r.pending],
                     ...(r.missing

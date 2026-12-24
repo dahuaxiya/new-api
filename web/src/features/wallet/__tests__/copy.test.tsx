@@ -16,28 +16,131 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { act, render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { createInstance } from 'i18next'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { BillingHistoryDialog } from '@/features/wallet/components/dialogs/billing-history-dialog'
 import en from '@/i18n/locales/en.json'
+import fr from '@/i18n/locales/fr.json'
+import ja from '@/i18n/locales/ja.json'
+import ru from '@/i18n/locales/ru.json'
+import viLocale from '@/i18n/locales/vi.json'
+import zhTW from '@/i18n/locales/zh-TW.json'
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { RechargeFormCard } from '../components/recharge-form-card'
 
 const i18n = createInstance()
+let client: QueryClient
 
 beforeEach(async () => {
+  client = new QueryClient()
   await i18n.use(initReactI18next).init({
-    lng: 'zh',
-    fallbackLng: false,
+    lng: 'zhCN',
+    fallbackLng: 'en',
     nsSeparator: false,
-    resources: { en, zh },
+    resources: { en, zhCN: zh, zhTW, fr, ja, ru, vi: viLocale },
     interpolation: { escapeValue: false },
   })
+})
+
+afterEach(() => {
+  cleanup()
+  client.clear()
+  useAuthStore.getState().auth.reset()
+  vi.restoreAllMocks()
+})
+
+/** 为每次查单提供真实的用户身份和独立缓存，重新打开弹窗时保留同一页面。 */
+function renderHistory() {
+  useAuthStore.getState().auth.setUser({ id: 42, username: 'buyer', role: 1 })
+  return render(<BillingHistoryDialog open onOpenChange={vi.fn()} />, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>
+        <I18nextProvider i18n={i18n}>{children}</I18nextProvider>
+      </QueryClientProvider>
+    ),
+  })
+}
+
+/** 充值后首次打开及重新打开弹窗都要取最新记录；核销额度不能展示成实付金额。 */
+it('refreshes on open and shows Vibe Pay wallet credits without a cash payment', async () => {
+  const credit = {
+    id: -1,
+    status: 'success',
+    amount: 0,
+    money: 0,
+    credit_quota: 25_000_000,
+    trade_no: `VP${'a'.repeat(64)}`,
+    payment_method: 'vibe_points',
+    create_time: 1,
+  }
+  const get = vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { total: 0, items: [] } },
+  })
+  const page = renderHistory()
+  await screen.findByText(zh.translation['No billing records found'])
+  page.rerender(<BillingHistoryDialog open={false} onOpenChange={vi.fn()} />)
+  get.mockResolvedValue({
+    data: { success: true, data: { total: 1, items: [credit] } },
+  })
+  page.rerender(<BillingHistoryDialog open onOpenChange={vi.fn()} />)
+  expect(await screen.findByText(credit.trade_no)).toBeVisible()
+  expect(screen.getByText('Vibe Pay 积分包')).toBeVisible()
+  expect(screen.getByText('本次到账')).toBeVisible()
+  expect(screen.getByText('¥50.00')).toBeVisible()
+  expect(screen.queryByText(zh.translation.Payment)).not.toBeInTheDocument()
+  for (const language of ['zhTW', 'fr', 'ru', 'ja', 'vi', 'en', 'bad_locale']) {
+    await act(() => i18n.changeLanguage(language))
+    expect(screen.getByText(i18n.t('Vibe Pay points'))).toBeVisible()
+    expect(screen.getByText('¥50.00')).toBeVisible()
+  }
+  expect(screen.getByText('Amount credited')).toBeVisible()
+})
+
+/** 收到钱包的入账通知时，已打开的弹窗也须刷新；刷新失败不能当作没有充值。 */
+it('distinguishes a failed wallet refresh from empty history and retries the credit query', async () => {
+  vi.spyOn(api, 'get')
+    .mockResolvedValueOnce({
+      data: { success: true, data: { total: 0, items: [] } },
+    })
+    .mockResolvedValueOnce({ data: { success: false } })
+    .mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          total: 1,
+          items: [
+            {
+              id: -2,
+              status: 'success',
+              trade_no: 'VP-fraction',
+              payment_method: 'vibe_points',
+              credit_quota: 25_000_001,
+              create_time: 1,
+            },
+          ],
+        },
+      },
+    })
+  renderHistory()
+  await screen.findByText(zh.translation['No billing records found'])
+  await act(() =>
+    client.invalidateQueries({ queryKey: ['retail-wallet-history', 42] })
+  )
+  const retry = await screen.findByRole('button', {
+    name: zh.translation.Retry,
+  })
+  expect(
+    screen.queryByText(zh.translation['No billing records found'])
+  ).not.toBeInTheDocument()
+  fireEvent.click(retry)
+  expect(await screen.findByText('¥50.000002')).toBeVisible()
 })
 
 it('translates billing history statuses and updates them when the language changes', async () => {
@@ -58,11 +161,7 @@ it('translates billing history statuses and updates them when the language chang
       },
     },
   })
-  render(
-    <I18nextProvider i18n={i18n}>
-      <BillingHistoryDialog open onOpenChange={vi.fn()} />
-    </I18nextProvider>
-  )
+  renderHistory()
   await screen.findByText('order-0')
   for (const label of ['成功', '待确认', '已过期']) {
     expect(screen.getByText(label)).toBeVisible()

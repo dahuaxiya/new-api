@@ -24,6 +24,7 @@ export const STATIC_I18N_KEYS = [
   'Point exchange failed',
   'Point exchange pending',
   'No point exchange was found',
+  'Vibe Pay points',
   'Vibe Pay points are temporarily unavailable',
   'Check exchange result',
   'Exchange for API credit',

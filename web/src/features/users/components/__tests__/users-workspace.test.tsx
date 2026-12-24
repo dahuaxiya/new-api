@@ -17,6 +17,7 @@ import type { HostingSummary } from '../../hosting-api'
 import type { User } from '../../types'
 import { HostingCell, HostingConnection } from '../hosting-cells'
 import { HostingTermNotice } from '../hosting-term-notice'
+import { RechargeWorkspace } from '../recharge-stream'
 import { useUsersColumns } from '../users-columns'
 import { UsersMobileCard } from '../users-mobile-card'
 import { UsersProvider, useUsers } from '../users-provider'
@@ -41,6 +42,96 @@ afterEach(() => {
   clients.splice(0).forEach((c) => c.clear())
   useAuthStore.getState().auth.reset()
   vi.restoreAllMocks()
+})
+
+/** 管理员从全站流水点进用户后，核销记录仍显示同一笔到账，不能显示为零元支付或可补单。 */
+it('shows Vibe credits alongside Alipay prices and opens the same read-only credit by user', async () => {
+  const credit = {
+    id: -1,
+    user_id: 42,
+    display_name: 'buyer',
+    status: 'success',
+    amount: 0,
+    money: 0,
+    credit_quota: 25_000_000,
+    trade_no: `VP${'b'.repeat(64)}`,
+    payment_method: 'vibe_points',
+    payment_provider: 'vibe_points',
+    create_time: 123,
+  }
+  const order = {
+    id: 1,
+    user_id: 43,
+    display_name: 'other',
+    status: 'pending',
+    money: 12,
+    trade_no: 'cash-order',
+    payment_method: 'alipay_official',
+    payment_provider: 'alipay_official',
+    create_time: 122,
+  }
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    const scoped =
+      url.startsWith('/api/user/42/wallet-history?') &&
+      url.includes('view=orders')
+    if (!scoped && url !== '/api/user/recharge-stream') {
+      throw new Error('Unexpected history scope')
+    }
+    const items = scoped ? [credit] : [credit, order]
+    return { data: { success: true, data: { items, total: items.length } } }
+  })
+  renderWorkspace(
+    <RechargeWorkspace
+      view='recharge-stream'
+      onChange={vi.fn()}
+      onBack={vi.fn()}
+    />
+  )
+  const table = within(
+    await screen.findByRole('table', { name: 'Recharge ledger' })
+  )
+  expect(table.getByText('Vibe Pay points')).toBeVisible()
+  expect(table.getByText(/Amount credited.*¥50\.00/)).toBeVisible()
+  expect(table.getByText('¥12.00')).toBeVisible()
+  fireEvent.click(table.getByRole('button', { name: 'buyer' }))
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(await dialog.findByText(credit.trade_no)).toBeVisible()
+  expect(dialog.getByText('¥50.00')).toBeVisible()
+  expect(dialog.queryByText('Payment')).not.toBeInTheDocument()
+  expect(dialog.queryByText('Complete Order')).not.toBeInTheDocument()
+})
+
+/** 只有积分到账的用户有充值记录，但不可把钱包额度计入支付宝实付。 */
+it('separates verified credit from cash in the per-user recharge overview', async () => {
+  const figures = {
+    paid: 2,
+    pending: 0,
+    credit: 50_000_000,
+    cents: 0,
+    missing: 0,
+  }
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        ...figures,
+        payers: 1,
+        users: 1,
+        unit: 500_000,
+        items: [{ ...figures, id: 42, display_name: 'buyer' }],
+      },
+    },
+  })
+  renderWorkspace(
+    <RechargeWorkspace view='recharges' onChange={vi.fn()} onBack={vi.fn()} />
+  )
+  const row = within(await screen.findByRole('row', { name: /buyer/ }))
+  expect(row.getByText('¥100.00')).toBeVisible()
+  expect(row.getByText('¥0.00')).toBeVisible()
+  expect(row.getByText('2')).toBeVisible()
+  expect(
+    screen.queryByText('Orders without credit receipts')
+  ).not.toBeInTheDocument()
 })
 
 /** 多账号行分别显示自己的实例和出口，同名槽位也不得复用首账号信息。 */

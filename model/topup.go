@@ -406,21 +406,8 @@ func SearchUserTopUps(userId int, keyword string, pageInfo *common.PageInfo) (to
 	return topups, total, nil
 }
 
-// SearchAllTopUps 按订单号搜索全平台充值记录（管理员使用，不限制时间窗口）
+// SearchAllTopUps 供托管站管理员按订单号查历史支付，不限制时间；零售钱包使用独立的合并查询。
 func SearchAllTopUps(keyword string, pageInfo *common.PageInfo) (topups []*TopUp, total int64, err error) {
-	return searchAdminTopUps(0, keyword, pageInfo)
-}
-
-// SearchAccountTopUps includes historical and unpaid orders, but requires a concrete authorized owner.
-func SearchAccountTopUps(owner int, keyword string, pageInfo *common.PageInfo) ([]*TopUp, int64, error) {
-	if owner <= 0 {
-		return nil, 0, errors.New("invalid wallet owner")
-	}
-	return searchAdminTopUps(owner, keyword, pageInfo)
-}
-
-// searchAdminTopUps applies the owner constraint before both counting and paging. Only the global admin caller passes zero.
-func searchAdminTopUps(owner int, keyword string, pageInfo *common.PageInfo) (topups []*TopUp, total int64, err error) {
 	tx := DB.Begin()
 	if tx.Error != nil {
 		return nil, 0, tx.Error
@@ -432,9 +419,6 @@ func searchAdminTopUps(owner int, keyword string, pageInfo *common.PageInfo) (to
 	}()
 
 	query := tx.Model(&TopUp{})
-	if owner > 0 {
-		query = query.Where("user_id = ?", owner).Where("NOT EXISTS (SELECT 1 FROM subscription_orders s WHERE s.trade_no = top_ups.trade_no)")
-	}
 	if keyword != "" {
 		pattern, perr := sanitizeLikePattern(keyword)
 		if perr != nil {

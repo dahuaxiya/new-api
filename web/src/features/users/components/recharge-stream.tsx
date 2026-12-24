@@ -25,27 +25,23 @@ import {
 } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { BillingHistoryDialog } from '@/features/wallet/components/dialogs/billing-history-dialog'
+import { PAYMENT_TYPES } from '@/features/wallet/constants'
 import {
+  formatRechargeAmount,
   getPaymentMethodName,
   formatTimestamp,
   STATUS_CONFIG as statuses,
   getStatusConfig,
 } from '@/features/wallet/lib/billing'
+import type { TopupRecord } from '@/features/wallet/types'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { RechargeOverview } from './recharge-overview'
 
-type Order = {
-  id: number
-  user_id: number
+type Order = TopupRecord & {
   display_name: string
-  trade_no: string
-  create_time: number
-  status: keyof typeof statuses
-  money: number
   payment_provider: string
-  payment_method: string
 }
 const initial = { user: '', trade: '', status: '' }
 export type RechargeView = 'recharges' | 'recharge-stream'
@@ -102,7 +98,7 @@ export function RechargeWorkspace({
   )
 }
 
-/** Reads one filtered server page at a time. A selected user opens the existing read-only history for that account. */
+/** 按服务端顺序展示支付订单和积分入账，点击用户查看对应的只读充值历史。 */
 function RechargeStream() {
   const { t } = useTranslation()
   const actor = useAuthStore((s) => s.auth.user?.id)
@@ -131,7 +127,7 @@ function RechargeStream() {
     'User',
     'Order number',
     'Payment method',
-    'Order amount',
+    'Amount',
     'Status',
   ]
   const statusItems = [
@@ -229,9 +225,7 @@ function RechargeStream() {
                   {cols.map((k) => (
                     <TableHead
                       key={k}
-                      className={
-                        k === 'Order amount' ? 'text-right' : undefined
-                      }
+                      className={k === 'Amount' ? 'text-right' : undefined}
                     >
                       {t(k)}
                     </TableHead>
@@ -241,6 +235,17 @@ function RechargeStream() {
               <TableBody className='[&>tr]:h-11'>
                 {data.items.map((r) => {
                   const state = getStatusConfig(r.status)
+                  // 核销记录只能展示钱包入账。旧渠道没有统一币种，只有官方支付宝订单单独标人民币。
+                  let amount: string
+                  if (r.payment_method === PAYMENT_TYPES.VIBE) {
+                    amount = `${t('Amount credited')} ${formatRechargeAmount(r.credit_quota)}`
+                  } else if (r.payment_provider === 'alipay_official') {
+                    amount = `¥${r.money.toFixed(2)}`
+                  } else {
+                    amount = r.money.toLocaleString(undefined, {
+                      maximumFractionDigits: 8,
+                    })
+                  }
                   return (
                     <TableRow key={r.id}>
                       <TableCell>
@@ -266,13 +271,8 @@ function RechargeStream() {
                       <TableCell>
                         {getPaymentMethodName(r.payment_method, t) || '—'}
                       </TableCell>
-                      {/* Only official Alipay freezes the order price in CNY. Do not label legacy channels with a guessed currency. */}
                       <TableCell className='text-right tabular-nums'>
-                        {r.payment_provider === 'alipay_official'
-                          ? `¥${r.money.toFixed(2)}`
-                          : r.money.toLocaleString(undefined, {
-                              maximumFractionDigits: 8,
-                            })}
+                        {amount}
                       </TableCell>
                       <TableCell>
                         <StatusBadge

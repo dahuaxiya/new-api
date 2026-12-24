@@ -21,6 +21,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
+import { ErrorState } from '@/components/error-state'
 import { StatusBadge } from '@/components/status-badge'
 import {
   AlertDialog,
@@ -48,8 +49,10 @@ import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { formatCurrencyFromUSD } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 
+import { PAYMENT_TYPES } from '../../constants'
 import { useBillingHistory } from '../../hooks/use-billing-history'
 import {
+  formatRechargeAmount,
   getStatusConfig,
   getPaymentMethodName,
   formatTimestamp,
@@ -61,7 +64,7 @@ interface BillingHistoryDialogProps {
   onOpenChange: (open: boolean) => void
 }
 
-/** Lists payment orders; an explicit owner opens the read-only administrator view. */
+/** 展示支付订单和积分入账；指定用户时只读，积分流水没有可补单的支付订单。 */
 export function BillingHistoryDialog({
   owner,
   open,
@@ -75,18 +78,21 @@ export function BillingHistoryDialog({
     pageSize,
     keyword,
     loading,
+    isError,
+    refresh,
     completing,
     isAdmin,
     handlePageChange,
     handlePageSizeChange,
     handleSearch,
     handleCompleteOrder,
-  } = useBillingHistory({ ownerId: owner?.id })
+  } = useBillingHistory({ open, ownerId: owner?.id })
 
   const [confirmTradeNo, setConfirmTradeNo] = useState<string | null>(null)
   const { copyToClipboard, copiedText } = useCopyToClipboard({ notify: false })
 
   const totalPages = Math.ceil(total / pageSize)
+  const loaded = !loading && !isError
 
   const handleConfirmComplete = async () => {
     if (confirmTradeNo) {
@@ -181,7 +187,14 @@ export function BillingHistoryDialog({
                 )}
               </div>
             )}
-            {!loading && records.length === 0 && (
+            {!loading && isError && (
+              <ErrorState
+                className='min-h-40'
+                title={t('Failed to load billing history')}
+                onRetry={() => void refresh()}
+              />
+            )}
+            {loaded && records.length === 0 && (
               <div className='text-muted-foreground flex min-h-40 flex-col items-center justify-center py-10 text-center'>
                 <p className='text-sm font-medium'>
                   {t('No billing records found')}
@@ -193,10 +206,13 @@ export function BillingHistoryDialog({
                 </p>
               </div>
             )}
-            {!loading && records.length > 0 && (
+            {loaded && records.length > 0 && (
               <div className='space-y-3'>
                 {records.map((record) => {
                   const statusConfig = getStatusConfig(record.status)
+                  const isVibe = record.payment_method === PAYMENT_TYPES.VIBE
+                  const showOfficialPrice =
+                    owner && record.payment_method === 'alipay_official'
                   return (
                     <div
                       key={record.id}
@@ -244,10 +260,19 @@ export function BillingHistoryDialog({
                             {getPaymentMethodName(record.payment_method, t)}
                           </div>
                         </div>
-                        {/* The legacy display amount is not the official Alipay order price; show the frozen CNY price once. */}
-                        {!(
-                          owner && record.payment_method === 'alipay_official'
-                        ) && (
+                        {/* 一次核销可跨多笔购买，不能把兑换额度或兼容零值展示成实际付款。 */}
+                        {isVibe && (
+                          <div className='space-y-1'>
+                            <Label className='text-muted-foreground text-xs'>
+                              {t('Amount credited')}
+                            </Label>
+                            <div className='text-sm font-semibold'>
+                              {formatRechargeAmount(record.credit_quota)}
+                            </div>
+                          </div>
+                        )}
+                        {/* 官方支付宝查单只显示冻结的人民币订单价，不重复显示旧换算金额。 */}
+                        {!isVibe && !showOfficialPrice && (
                           <div className='space-y-1'>
                             <Label className='text-muted-foreground text-xs'>
                               {t('Amount')}
@@ -261,21 +286,22 @@ export function BillingHistoryDialog({
                             </div>
                           </div>
                         )}
-                        <div className='space-y-1'>
-                          <Label className='text-muted-foreground text-xs'>
-                            {t('Payment')}
-                          </Label>
-                          <div className='text-sm font-semibold text-red-600'>
-                            {owner &&
-                            record.payment_method === 'alipay_official'
-                              ? `¥${record.money.toFixed(2)}`
-                              : formatNumber(record.money)}
+                        {!isVibe && (
+                          <div className='space-y-1'>
+                            <Label className='text-muted-foreground text-xs'>
+                              {t('Payment')}
+                            </Label>
+                            <div className='text-sm font-semibold text-red-600'>
+                              {showOfficialPrice
+                                ? `¥${record.money.toFixed(2)}`
+                                : formatNumber(record.money)}
+                            </div>
                           </div>
-                        </div>
+                        )}
                       </div>
 
                       {/* Admin Actions */}
-                      {isAdmin && record.status === 'pending' && (
+                      {isAdmin && !isVibe && record.status === 'pending' && (
                         <div className='mt-4 flex justify-end'>
                           <Button
                             size='sm'
@@ -295,7 +321,7 @@ export function BillingHistoryDialog({
           </div>
 
           {/* Pagination */}
-          {!loading && records.length > 0 && (
+          {loaded && records.length > 0 && (
             <div className='flex flex-col items-center gap-3 border-t pt-4 sm:flex-row sm:items-center sm:justify-between'>
               <div className='text-muted-foreground text-xs sm:text-sm'>
                 {t('Showing')} {(page - 1) * pageSize + 1}-

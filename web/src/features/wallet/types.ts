@@ -265,8 +265,10 @@ export interface TopupRecord {
   user_id: number
   /** Topup amount (quota) */
   amount: number
-  /** Payment amount (actual money paid) */
+  /** 仅支付订单有价格，不能将积分核销的兼容零值当作实付。 */
   money: number
+  /** 积分兑换实际入账的原始钱包额度，不是人民币分。 */
+  credit_quota?: number
   /** Trade/order number */
   trade_no: string
   /** Payment method type */

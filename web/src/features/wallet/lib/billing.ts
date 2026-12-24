@@ -17,8 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { StatusBadgeProps } from '@/components/status-badge'
+import { getCurrencyDisplay } from '@/lib/currency'
 import { formatTimestampToDate } from '@/lib/format'
 
+import { PAYMENT_TYPES } from '../constants'
 import type { TopupStatus } from '../types'
 
 // ============================================================================
@@ -67,11 +69,29 @@ export function getStatusConfig(status: TopupStatus): StatusConfig {
  * Payment method display names
  */
 export const PAYMENT_METHOD_NAMES: Record<string, string> = {
+  [PAYMENT_TYPES.VIBE]: 'Vibe Pay points',
   stripe: 'Stripe',
   alipay: 'Alipay',
   alipay_official: 'Alipay',
   wxpay: 'WeChat Pay',
   waffo: 'Waffo',
+}
+
+/**
+ * 以零售钱包的人民币单位显示已记录金额，沿用充值总览的 2 到 6 位小数，不再套用当前支付汇率。
+ * @param value 账本额度或支付凭证的分值；缺失时不能展示为零元。
+ * @param unit 一元对应的原始单位数，钱包默认取站点配置，实付分值必须传 100。
+ * @return 与充值总览一致的金额或缺失占位符。
+ */
+export function formatRechargeAmount(
+  value: number | undefined,
+  unit: number = getCurrencyDisplay().config.quotaPerUnit
+): string {
+  if (value == null || !(unit > 0)) return '—'
+  return `¥${(value / unit).toLocaleString('zh-CN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 6,
+  })}`
 }
 
 /**

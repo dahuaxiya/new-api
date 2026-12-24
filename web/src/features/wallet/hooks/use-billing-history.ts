@@ -16,13 +16,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import i18next from 'i18next'
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useCallback } from 'react'
 import { toast } from 'sonner'
 
 import { useIsAdmin } from '@/hooks/use-admin'
 import { useDebounce } from '@/hooks/use-debounce'
 import { handleServerError } from '@/lib/handle-server-error'
+import { createServerError } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   getUserBillingHistory,
@@ -30,13 +33,14 @@ import {
   completeOrder,
   isApiSuccess,
 } from '../api'
-import type { TopupRecord } from '../types'
 
 // ============================================================================
 // Billing History Hook
 // ============================================================================
 
 interface UseBillingHistoryOptions {
+  /** 弹窗关闭时不读取历史，重新打开时按当前筛选刷新。 */
+  open: boolean
   /** Set only for read-only orders of one managed account. */
   ownerId?: number
   /** Initial page number */
@@ -45,58 +49,59 @@ interface UseBillingHistoryOptions {
   initialPageSize?: number
 }
 
-export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
-  const { initialPage = 1, initialPageSize = 10 } = options
-  const { ownerId } = options
+/**
+ * 弹窗打开时读取当前页；管理指定用户的记录始终只读。
+ * @param options 弹窗状态、可选的目标账户和初始分页参数。
+ * @return 当前查询结果、加载状态及分页、搜索和订单操作。
+ */
+export function useBillingHistory(options: UseBillingHistoryOptions) {
+  const { initialPage = 1, initialPageSize = 10, ownerId } = options
+  const actor = useAuthStore((state) => state.auth.user?.id)
   const admin = useIsAdmin()
-  // A scoped order list is read-only, even for root. Never fall back to the global order list.
+  // 即便是站长，从指定用户进入时也只能查该用户，不能切换为全站查单或补单。
   const isAdmin = admin && ownerId === undefined
 
-  const [records, setRecords] = useState<TopupRecord[]>([])
-  const [total, setTotal] = useState(0)
   const [page, setPage] = useState(initialPage)
   const [pageSize, setPageSize] = useState(initialPageSize)
   const [keyword, setKeyword] = useState('')
   const debouncedKeyword = useDebounce(keyword)
-  const requestIdRef = useRef(0)
-  const [loading, setLoading] = useState(false)
   const [completing, setCompleting] = useState(false)
 
-  /**
-   * Fetch billing history
-   */
-  const fetchBillingHistory = useCallback(async () => {
-    const requestId = ++requestIdRef.current
-    setLoading(true)
-    try {
+  // 与钱包共用到账通知前缀，按操作者、目标账户和筛选条件隔离结果，防止旧请求覆盖新页面。
+  const { data, isFetching, isError, refetch } = useQuery({
+    queryKey: [
+      'retail-wallet-history',
+      actor,
+      'orders',
+      ownerId ?? (isAdmin ? 'all' : 'self'),
+      page,
+      pageSize,
+      debouncedKeyword,
+    ],
+    // 钱包页始终挂载弹窗；每次打开都重新查单，不能沿用进入钱包时的记录。
+    enabled: !!actor && options.open && keyword === debouncedKeyword,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+    meta: { errorToast: false },
+    queryFn: async () => {
       const response = isAdmin
         ? await getAllBillingHistory(page, pageSize, debouncedKeyword)
         : await getUserBillingHistory(page, pageSize, debouncedKeyword, ownerId)
-
-      if (requestId !== requestIdRef.current) return
-
-      if (isApiSuccess(response) && response.data) {
-        setRecords(response.data.items || [])
-        setTotal(response.data.total || 0)
-      } else {
-        handleServerError(response, i18next.t('Failed to load billing history'))
-        setRecords([])
-        setTotal(0)
+      if (!isApiSuccess(response) || !response.data) {
+        throw createServerError(
+          response,
+          i18next.t('Failed to load billing history')
+        )
       }
-    } catch (error) {
-      if (requestId !== requestIdRef.current) return
-      handleServerError(error, i18next.t('Failed to load billing history'))
-      setRecords([])
-      setTotal(0)
-    } finally {
-      if (requestId === requestIdRef.current) {
-        setLoading(false)
-      }
-    }
-  }, [debouncedKeyword, isAdmin, page, pageSize, ownerId])
+      return response.data
+    },
+  })
 
   /**
-   * Complete a pending order (admin only)
+   * 仅全站管理入口允许补单，补单结果与后续列表刷新结果独立。
+   * @param tradeNo 当前待处理支付订单号，不接受积分流水。
+   * @return 补单请求是否成功，刷新失败时只需重试查询。
    */
   const handleCompleteOrder = useCallback(
     async (tradeNo: string) => {
@@ -110,8 +115,7 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
         const response = await completeOrder({ trade_no: tradeNo })
         if (isApiSuccess(response)) {
           toast.success(i18next.t('Order completed successfully'))
-          // Refresh the list
-          await fetchBillingHistory()
+          await refetch()
           return true
         } else {
           handleServerError(response, i18next.t('Failed to complete order'))
@@ -124,7 +128,7 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
         setCompleting(false)
       }
     },
-    [isAdmin, fetchBillingHistory]
+    [isAdmin, refetch]
   )
 
   /**
@@ -142,35 +146,26 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
     setPage(1) // Reset to first page when changing page size
   }, [])
 
-  /**
-   * Search by keyword
-   */
+  /** 从第一页查询新的订单号，输入稳定后才请求，避免用旧关键词加载新页。 */
   const handleSearch = useCallback((newKeyword: string) => {
-    requestIdRef.current += 1
     setKeyword(newKeyword)
-    setPage(1) // Reset to first page when searching
+    setPage(1)
   }, [])
 
-  // Fetch data after the search draft has settled.
-  useEffect(() => {
-    if (keyword !== debouncedKeyword) return
-
-    fetchBillingHistory()
-  }, [debouncedKeyword, fetchBillingHistory, keyword])
-
   return {
-    records,
-    total,
+    records: data?.items ?? [],
+    total: data?.total ?? 0,
     page,
     pageSize,
     keyword,
-    loading,
+    loading: isFetching || keyword !== debouncedKeyword,
+    isError,
     completing,
     isAdmin,
     handlePageChange,
     handlePageSizeChange,
     handleSearch,
     handleCompleteOrder,
-    refresh: fetchBillingHistory,
+    refresh: refetch,
   }
 }
