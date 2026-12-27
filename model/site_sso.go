@@ -70,6 +70,63 @@ func SiteSSOSubject(issuer string, userID int) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// SiteSSOEmailSubject 只读取当前有效的本站绑定；无绑定的本地用户不应触发跨站查询。
+func SiteSSOEmailSubject(userID int) (string, error) {
+	var claim ExternalIdentityClaim
+	err := DB.Select("subject").Where("provider = ? AND user_id = ?", SiteSSOProvider, userID).Take(&claim).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	return claim.Subject, err
+}
+
+// siteSSOIssuedProvider 将源站签发记录与消费站登录绑定隔离，客户端更换后不可继承旧记录。
+func siteSSOIssuedProvider(clientID string) string {
+	sum := sha256.Sum256([]byte(clientID))
+	return "issued:" + hex.EncodeToString(sum[:12])
+}
+
+// initializeSiteSSOIssuedClaims 从已成功换码的历史登录补齐源站索引。仅保留身份关联，
+// 不复制邮箱、不延长会话；首次升级后即使临时授权清理，也能按原绑定查询。
+func initializeSiteSSOIssuedClaims() error {
+	cfg := common.SiteSSO()
+	if cfg == nil || cfg.Consumer {
+		return nil
+	}
+	provider := siteSSOIssuedProvider(cfg.ClientID)
+	granted := DB.Model(&AuthFlow{}).Select("user_id").
+		Where("provider = ? AND purpose IN ? AND intent = ? AND consumed_at IS NOT NULL",
+			cfg.ClientID, []string{siteSSOGrantPurpose, SiteSSOCodePurpose}, AuthFlowIntentLogin)
+	indexed := DB.Model(&ExternalIdentityClaim{}).Select("user_id").Where("provider = ?", provider)
+	var ids []int
+	if err := DB.Model(&User{}).Where("id IN (?) AND id NOT IN (?)", granted, indexed).Pluck("id", &ids).Error; err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := ClaimExternalIdentityWithTx(DB, provider, SiteSSOSubject(cfg.IssuerID, id), id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SiteSSOEmailForClient 仅返回该客户端确实完成过统一登录的账号邮箱，源账号或索引删除后拒绝读取。
+func SiteSSOEmailForClient(issuer, clientID, subject string) (string, error) {
+	if issuer == "" || clientID == "" || len(subject) != sha256.Size*2 {
+		return "", ErrAuthFlowInvalid
+	}
+	owner := DB.Model(&ExternalIdentityClaim{}).Select("user_id").
+		Where("provider = ? AND subject = ?", siteSSOIssuedProvider(clientID), subject)
+	var user User
+	if err := DB.Select("id", "email").Where("id IN (?)", owner).Take(&user).Error; err != nil {
+		return "", err
+	}
+	if SiteSSOSubject(issuer, user.Id) != subject {
+		return "", ErrAuthFlowInvalid
+	}
+	return user.Email, nil
+}
+
 // ResolveSiteSSOUser 原子创建零余额普通账户；已声明的映射永远不按用户名或邮箱重绑。
 // @param issuer 已校验的身份源。
 // @param subjectID 身份源返回的用户 ID。
@@ -161,6 +218,13 @@ func ExchangeSiteSSOCode(code, clientID, verifier string) (*AuthFlow, *SiteSSOGr
 		if flow.Intent == AuthFlowIntentLogin && !grant.Verified {
 			// 同一不可复用的 ID 原子转为长期授权。哈希只为识别重放而留存，验证操作不生成长期登录。
 			updates["purpose"] = siteSSOGrantPurpose
+			// 仅已验证的登录换码可建立来源索引。与换码一同提交，失败或仅二次验证不建立关系。
+			if cfg := common.SiteSSO(); cfg != nil && !cfg.Consumer && cfg.ClientID == clientID {
+				id := grant.Identity.UserID
+				if err := ClaimExternalIdentityWithTx(tx, siteSSOIssuedProvider(clientID), SiteSSOSubject(cfg.IssuerID, id), id); err != nil {
+					return err
+				}
+			}
 		}
 		return tx.Model(&flow).Updates(updates).Error
 	})

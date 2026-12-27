@@ -50,8 +50,14 @@ var buildFS embed.FS
 //go:embed web/dist/index.html
 var indexPage []byte
 
-// main 初始化服务并等待退出信号；本地预览可限定监听地址，退出时等待在途请求结束。
+// main 邮箱查询进程必须在常规初始化前分流，避免触发托管站迁移和单例任务。常规启动时初始化服务并等待退出信号；本地预览可限定监听地址，退出时等待在途请求结束。
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "site-sso-email" {
+		if err := serveIssuerEmail(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "plugin" {
 		os.Exit(jsplugin.RunCLI(os.Args[2:], os.Stdout, os.Stderr))
 	}

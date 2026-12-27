@@ -149,25 +149,50 @@ export function UsersMutateDrawer({
     defaultValues: USER_FORM_DEFAULT_VALUES,
   })
 
-  // Load existing data when updating
+  // 以操作者和目标 ID 隔离详情，防止快速切换时较晚返回的邮箱显示在另一人的抽屉。
+  // 关闭后释放详情；编辑期间不因窗口重新聚焦而覆盖未保存的内容。
+  const targetId = open ? currentRow?.id : undefined
+  const {
+    data: bindings,
+    error: detailError,
+    refetch: loadDetail,
+  } = useQuery({
+    queryKey: ['user-drawer-detail', currentUser?.id, targetId],
+    enabled: targetId !== undefined,
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    queryFn: async () => {
+      if (targetId === undefined) throw new Error(t('Failed to load'))
+      const result = requireServerSuccess(await getUser(targetId))
+      if (result.data?.id !== targetId) {
+        throw new Error(t('Failed to load'))
+      }
+      return result.data
+    },
+  })
+
   useEffect(() => {
-    if (open && isUpdate && currentRow) {
-      // For update, fetch fresh data
-      getUser(currentRow.id)
-        .then((result) => {
-          if (result.success && result.data) {
-            loadedPermissions.current = result.data.admin_permissions
-            form.reset(transformUserToFormDefaults(result.data))
-          } else {
-            handleServerError(result, t('Failed to load'))
-          }
-        })
-        .catch((error) => handleServerError(error, t('Failed to load')))
-    } else if (open && !isUpdate) {
-      // For create, reset to defaults
-      form.reset(USER_FORM_DEFAULT_VALUES)
-    }
-  }, [open, isUpdate, currentRow, form, t])
+    if (!open) return
+    loadedPermissions.current = bindings?.admin_permissions
+    form.reset(
+      bindings
+        ? transformUserToFormDefaults(bindings)
+        : USER_FORM_DEFAULT_VALUES
+    )
+  }, [open, bindings, form])
+
+  // 身份源邮箱仅用于展示，不写入表单或本站可解绑的 email 字段。
+  const issuerEmail = bindings?.issuer_email
+  let email = t('Loading...')
+  if (detailError || issuerEmail === null) {
+    email = t('Unavailable')
+  } else if (issuerEmail !== undefined) {
+    email = issuerEmail || t('Not bound')
+  } else if (bindings) {
+    email = bindings.email || '-'
+  }
 
   const { meta: currencyMeta } = getCurrencyDisplay()
   const currencyLabel = getCurrencyLabel()
@@ -275,18 +300,10 @@ export function UsersMutateDrawer({
     }
   }
 
+  /** 余额变更后同步更新抽屉和列表。 */
   const refreshUserData = async () => {
-    if (!currentRow) return
-    try {
-      const result = requireServerSuccess(await getUser(currentRow.id))
-      if (result.success && result.data) {
-        loadedPermissions.current = result.data.admin_permissions
-        form.reset(transformUserToFormDefaults(result.data))
-      }
-      triggerRefresh()
-    } catch (error) {
-      handleServerError(error, t('Failed to load'))
-    }
+    await loadDetail()
+    triggerRefresh()
   }
 
   return (
@@ -626,12 +643,19 @@ export function UsersMutateDrawer({
                     <div className='flex flex-col gap-3'>
                       {BINDING_FIELDS.map(({ key, label }) => (
                         <div key={key}>
-                          <Label className='text-muted-foreground text-xs'>
+                          <Label
+                            htmlFor={`binding-${key}`}
+                            className='text-muted-foreground text-xs'
+                          >
                             {t(label)}
+                            {key === 'email' &&
+                              issuerEmail !== undefined &&
+                              ` · ${t('Unified account')}`}
                           </Label>
                           <Input
+                            id={`binding-${key}`}
                             value={
-                              (currentRow?.[key as keyof User] as string) || '-'
+                              key === 'email' ? email : bindings?.[key] || '-'
                             }
                             disabled
                             className='mt-1'
@@ -648,7 +672,11 @@ export function UsersMutateDrawer({
             <SheetClose render={<Button variant='outline' />}>
               {t('Close')}
             </SheetClose>
-            <Button form='user-form' type='submit' disabled={isSubmitting}>
+            <Button
+              form='user-form'
+              type='submit'
+              disabled={isSubmitting || (isUpdate && !bindings)}
+            >
               {isSubmitting ? t('Saving...') : t('Save profile changes')}
             </Button>
           </SheetFooter>

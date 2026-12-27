@@ -144,12 +144,29 @@ func SiteSSOAuthorize(c *gin.Context) {
 }
 
 // SiteSSOBackchannel 仅允许固定消费站客户端调用，返回最小身份信息；不接受前端 bearer token。
-// @param c exchange/session 路由；客户端密钥仅从 Basic 认证读取。
+// @param c 站间后通道路由；客户端密钥仅从 Basic 认证读取。
 func SiteSSOBackchannel(c *gin.Context) {
 	cfg := common.SiteSSO()
 	client, secret, ok := c.Request.BasicAuth()
 	if cfg == nil || cfg.Consumer || !ok || subtle.ConstantTimeCompare([]byte(client), []byte(cfg.ClientID)) != 1 || subtle.ConstantTimeCompare([]byte(secret), []byte(cfg.ClientSecret)) != 1 {
 		c.AbortWithStatus(http.StatusUnauthorized)
+		return
+	}
+	if c.Param("action") == "email" {
+		setAuthNoStore(c)
+		var query struct {
+			Subject string `json:"subject"`
+		}
+		if common.DecodeJson(c.Request.Body, &query) != nil {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+		email, err := model.SiteSSOEmailForClient(cfg.IssuerID, cfg.ClientID, query.Subject)
+		if err != nil {
+			c.AbortWithStatus(http.StatusServiceUnavailable)
+			return
+		}
+		c.JSON(http.StatusOK, service.SiteSSOEmailReport{Issuer: cfg.IssuerID, Audience: cfg.ClientID, Subject: query.Subject, Email: &email})
 		return
 	}
 	if c.Param("action") == "grant-status" {

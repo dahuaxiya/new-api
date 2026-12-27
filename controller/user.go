@@ -424,6 +424,7 @@ func canManageTargetRole(myRole int, targetRole int) bool {
 	return myRole == common.RoleRootUser || myRole > targetRole
 }
 
+// GetUser 仅在操作者可管理目标账号时读取绑定详情，统一账号邮箱不进入列表和本地凭据。
 func GetUser(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -441,10 +442,19 @@ func GetUser(c *gin.Context) {
 		return
 	}
 	user.AdminPermissions = authz.Capabilities(user.Id, user.Role)
+	setAuthNoStore(c)
+	var detail any = user
+	if email, linked := service.AdminSiteSSOEmail(c.Request.Context(), user.Id); linked {
+		// 保留本站 email 的解绑语义。显式 null 告知抽屉本次未能确认源站邮箱。
+		detail = struct {
+			*model.User
+			IssuerEmail *string `json:"issuer_email"`
+		}{user, email}
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
-		"data":    user,
+		"data":    detail,
 	})
 	return
 }

@@ -42,10 +42,13 @@ export const userSchema = z.object({
   display_name: z.string(),
   password: z.string().optional(),
   github_id: z.string().optional(),
+  discord_id: z.string().optional(),
   oidc_id: z.string().optional(),
   wechat_id: z.string().optional(),
   telegram_id: z.string().optional(),
   email: z.string().optional(),
+  // 仅管理员详情返回。缺省表示本地账号，null 表示身份源查询失败，空串表示未绑定。
+  issuer_email: z.string().nullable().optional(),
   quota: z.number(),
   used_quota: z.number(),
   request_count: z.number(),

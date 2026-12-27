@@ -25,6 +25,44 @@ type SiteSSOAssertion struct {
 
 var siteSSOHTTPClient = &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 
+// SiteSSOEmailReport 只用于管理员查看，不能作为登录声明或本地解绑凭据。
+type SiteSSOEmailReport struct {
+	Issuer   string  `json:"issuer"`
+	Audience string  `json:"audience"`
+	Subject  string  `json:"subject"`
+	Email    *string `json:"email"`
+}
+
+// AdminSiteSSOEmail 在管理员权限检查后按本站身份声明读源站邮箱。
+// 返回值依次为邮箱和是否应展示统一账号字段；nil 表示查询失败，空字符串才表示未绑定。
+func AdminSiteSSOEmail(ctx context.Context, userID int) (*string, bool) {
+	cfg := common.SiteSSO()
+	if cfg == nil || !cfg.Consumer {
+		return nil, false
+	}
+	subject, err := model.SiteSSOEmailSubject(userID)
+	if err != nil {
+		return nil, true
+	}
+	if subject == "" {
+		return nil, false
+	}
+	// 身份源不可用时仍需允许管理员查看本站资料，不让可选字段阻塞整个抽屉。
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	resp, err := postSiteSSO(ctx, cfg, "email", map[string]string{"subject": subject})
+	if err != nil {
+		return nil, true
+	}
+	defer resp.Body.Close()
+	var report SiteSSOEmailReport
+	if resp.StatusCode != http.StatusOK || common.DecodeJson(io.LimitReader(resp.Body, 4096), &report) != nil ||
+		report.Issuer != cfg.IssuerID || report.Audience != cfg.ClientID || report.Subject != subject {
+		return nil, true
+	}
+	return report.Email, true
+}
+
 // RequestSiteSSO 只请求运维固定的身份源；禁止跟随重定向，避免客户端凭据发给其他主机。
 // @param ctx 请求取消上下文。
 // @param action 固定的 exchange 或 session 操作。

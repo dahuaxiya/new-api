@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -43,7 +43,12 @@ const label = "View other accounts' audit logs"
 const description =
   'View audit records from user and admin roles. Root records are always excluded.'
 
-function renderPermissions(viewerRole: number, allowed?: boolean) {
+/** 列表行不含绑定详情，模拟管理员打开抽屉后按用户 ID 读取。 */
+function renderPermissions(
+  viewerRole: number,
+  allowed?: boolean,
+  detail: { email?: string; issuer_email?: string | null } = {}
+) {
   useAuthStore
     .getState()
     .auth.setUser({ id: 1, username: 'operator', role: viewerRole })
@@ -112,6 +117,7 @@ function renderPermissions(viewerRole: number, allowed?: boolean) {
         success: true,
         data: {
           ...target,
+          ...detail,
           admin_permissions:
             allowed === undefined ? {} : { audit: { read: allowed } },
         },
@@ -139,6 +145,75 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   useAuthStore.getState().auth.reset()
+})
+
+it.each([
+  [{ issuer_email: 'linked@example.org' }, 'linked@example.org'],
+  [{ issuer_email: '' }, 'Not bound'],
+  [{ issuer_email: null }, 'Unavailable'],
+  [{ email: 'local@example.org' }, 'local@example.org'],
+] as const)(
+  'shows the read-only detail email for %j',
+  async (detail, value) => {
+    renderPermissions(100, undefined, detail)
+    await screen.findByDisplayValue('Managed admin')
+    expect(screen.getByRole('textbox', { name: /Email/ })).toHaveValue(value)
+    expect(screen.getByDisplayValue(value)).toBeDisabled()
+  }
+)
+
+it('ignores a late email response after switching users', async () => {
+  const next = { ...target, id: 3, display_name: 'Next user' }
+  let releaseFirst!: () => void
+  const first = new Promise<void>((resolve) => {
+    releaseFirst = resolve
+  })
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/2') {
+      await first
+      return {
+        data: {
+          success: true,
+          data: { ...target, issuer_email: 'old@example.org' },
+        },
+      }
+    }
+    if (url === '/api/user/3') {
+      return {
+        data: {
+          success: true,
+          data: { ...next, issuer_email: 'new@example.org' },
+        },
+      }
+    }
+    return { data: { success: true, data: [] } }
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  const drawer = (row: User) => (
+    <QueryClientProvider client={client}>
+      <UsersProvider>
+        <UsersMutateDrawer
+          open
+          onOpenChange={() => undefined}
+          currentRow={row}
+        />
+      </UsersProvider>
+    </QueryClientProvider>
+  )
+  const view = render(drawer(target))
+  expect(screen.getByRole('textbox', { name: 'Email' })).toHaveValue(
+    'Loading...'
+  )
+  expect(
+    screen.getByRole('button', { name: 'Save profile changes' })
+  ).toBeDisabled()
+  view.rerender(drawer(next))
+  await screen.findByDisplayValue('new@example.org')
+  await act(async () => releaseFirst())
+  expect(screen.getByDisplayValue('new@example.org')).toBeDisabled()
+  expect(screen.queryByDisplayValue('old@example.org')).not.toBeInTheDocument()
 })
 
 it.each([undefined, true])(

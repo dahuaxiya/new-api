@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -79,6 +80,87 @@ func setupManageUserTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
 	t.Logf("database: %s %s, separate log database: %v", dialect, version, logDB != db)
 	return db
+}
+
+// TestAdminUserIssuerEmail 验证先鉴权再查身份源，失败只降级只读字段，不改变本站绑定。
+func TestAdminUserIssuerEmail(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.ExternalIdentityClaim{}))
+	const issuer = "urn:accounts"
+	const client = "retail"
+	secret := strings.Repeat("s", 32)
+	t.Setenv("SITE_SSO_CLIENT_ID", client)
+	t.Setenv("SITE_SSO_CLIENT_SECRET", secret)
+	t.Setenv("SITE_SSO_ISSUER_ID", issuer)
+	t.Setenv("SITE_MODE", "retail")
+	target, err := model.ResolveSiteSSOUser(issuer, 42, "example")
+	require.NoError(t, err)
+	subject := model.SiteSSOSubject(issuer, 42)
+	var hits atomic.Int32
+	var mode atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		id, key, ok := r.BasicAuth()
+		assert.True(t, ok && id == client && key == secret)
+		assert.Equal(t, "/api/site-sso/email", r.URL.Path)
+		var req map[string]string
+		assert.NoError(t, common.DecodeJson(r.Body, &req))
+		assert.Equal(t, map[string]string{"subject": subject}, req)
+		email := "unified@example.org"
+		report := service.SiteSSOEmailReport{Issuer: issuer, Audience: client, Subject: subject, Email: &email}
+		switch mode.Load() {
+		case 1:
+			report.Subject = model.SiteSSOSubject(issuer, 43)
+		case 2:
+			report.Issuer = "wrong"
+		case 3:
+			report.Audience = "wrong"
+		case 4:
+			http.Error(w, "offline", http.StatusServiceUnavailable)
+			return
+		case 5:
+			email = ""
+		}
+		body, err := common.Marshal(report)
+		assert.NoError(t, err)
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+	t.Setenv("SITE_SSO_ISSUER_URL", server.URL)
+	read := func(role int) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+		c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(target.Id)}}
+		c.Set("role", role)
+		GetUser(c)
+		return w
+	}
+	require.Contains(t, read(target.Role).Body.String(), `"success":false`)
+	require.Zero(t, hits.Load())
+	w := read(common.RoleAdminUser)
+	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	require.Contains(t, w.Body.String(), `"issuer_email":"unified@example.org"`)
+	require.Contains(t, w.Body.String(), `"email":""`)
+	for _, n := range []int32{1, 2, 3, 4} {
+		mode.Store(n)
+		result := read(common.RoleRootUser).Body.String()
+		require.Contains(t, result, `"issuer_email":null`)
+		require.NotContains(t, result, "unified@example.org")
+	}
+	mode.Store(5)
+	require.Contains(t, read(common.RoleRootUser).Body.String(), `"issuer_email":""`)
+	require.NoError(t, model.ReleaseExternalIdentityWithTx(db, model.SiteSSOProvider, target.Id))
+	require.NotContains(t, read(common.RoleRootUser).Body.String(), "issuer_email")
+	require.EqualValues(t, 6, hits.Load())
+
+	t.Setenv("SITE_MODE", "hosting")
+	w = httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	c.Params = gin.Params{{Key: "action", Value: "email"}}
+	SiteSSOBackchannel(c)
+	require.Equal(t, http.StatusUnauthorized, w.Code)
 }
 
 func performManageUserRequest(t *testing.T, body string) *httptest.ResponseRecorder {
