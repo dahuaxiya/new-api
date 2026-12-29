@@ -16,10 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useMemo, useRef } from 'react'
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
+
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
+import { useModelDragSelection } from '@/hooks/use-model-drag-selection'
+
 import {
   useChannelModelDiscovery,
   type ChannelModelDiscoveryRequest,
@@ -34,7 +37,10 @@ function modelNames(value: string) {
     .filter(Boolean)
 }
 
-/** Preview this supply credential and edit only its draft; the parent confirms the eventual save. */
+/** 仅编辑当前供货分组的草稿，拖选与手动输入都不直接发布。
+ * @param props 当前供货来源及草稿，跟随模式或保存期间禁止手动选择。
+ * @return 发现模型、连续勾选与手动录入控件。
+ */
 export function RetailSupplyModelPicker(props: {
   channel: RetailBindingChannel
   draftKey: string
@@ -76,39 +82,13 @@ export function RetailSupplyModelPicker(props: {
     ]),
   ].sort()
   const locked = props.disabled || props.following
-  const gesture = useRef<{
-    checked: boolean
-    last: number
-    values: Set<string>
-  } | null>(null)
-  useEffect(() => {
-    // Release outside the list or a window switch must not leave the next hover painting.
-    const stop = () => {
-      gesture.current = null
-    }
-    window.addEventListener('mouseup', stop)
-    window.addEventListener('blur', stop)
-    return () => {
-      stop()
-      window.removeEventListener('mouseup', stop)
-      window.removeEventListener('blur', stop)
-    }
-  }, [request, locked])
-
-  /** Fill skipped rows during fast motion. Retracing applies the same value until mouseup. */
-  function paint(index: number) {
-    const drag = gesture.current
-    if (!drag || locked) return
-    for (const name of candidates.slice(
-      Math.min(index, drag.last),
-      Math.max(index, drag.last) + 1
-    )) {
-      if (drag.checked) drag.values.add(name)
-      else drag.values.delete(name)
-    }
-    drag.last = index
-    props.onChange([...drag.values].join(','))
-  }
+  const dragRow = useModelDragSelection({
+    names: candidates,
+    selected,
+    disabled: locked,
+    scope: request,
+    onChange: (names) => props.onChange(names.join(',')),
+  })
   return (
     <fieldset className='space-y-2'>
       <legend className='text-sm font-medium'>{props.label}</legend>
@@ -154,24 +134,10 @@ export function RetailSupplyModelPicker(props: {
               role='checkbox'
               aria-checked={selected.has(name)}
               disabled={locked}
-              className='hover:bg-muted focus-visible:bg-muted flex w-full select-none items-center gap-2 rounded px-2 py-1 text-start text-sm disabled:opacity-60'
-              onMouseDown={(event) => {
-                if (event.button !== 0 || locked) return
-                event.preventDefault()
-                event.currentTarget.focus({ preventScroll: true })
-                gesture.current = {
-                  checked: !selected.has(name),
-                  last: index,
-                  values: new Set(selected),
-                }
-                paint(index)
-              }}
-              onMouseEnter={(event) => {
-                if (event.buttons === 1) paint(index)
-              }}
-              onClick={(event) => {
-                // A physical mouse click was already applied on press. Keyboard and AT clicks have zero detail.
-                if (event.detail !== 0) return
+              className='hover:bg-muted focus-visible:bg-muted flex w-full items-center gap-2 rounded px-2 py-1 text-start text-sm select-none disabled:opacity-60'
+              {...dragRow(index)}
+              onClick={() => {
+                // 鼠标已由拖选处理，键盘和辅助技术仍可通过原生按钮切换单项。
                 const next = new Set(selected)
                 if (next.has(name)) next.delete(name)
                 else next.add(name)

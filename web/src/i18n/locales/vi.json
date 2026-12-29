@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Live model tests": "Kiểm tra mô hình trực tiếp",
+    "Each test uses your balance at the current group price.": "Mỗi lần kiểm tra trừ vào số dư theo giá hiện tại của nhóm.",
+    "Choose models": "Chọn mô hình",
+    "Concurrent tests per user": "Số kiểm tra đồng thời mỗi người dùng",
+    "Active concurrency: {{limit}}": "Số kiểm tra đồng thời: {{limit}}",
+    "Processed: {{done}} / {{total}}": "Đã xử lý: {{done}} / {{total}}",
+    "Not tested: insufficient balance or budget": "Chưa kiểm tra: không đủ số dư hoặc ngân sách",
+    "Not tested: group concurrency limit reached": "Chưa kiểm tra: đã đạt giới hạn kiểm tra đồng thời của nhóm",
+    "Confirm and test": "Xác nhận kiểm tra có phí",
+    "First tier: input / output per million tokens. Up to 512 output tokens per test. Actual charges depend on usage.": "Bậc đầu: giá đầu vào / đầu ra trên một triệu token. Tối đa 512 token đầu ra mỗi lần kiểm tra. Tính phí theo mức dùng thực tế.",
     "Model list unavailable or incomplete": "Model list unavailable or incomplete",
     "Could not fetch supplier prices": "Could not fetch supplier prices",
     "Price table could not be parsed": "Price table could not be parsed",

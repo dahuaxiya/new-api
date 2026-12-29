@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Live model tests": "实时模型探测",
+    "Each test uses your balance at the current group price.": "按分组当前价格从你的余额扣费，确认后才会发送请求。",
+    "Choose models": "选择模型",
+    "Concurrent tests per user": "每位用户的探测并发数",
+    "Active concurrency: {{limit}}": "当前并发：{{limit}}",
+    "Processed: {{done}} / {{total}}": "已处理 {{done}} / {{total}}",
+    "Not tested: insufficient balance or budget": "未探测：余额或预算不足",
+    "Not tested: group concurrency limit reached": "未探测：该组并发已满",
+    "Confirm and test": "确认付费探测",
+    "First tier: input / output per million tokens. Up to 512 output tokens per test. Actual charges depend on usage.": "以下为首档输入 / 输出单价（元 / 百万 tokens）。每次请求最多设置 512 个输出 tokens，按实际用量结算。",
     "Model list unavailable or incomplete": "模型列表获取失败或不完整",
     "Could not fetch supplier prices": "供货价格获取失败",
     "Price table could not be parsed": "价格表解析失败",

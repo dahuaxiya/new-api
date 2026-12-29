@@ -118,6 +118,8 @@ func TestRetailPricingSessionRoutes(t *testing.T) {
 		"PUT /api/retail/admin/pricing/official-threshold",
 		"PUT /api/retail/admin/pricing/model-price",
 		"PUT /api/retail/admin/pricing/model-listing",
+		"PUT /api/retail/admin/pricing/probe-concurrency",
+		"POST /api/retail/studio/probe",
 	} {
 		require.True(t, registered[key], key)
 		rule, ok := middleware.AccessTokenRouteRule(key)

@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -26,14 +26,13 @@ import {
 import { refreshRetailCatalogs } from '@/features/channels/retail-catalog-cache'
 import {
   saveModelListing,
-  testGroupTextModel,
+  saveProbeConcurrency,
   type RetailPriceBook,
 } from '@/features/channels/retail-pricing-api'
+import { useModelProbes } from '@/features/model-availability/use-model-probes'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
-import { getServerErrorMessage } from '@/lib/server-error-message'
 
-import { classifyModelTestError } from './model-test-result'
 import type { QuoteCoverage } from './quote-coverage'
 
 type Props = {
@@ -43,10 +42,6 @@ type Props = {
   coverage?: QuoteCoverage
 }
 type Action = 'withdraw' | 'relist' | 'test' | 'testAll' | 'withdrawUnavailable'
-type Result = {
-  status: 'running' | 'success' | 'empty' | 'unavailable' | 'failed'
-  error?: string
-}
 
 /** 按需加载当前组的模型清单，避免在分组表中为所有商品创建复选框和测试状态。 */
 export function GroupModelDialog(props: Props) {
@@ -78,7 +73,10 @@ export function GroupModelDialog(props: Props) {
   )
 }
 
-/** 以公开名聚合多条线路；上游别名只用于检索和核对，不能作为保存或测试的目标。 */
+/** 以公开名聚合多条线路；上游别名只用于检索和核对，不能作为保存或测试的目标。
+ * @param props 同版商品、模型报价和缺价信息，版号变化后需要重新挂载。
+ * @return 分组的模型选择、探测调度设置和上下架操作。
+ */
 function ModelList({ product, prices, version, coverage }: Props) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -86,16 +84,25 @@ function ModelList({ product, prices, version, coverage }: Props) {
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<string[]>([])
   const [review, setReview] = useState<{ action: Action; ids: string[] }>()
-  const [results, setResults] = useState(new Map<string, Result>())
-  const [testTotal, setTestTotal] = useState(0)
-  const [testing, setTesting] = useState(false)
-  const stopped = useRef(false)
-  useEffect(
-    () => () => {
-      stopped.current = true
-    },
-    []
+  const limit = product.probe_concurrency ?? 1
+  const [draft, setDraft] = useState(String(limit))
+  const valid = /^[1-9]\d*$/.test(draft) && Number(draft) <= 102
+  const { results, testing, completed, status, run, stop } = useModelProbes(
+    product.id,
+    limit
   )
+  const concurrency = useMutation({
+    mutationFn: saveProbeConcurrency,
+    retry: false,
+    onSuccess: async () => {
+      await Promise.all([
+        refreshRetailCatalogs(cache),
+        cache.invalidateQueries({ queryKey: ['retail-pricing'] }),
+      ])
+      toast.success(t('Update successful'))
+    },
+    onError: () => cache.invalidateQueries({ queryKey: ['retail-pricing'] }),
+  })
   const save = useMutation({
     mutationFn: saveModelListing,
     retry: false,
@@ -109,7 +116,7 @@ function ModelList({ product, prices, version, coverage }: Props) {
     },
     onError: () => cache.invalidateQueries({ queryKey: ['retail-pricing'] }),
   })
-  const busy = testing || save.isPending
+  const busy = testing || save.isPending || concurrency.isPending
   const off = new Set(product.withdrawn_models)
   const missing = new Map(coverage?.missing.map((item) => [item.id, item]))
   const limits = new Map(
@@ -141,9 +148,7 @@ function ModelList({ product, prices, version, coverage }: Props) {
   const unavailable = allTestable.filter(
     (id) => results.get(id)?.status === 'unavailable'
   )
-  const completed = [...results.values()].filter(
-    (result) => result.status !== 'running'
-  ).length
+  const testTotal = results.size
   const labels = {
     withdraw: t('Withdraw models'),
     relist: t('Relist models'),
@@ -151,50 +156,13 @@ function ModelList({ product, prices, version, coverage }: Props) {
     testAll: t('Test all listed text models'),
     withdrawUnavailable: t('Withdraw unavailable models'),
   }
-  const status = {
-    running: t('Testing...'),
-    success: t('Success'),
-    empty: t('Empty reply'),
-    unavailable: t('Model unavailable'),
-    failed: t('Test failed'),
-  }
-
-  /**
-   * 逐个发出一次付费请求。停止或关闭时只取消尚未提交的项目，不重放结果未知的请求。
-   * @param ids 用户在付费确认中核对过的公开模型名。
-   * @return 队列结束或停止后完成，不因单个型号失败中断整轮。
-   */
-  async function test(ids: string[]) {
-    stopped.current = false
-    setTesting(true)
-    setTestTotal(ids.length)
-    // 每次测试是独立的一轮。先清掉旧结果，停止后未执行的型号不能沿用历史失败下架。
-    setResults(new Map())
-    for (const id of ids) {
-      const limit = limits.get(id)
-      if (stopped.current || !limit) break
-      setResults((last) => new Map(last).set(id, { status: 'running' }))
-      let result: Result
-      try {
-        const ok = await testGroupTextModel(product.id, id, limit)
-        result = { status: ok ? 'success' : 'empty' }
-      } catch (error) {
-        result = {
-          status: classifyModelTestError(error),
-          error: getServerErrorMessage(error),
-        }
-      }
-      setResults((last) => new Map(last).set(id, result))
-    }
-    setTesting(false)
-  }
 
   /** 确认框仅提交列出的型号，混合选择不反转已有状态。 */
   function confirm() {
     if (!review || busy) return
     setReview(undefined)
     if (review.action === 'test' || review.action === 'testAll') {
-      void test(review.ids)
+      void run(review.ids)
       return
     }
     save.mutate({
@@ -207,6 +175,41 @@ function ModelList({ product, prices, version, coverage }: Props) {
   }
   return (
     <>
+      <div className='flex flex-wrap items-center gap-2 text-sm'>
+        <label className='flex items-center gap-2'>
+          {t('Concurrent tests per user')}
+          <Input
+            className='w-20'
+            type='number'
+            min={1}
+            max={102}
+            step={1}
+            value={draft}
+            aria-invalid={!valid}
+            disabled={busy}
+            onChange={(event) => setDraft(event.target.value)}
+          />
+        </label>
+        <Button
+          size='sm'
+          variant='outline'
+          disabled={busy || !valid || Number(draft) === limit}
+          onClick={() =>
+            concurrency.mutate({
+              expected_version: version,
+              product_id: product.id,
+              probe_concurrency: Number(draft),
+            })
+          }
+        >
+          {t('Save')}
+        </Button>
+        <span className='text-muted-foreground text-xs'>
+          {t('Active concurrency: {{limit}}', {
+            limit: formatNumber(limit, locale),
+          })}
+        </span>
+      </div>
       <div className='flex flex-wrap items-center gap-2'>
         <Input
           type='search'
@@ -277,13 +280,7 @@ function ModelList({ product, prices, version, coverage }: Props) {
           {labels.relist}
         </Button>
         {testing ? (
-          <Button
-            size='sm'
-            variant='outline'
-            onClick={() => {
-              stopped.current = true
-            }}
-          >
+          <Button size='sm' variant='outline' onClick={stop}>
             {t('Stop testing')}
           </Button>
         ) : (

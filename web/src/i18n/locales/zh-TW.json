@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Live model tests": "即時模型測試",
+    "Each test uses your balance at the current group price.": "按群組目前價格從你的餘額扣款，確認後才會傳送請求。",
+    "Choose models": "選擇模型",
+    "Concurrent tests per user": "每位使用者的並行測試數",
+    "Active concurrency: {{limit}}": "目前並行數：{{limit}}",
+    "Processed: {{done}} / {{total}}": "已處理 {{done}} / {{total}}",
+    "Not tested: insufficient balance or budget": "未測試：餘額或預算不足",
+    "Not tested: group concurrency limit reached": "未測試：此分組已達並行測試上限",
+    "Confirm and test": "確認付費測試",
+    "First tier: input / output per million tokens. Up to 512 output tokens per test. Actual charges depend on usage.": "以下為首階輸入 / 輸出單價（元 / 百萬 tokens）。每次請求最多設定 512 個輸出 tokens，依實際用量計費。",
     "Model list unavailable or incomplete": "Model list unavailable or incomplete",
     "Could not fetch supplier prices": "Could not fetch supplier prices",
     "Price table could not be parsed": "Price table could not be parsed",

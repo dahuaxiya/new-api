@@ -2,10 +2,12 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -14,6 +16,69 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+// TestStudioProbeAdmission 验证同组跨页限并发、低余额仅等待预扣释放、取消后不会再触发预扣。
+func TestStudioProbeAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		product := retailprice.Product{ID: "one", ProbeConcurrency: 2}
+		first, _ := gin.CreateTestContext(httptest.NewRecorder())
+		second, _ := gin.CreateTestContext(httptest.NewRecorder())
+		first.Set("id", 7)
+		second.Set("id", 7)
+		release := BeginStudioProbe(first, product)
+		require.NotNil(t, release)
+		// 单笔上限在钱包预扣之前就可能生效，不能把未发送的探测显示为模型故障。
+		first.Request = httptest.NewRequest("POST", "/api/retail/studio/probe", nil)
+		denied := retailRejection(first, "pricing", "initial_quote", retailprice.RequestBudget)
+		require.Equal(t, 403, denied.StatusCode)
+		require.Equal(t, "budget", first.Writer.Header().Get("X-Retail-Probe-Skipped"))
+		finish := BeginStudioProbe(second, product)
+		require.NotNil(t, finish)
+		defer finish()
+		other, _ := gin.CreateTestContext(httptest.NewRecorder())
+		other.Set("id", 7)
+		require.Nil(t, BeginStudioProbe(other, product))
+		freeGroup := BeginStudioProbe(other, retailprice.Product{ID: "two"})
+		require.NotNil(t, freeGroup)
+		freeGroup()
+		other.Set("id", 8)
+		freeUser := BeginStudioProbe(other, product)
+		require.NotNil(t, freeUser)
+		freeUser()
+
+		holder := first.MustGet(probeSlotKey).(*probeSlot)
+		waiter := second.MustGet(probeSlotKey).(*probeSlot)
+		_, err := holder.reserve(t.Context(), func() (int, error) { return 100, nil })
+		require.NoError(t, err)
+		cancelled, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			_, err := waiter.reserve(cancelled, func() (int, error) { return 0, retailprice.DailyBudget })
+			done <- err
+		}()
+		synctest.Wait()
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+
+		// 不用计时推测并发。等待第二笔明确阻塞后再结束第一笔，只有此时才应重新检查本地余额。
+		calls := 0
+		go func() {
+			_, err := waiter.reserve(t.Context(), func() (int, error) {
+				calls++
+				if calls == 1 {
+					return 0, model.ErrRetailQuota
+				}
+				return 100, nil
+			})
+			done <- err
+		}()
+		synctest.Wait()
+		require.Equal(t, 1, calls)
+		release()
+		require.NoError(t, <-done)
+		require.Equal(t, 2, calls)
+	})
+}
 
 // TestRetailRejectionBoundary verifies public attribution and private diagnostics for the same malformed content
 // before and after channel overrides, as well as configuration, wallet, and storage failures.

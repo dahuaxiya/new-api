@@ -108,6 +108,11 @@ func retailInputEstimateRejection(c *gin.Context, stage string, tokens int, err 
 
 // retailRejection logs one searchable diagnostic without request content. The same field violation is a
 // client error before pricing, but a site error after channel overrides have changed the body.
+// @param c 本站拒绝请求的上下文，探测入口通过响应头区分未发出与上游失败。
+// @param stage 校验阶段，决定是否向用户公开参数问题。
+// @param rule 预先定义的诊断规则，不可包含请求正文。
+// @param err 本站的计费或参数校验错误，不传入供应商响应。
+// @return 可直接返回给调用方的不可重试错误。
 func retailRejection(c *gin.Context, stage, rule string, err error) *types.NewAPIError {
 	var field retailFieldError
 	var api *types.NewAPIError
@@ -205,6 +210,10 @@ func retailRejection(c *gin.Context, stage, rule string, err error) *types.NewAP
 		if api.GetErrorCode() == "retail_price_unavailable" {
 			api = types.WithOpenAIError(types.OpenAIError{Type: "server_error", Code: "retail_price_unavailable", Message: i18n.T(c, i18n.MsgRetailSiteValidationFailed)}, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 		}
+	}
+	// 单笔上限可能在报价时就拦截，日预算和余额则在预扣时拦截。两种情况都没有探测上游。
+	if _, probe := c.Get(probeSlotKey); probe && (api.GetErrorCode() == "retail_budget_exceeded" || api.GetErrorCode() == "insufficient_quota") {
+		c.Header("X-Retail-Probe-Skipped", "budget")
 	}
 	// The logger prefixes the request ID. Do not pass err.Error(), upstream URLs, key material or body values.
 	relaycapture.Current(c).Rejection(stage, rule, param)

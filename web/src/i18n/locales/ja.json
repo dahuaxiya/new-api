@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Live model tests": "モデルのリアルタイムテスト",
+    "Each test uses your balance at the current group price.": "テストごとにグループの現在の料金が残高から差し引かれます。",
+    "Choose models": "モデルを選択",
+    "Concurrent tests per user": "ユーザーごとの同時テスト数",
+    "Active concurrency: {{limit}}": "現在の同時実行数：{{limit}}",
+    "Processed: {{done}} / {{total}}": "処理済み：{{done}} / {{total}}",
+    "Not tested: insufficient balance or budget": "未テスト：残高または予算が不足しています",
+    "Not tested: group concurrency limit reached": "未テスト：グループの同時テスト数が上限に達しました",
+    "Confirm and test": "有料テストを実行",
+    "First tier: input / output per million tokens. Up to 512 output tokens per test. Actual charges depend on usage.": "第1段階の入力 / 出力単価（100万トークンあたり）。出力はテストごとに最大512トークンに設定し、実際の使用量に応じて課金します。",
     "Model list unavailable or incomplete": "Model list unavailable or incomplete",
     "Could not fetch supplier prices": "Could not fetch supplier prices",
     "Price table could not be parsed": "Price table could not be parsed",

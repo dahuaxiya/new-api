@@ -96,6 +96,33 @@ func SaveRetailModelTokenLimits(ctx context.Context, name string, expected int64
 	})
 }
 
+// SaveRetailProbeConcurrency 只更新一个分组的探测调度参数，不重新计算售价或修改供货绑定。
+// @param ctx 后台请求的取消上下文。
+// @param expected 管理员看到的价表版本，过期时必须重新读取。
+// @param actorID 已认证的操作人 ID，用于版本审计。
+// @param productID 已发布商品的稳定 ID，不按可重名的展示名匹配。
+// @param limit 单账号在该组的最大同时探测数，不能用零取消限制。
+// @return 生效版本；重复保存不产生新版本，失败不部分更新。
+func SaveRetailProbeConcurrency(ctx context.Context, expected int64, actorID int, productID string, limit int) (int64, error) {
+	if expected <= 0 || actorID <= 0 || productID == "" || limit < 1 || limit > retailprice.MaxProbeConcurrency {
+		return 0, retailprice.ErrConfig
+	}
+	return editRetailAdmission(ctx, expected, actorID, func(book *retailprice.Book) (bool, error) {
+		for index := range book.Products {
+			product := &book.Products[index]
+			if product.ID != productID {
+				continue
+			}
+			if product.ProbeLimit() == limit {
+				return false, nil
+			}
+			product.ProbeConcurrency = limit
+			return true, nil
+		}
+		return false, retailprice.ErrConfig
+	})
+}
+
 // SaveRetailModelListing 在指定公开分组内批量调整模型准入。整批使用同一版本，任何无效选择都不落库。
 func SaveRetailModelListing(ctx context.Context, expected int64, actorID int, productID string, names []string, withdrawn bool) (int64, error) {
 	if expected <= 0 || actorID <= 0 || productID == "" || len(names) == 0 || len(names) > 500 {
@@ -224,11 +251,14 @@ func PublishRetailPriceBook(expected int64, book retailprice.Book, ratesOnly []r
 			for i := range book.Products {
 				book.Products[i].Withdrawn = false
 				book.Products[i].WithdrawnModels = nil
+				// 探测参数有独立的版本校验入口，旧版整表导入不能清空或覆盖它。
+				book.Products[i].ProbeConcurrency = 0
 				// 通用导入不是分组定价入口，旧版导出缺少该字段也必须保留已保存的倍率。
 				book.Products[i].FixedSaleMultiplier = ""
 				book.Products[i].FollowSaleMultiplier = ""
 				for _, prior := range current.Products {
 					if prior.ID == book.Products[i].ID {
+						book.Products[i].ProbeConcurrency = prior.ProbeConcurrency
 						book.Products[i].FixedSaleMultiplier = prior.FixedSaleMultiplier
 						book.Products[i].FollowSaleMultiplier = prior.FollowSaleMultiplier
 						break

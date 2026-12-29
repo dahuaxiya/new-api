@@ -1844,6 +1844,17 @@ func TestRetailModelListing(t *testing.T) {
 	engine := gin.New()
 	const path = "/api/retail/admin/pricing/model-listing"
 	engine.PUT(path, middleware.RootAuth(), middleware.SessionCookieOriginGuard(), PutRetailModelListing)
+	const probePath = "/api/retail/admin/pricing/probe-concurrency"
+	engine.PUT(probePath, middleware.RootAuth(), middleware.SessionCookieOriginGuard(), PutRetailProbeConcurrency)
+	saveConcurrency := func(origin string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPut, "https://example.com"+probePath, strings.NewReader(`{"expected_version":3,"product_id":"standard","probe_concurrency":8}`))
+		request.Header.Set("Authorization", "Bearer "+access)
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Origin", origin)
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, request)
+		return response
+	}
 	update := func(origin string, withdrawn any, version int) *httptest.ResponseRecorder {
 		t.Helper()
 		body, err := common.Marshal(gin.H{"expected_version": version, "product_id": "standard", "models": []string{"gpt-4o"}, "withdrawn": withdrawn})
@@ -1857,6 +1868,7 @@ func TestRetailModelListing(t *testing.T) {
 		return w
 	}
 	const origin = "https://example.com"
+	require.Equal(t, http.StatusForbidden, saveConcurrency(origin).Code)
 	require.Equal(t, http.StatusForbidden, update(origin, true, 1).Code)
 	require.NoError(t, model.DB.Model(user).Update("role", common.RoleRootUser).Error)
 	require.NoError(t, model.PublishUserAuthCache(user.Id))
@@ -1899,6 +1911,25 @@ func TestRetailModelListing(t *testing.T) {
 				field = "data.products.0.models.0.id"
 			}
 			require.Equal(t, !withdrawn, gjson.Get(w.Body.String(), field).Str == "gpt-4o", "%s: %s", endpoint, w.Body.String())
+		}
+	}
+	require.Equal(t, http.StatusForbidden, saveConcurrency("https://other.example").Code)
+	require.True(t, gjson.Get(saveConcurrency(origin).Body.String(), "success").Bool())
+	require.False(t, gjson.Get(saveConcurrency(origin).Body.String(), "success").Bool())
+	for _, authenticated := range []bool{false, true} {
+		response := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(response)
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+		if authenticated {
+			ctx.Set("id", user.Id)
+			GetRetailCatalog(ctx)
+		} else {
+			GetPublicRetailCatalog(ctx)
+		}
+		limit := gjson.Get(response.Body.String(), "data.products.0.probe_concurrency")
+		require.Equal(t, authenticated, limit.Exists(), response.Body.String())
+		if authenticated {
+			require.EqualValues(t, 8, limit.Int())
 		}
 	}
 }
@@ -2583,6 +2614,7 @@ func TestRetailStudioDirectRequests(t *testing.T) {
 	require.NoError(t, err)
 	original := append(referencePNG, bytes.Repeat([]byte{0x3a}, 9<<20)...)
 	var hits atomic.Int32
+	var probeBody atomic.Value
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		if r.Header.Get("X-Retail-Product") != "" {
@@ -2647,6 +2679,9 @@ func TestRetailStudioDirectRequests(t *testing.T) {
 		}
 		raw, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
+		if gjson.GetBytes(raw, "messages.0.content").Str == "Reply only with OK." {
+			probeBody.Store(string(raw))
+		}
 		if strings.Contains(string(raw), "Inspect upload") {
 			require.Contains(t, string(raw), "data:image/png;base64,"+base64.StdEncoding.EncodeToString(referencePNG))
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -2700,10 +2735,16 @@ func TestRetailStudioDirectRequests(t *testing.T) {
 		format      types.RelayFormat
 	}{
 		{"/chat/completions", "/v1/chat/completions", types.RelayFormatOpenAI},
+		{"/probe", "/v1/chat/completions", types.RelayFormatOpenAI},
 		{"/images/generations", "/v1/images/generations", types.RelayFormatOpenAIImage},
 		{"/images/edits", "/v1/images/edits", types.RelayFormatOpenAIImage},
 	} {
-		studio.POST(route.path, middleware.RetailStudioRelay(route.relay), middleware.Distribute(), func(c *gin.Context) { c.Set(common.RequestIdKey, common.NewRequestId()); Relay(c, route.format) })
+		studio.POST(route.path, middleware.RetailStudioRelay(route.relay), middleware.Distribute(), func(c *gin.Context) {
+			requestID := common.NewRequestId()
+			c.Set(common.RequestIdKey, requestID)
+			c.Header(common.RequestIdKey, requestID)
+			Relay(c, route.format)
+		})
 	}
 	engine.POST("/api/retail/studio/runs/:id", middleware.UserAuth(), middleware.SessionCookieOriginGuard(), StartStudioRun(engine))
 	engine.GET("/api/retail/studio/runs/:id", middleware.UserAuth(), GetStudioRun)
@@ -2964,6 +3005,40 @@ func TestRetailStudioDirectRequests(t *testing.T) {
 		require.Positive(t, charge.Actual)
 	}
 
+	t.Run("paid probes use the studio owner and never forward client overrides", func(t *testing.T) {
+		before := hits.Load()
+		const trusted = "https://example.com"
+		require.Equal(t, 403, send("/probe", "standard", "https://other.example", chat).Code)
+		require.Equal(t, 403, send("/probe", "private", trusted, chat).Code)
+		require.Equal(t, 400, send("/probe", "standard", trusted, `{"model":"gpt-image-2"}`).Code)
+		// 模拟另一个标签页占用默认的单个名额，不依赖请求速度制造重叠。
+		peer, _ := gin.CreateTestContext(httptest.NewRecorder())
+		peer.Set("id", user.Id)
+		release := service.BeginStudioProbe(peer, book.Products[0])
+		require.NotNil(t, release)
+		busy := send("/probe", "standard", trusted, chat)
+		release()
+		require.Equal(t, http.StatusTooManyRequests, busy.Code)
+		require.Equal(t, "busy", busy.Header().Get("X-Retail-Probe-Skipped"))
+		require.Equal(t, before, hits.Load())
+		response := send("/probe", "standard", trusted, `{"model":"gpt-4o","messages":[{"role":"user","content":"ignored"}],"max_tokens":9999,"n":5,"stream":true}`)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		require.Equal(t, before+1, hits.Load())
+		require.NotNil(t, probeBody.Load())
+		raw := probeBody.Load().(string)
+		require.EqualValues(t, 512, gjson.Get(raw, "max_tokens").Int())
+		require.False(t, gjson.Get(raw, "stream").Bool())
+		require.LessOrEqual(t, gjson.Get(raw, "n").Int(), int64(1))
+		var charge model.RetailCharge
+		require.NoError(t, model.DB.Where("id = ? AND user_id = ? AND token_id = ?", response.Header().Get(common.RequestIdKey), user.Id, token.Id).First(&charge).Error)
+		require.Equal(t, "settled", charge.Status)
+		require.Positive(t, charge.Actual)
+		require.NoError(t, model.DB.Model(user).Update("quota", 0).Error)
+		response = send("/probe", "standard", trusted, chat)
+		require.Equal(t, http.StatusPaymentRequired, response.Code, response.Body.String())
+		require.Equal(t, "budget", response.Header().Get("X-Retail-Probe-Skipped"))
+		require.Equal(t, before+1, hits.Load())
+	})
 }
 
 // TestRetailSiteRateFeedIdentity 校验不同站点不能冒充同名分组，金额保留原始小数精度。

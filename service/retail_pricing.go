@@ -32,7 +32,9 @@ import (
 // 映射后按目标模型的价格、工具费和容量校验，原名仅用于复核用户选择。
 // 只有从未发布过的价表才允许回退到旧计费，已发布价表暂停后继续拦截。
 // Chat 看图能力按本次报价的实际模型判断，不能从用户提交的别名推断。
-// 返回值依次表示是否接管请求计费和是否因价格、线路或请求参数而拒绝。
+// @param c 已完成工作台或密钥认证的转发上下文。
+// @param info 本次转发的模型、账号和计费状态。
+// @return 是否接管请求计费和是否因价格、线路或请求参数而拒绝。
 func PrepareRetailPricing(c *gin.Context, info *relaycommon.RelayInfo) (bool, *types.NewAPIError) {
 	if !c.GetBool("retail_request") {
 		return false, nil
@@ -271,7 +273,16 @@ func PrepareRetailPricing(c *gin.Context, info *relaycommon.RelayInfo) (bool, *t
 	}
 	estimate := quote.ReservedCNY
 	quote.RelayOwner = c.GetString("retail_relay_owner")
-	quota, err := model.ReservePricedRetailChargeWithTrust(info.RequestId, info.UserId, info.TokenId, quote, !info.ForcePreConsume)
+	reserve := func() (int, error) {
+		return model.ReservePricedRetailChargeWithTrust(info.RequestId, info.UserId, info.TokenId, quote, !info.ForcePreConsume)
+	}
+	var quota int
+	if value, ok := c.Get(probeSlotKey); ok {
+		// 仅在本站预扣被拒、上游尚未收到请求时排队。供应商返回的 402 不能视作余额不足而重发。
+		quota, err = value.(*probeSlot).reserve(c.Request.Context(), reserve)
+	} else {
+		quota, err = reserve()
+	}
 	if err != nil {
 		return true, retailRejection(c, "wallet", "reserve_charge", err)
 	}

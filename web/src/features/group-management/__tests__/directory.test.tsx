@@ -275,6 +275,43 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+/** 修改某一分组的并发不应重发整张价表，也不能顺带执行付费测试。 */
+it('saves only an explicit positive integer for the selected group and version', async () => {
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockRejectedValue(new Error('unexpected test'))
+  const input = structuredClone(book)
+  input.products[0].probe_concurrency = 4
+  renderDirectory(<PublishedGroupDirectory {...props} book={input} />)
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Model management · claude-normal' })
+  )
+  const dialog = within(await screen.findByRole('dialog'))
+  const limit = dialog.getByRole('spinbutton', {
+    name: 'Concurrent tests per user',
+  })
+  expect(limit).toHaveValue(4)
+  const save = dialog.getByRole('button', { name: 'Save' })
+  expect(save).toBeDisabled()
+  for (const value of ['0', '2.5', '103', '']) {
+    fireEvent.change(limit, { target: { value } })
+    expect(limit).toHaveAttribute('aria-invalid', 'true')
+    expect(save).toBeDisabled()
+  }
+  fireEvent.change(limit, { target: { value: '8' } })
+  fireEvent.click(save)
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/retail/admin/pricing/probe-concurrency',
+      { expected_version: 1, product_id: 'one', probe_concurrency: 8 }
+    )
+  )
+  expect(post).not.toHaveBeenCalled()
+})
+
 /** 用与页面相同的查询订阅状态；每次回读走测试服务，区分组件自己翻转与服务端持久化。
  * @param view 可选的共享线路价表；默认使用两条独立线路。
  * @return 订阅本次会话线路状态的分组目录。
@@ -909,8 +946,8 @@ it('tests the entire group without selection and only withdraws confirmed unavai
   expect(post).toHaveBeenCalledTimes(5)
   expect(post).toHaveBeenNthCalledWith(
     1,
-    '/api/retail/studio/chat/completions',
-    expect.objectContaining({ model: 'a', max_tokens: 100 }),
+    '/api/retail/studio/probe',
+    { model: 'a' },
     expect.objectContaining({
       singleUseAuthorization: true,
       headers: { 'X-Retail-Product': 'one' },

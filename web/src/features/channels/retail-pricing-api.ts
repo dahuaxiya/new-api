@@ -102,6 +102,7 @@ export type RetailPriceBook = {
     public?: boolean
     withdrawn?: boolean
     withdrawn_models?: string[]
+    probe_concurrency?: number
     binding_group?: string
     rate_source_channel_id?: number
     fixed_sale_multiplier?: string
@@ -406,6 +407,7 @@ export type RetailCatalog = {
     id: string
     name: string
     icon?: string
+    probe_concurrency?: number
     models: Array<{
       id: string
       kind?: 'text' | 'image' | 'video' | ''
@@ -535,30 +537,39 @@ export async function saveModelListing(input: {
   requireServerSuccess(response.data)
 }
 
+/** 只保存当前分组的并发数，旧版页面发生冲突时必须重新读取。
+ * @param input 管理员编辑时的版本、稳定商品 ID 和并发数。
+ * @return 保存成功后完成，版本冲突或无权限时抛出服务端错误。
+ */
+export async function saveProbeConcurrency(input: {
+  expected_version: number
+  product_id: string
+  probe_concurrency: number
+}): Promise<void> {
+  const response = await api.put(
+    '/api/retail/admin/pricing/probe-concurrency',
+    input
+  )
+  requireServerSuccess(response.data)
+}
+
 /**
- * 用当前管理员的 Studio 会话测试一次文本调用，已计费的请求不得自动重放。
+ * 用当前登录账号的 Studio 会话测试一次文本调用，已计费的请求不得自动重放。
  * @param productId 当前分组公开标识，服务端据此验证调用权限和报价。
  * @param model 分组公开模型名，不能使用供应商别名绕过分组约束。
- * @param maxOutput 已配置的最大输出限制，实际探测上限不超过 512。
  * @return 有非空文本才为 true；空回复为 false，业务失败保留错误来源并抛出。
  */
 export async function testGroupTextModel(
   productId: string,
-  model: string,
-  maxOutput: number
+  model: string
 ): Promise<boolean> {
   const response = await api.post<{
     error?: unknown
     success?: boolean
     choices?: { message?: { content?: unknown } }[]
   }>(
-    '/api/retail/studio/chat/completions',
-    {
-      model,
-      messages: [{ role: 'user', content: 'Reply only with OK.' }],
-      max_tokens: Math.min(512, maxOutput),
-      stream: false,
-    },
+    '/api/retail/studio/probe',
+    { model },
     {
       timeout: 180000,
       singleUseAuthorization: true,

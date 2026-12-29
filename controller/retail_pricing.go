@@ -115,6 +115,7 @@ func DeleteRetailGroup(c *gin.Context) {
 }
 
 // GetRetailPricingAdmin 返回管理员的正式价表、账号分组和同一版本的售价倍率；不改动价表或权限。
+// @param c 已通过 root 校验的管理请求，探测并发仅在响应副本中补全默认值。
 func GetRetailPricingAdmin(c *gin.Context) {
 	// 先读任务再读价表，避免恰好跨过任务完成时刻时把旧价表当作这次同步结果。
 	var syncStatus gin.H
@@ -147,6 +148,9 @@ func GetRetailPricingAdmin(c *gin.Context) {
 		retailPricingManagementError(c, retailprice.ErrAccess)
 		return
 	}
+	for index := range book.Products {
+		book.Products[index].ProbeConcurrency = book.Products[index].ProbeLimit()
+	}
 	data := gin.H{"book": book, "version": version, "server_time": time.Now().Unix(), "account_group": user.Group}
 	// 管理页预览两种顺序，保留原价表给 JSON 编辑器，避免保存价格时改变发布顺序。
 	data["display_product_ids"] = retailDisplayIDs(book)
@@ -173,6 +177,32 @@ func retailDisplayIDs(book retailprice.Book) []string {
 		ids = append(ids, p.ID)
 	}
 	return ids
+}
+
+// PutRetailProbeConcurrency 为单个分组保存探测并发，不能通过此入口提交整张价表。
+// @param c 已通过 root 会话、来源校验和写限流的请求。
+func PutRetailProbeConcurrency(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
+	var input struct {
+		ExpectedVersion int64  `json:"expected_version"`
+		ProductID       string `json:"product_id"`
+		Concurrency     int    `json:"probe_concurrency"`
+	}
+	if !common.IsRetailSite() || c.ShouldBindJSON(&input) != nil {
+		retailPricingManagementError(c, retailprice.ErrConfig)
+		return
+	}
+	// 蓝绿交接期间旧实例仍可能写入不含此字段的快照，等任务所有权转移后再允许修改。
+	if os.Getenv("RETAIL_SLOT") != "" && !common.OwnsScheduledTasks() {
+		common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Please try again later."))
+		return
+	}
+	version, err := model.SaveRetailProbeConcurrency(c.Request.Context(), input.ExpectedVersion, c.GetInt("id"), input.ProductID, input.Concurrency)
+	if err != nil {
+		retailPricingManagementError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"version": version}})
 }
 
 // PutRetailModelListing 仅允许 root 显式指定上下架方向，避免缺字段时默认重新开售。
@@ -477,7 +507,7 @@ func PutRetailKeyPricing(c *gin.Context) {
 
 // GetPublicRetailCatalog publishes the default account group's selling prices regardless of session or query parameters.
 func GetPublicRetailCatalog(c *gin.Context) {
-	writeRetailCatalog(c, retailPublicCatalogGroup, nil)
+	writeRetailCatalog(c, retailPublicCatalogGroup, nil, false)
 }
 
 // GetRetailCatalog reads the authenticated account group for key configuration and studio model selection.
@@ -487,7 +517,7 @@ func GetRetailCatalog(c *gin.Context) {
 		retailPricingManagementError(c, retailprice.ErrAccess)
 		return
 	}
-	writeRetailCatalog(c, user.Group, nil)
+	writeRetailCatalog(c, user.Group, nil, true)
 }
 
 // retailCapabilities is only serialized by the admin handler. Public caches must never store route details.
@@ -506,14 +536,15 @@ func GetModelCapabilities(c *gin.Context) {
 		return
 	}
 	details := &retailCapabilities{ImageModels: service.RetailChatImageCatalog(), Routes: make(map[string][]gin.H), Kinds: make(map[string]string), MetadataIDs: make(map[string]int)}
-	writeRetailCatalog(c, retailPublicCatalogGroup, details)
+	writeRetailCatalog(c, retailPublicCatalogGroup, details, false)
 }
 
 // writeRetailCatalog 按服务端确定的账号组生成销售目录，返回报价时刻供管理页核对有效期。
 // @param c 公开目录或登录用户的请求，响应不包含采购资料。
 // @param group 由服务端确定的账号组。
 // @param details 仅管理员入口传入；公开和用户目录始终传 nil，不能通过 URL 参数开启。
-func writeRetailCatalog(c *gin.Context, group string, details *retailCapabilities) {
+// @param includeProbes 仅登录用户目录需要探测参数，不能根据查询参数或账号组名推断。
+func writeRetailCatalog(c *gin.Context, group string, details *retailCapabilities, includeProbes bool) {
 	book, version, err := model.GetQuotableRetailPriceBook()
 	if err != nil {
 		common.ApiError(c, common.NewMessage("Unable to load retail pricing"))
@@ -612,7 +643,12 @@ func writeRetailCatalog(c *gin.Context, group string, details *retailCapabilitie
 			}
 			models = append(models, offer)
 		}
-		products = append(products, gin.H{"id": p.ID, "name": p.Name, "icon": p.Icon, "models": models})
+		product := gin.H{"id": p.ID, "name": p.Name, "icon": p.Icon, "models": models}
+		// 公开价目表只展示售价；登录用户只能取得自己有权调用的商品的并发参数。
+		if includeProbes {
+			product["probe_concurrency"] = p.ProbeLimit()
+		}
+		products = append(products, product)
 	}
 	c.JSON(200, gin.H{"success": true, "data": gin.H{"enabled": book.Enabled, "version": version, "server_time": now, "products": products, "display_order_applied": true}})
 }

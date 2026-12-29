@@ -13,6 +13,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// SetRelayRouter 注册转发入口；工作台探测和正常对话必须经过同一套会话、限流和分发校验。
+// @param router 已安装基础请求中间件的应用路由。
 func SetRelayRouter(router *gin.Engine) {
 	router.Use(middleware.CORS())
 	router.Use(middleware.DecompressRequestMiddleware())
@@ -20,9 +22,11 @@ func SetRelayRouter(router *gin.Engine) {
 	router.Use(middleware.StatsMiddleware())
 	studio := router.Group("/api/retail/studio", middleware.SiteBoundary(), middleware.SiteIdentityBoundary(), middleware.RouteTag("relay"), middleware.DisableCache(), middleware.UserAuth(), middleware.RetailStudioSession())
 	studio.POST("/session", middleware.UserCriticalRateLimit("retail-studio"), controller.OpenRetailStudio)
-	studio.POST("/chat/completions", middleware.SystemPerformanceCheck(), middleware.RetailStudioRelay("/v1/chat/completions"), middleware.ModelRequestRateLimit(), middleware.Distribute(), func(c *gin.Context) {
-		controller.Relay(c, types.RelayFormatOpenAI)
-	})
+	for _, path := range []string{"/chat/completions", "/probe"} {
+		studio.POST(path, middleware.SystemPerformanceCheck(), middleware.RetailStudioRelay("/v1/chat/completions"), middleware.ModelRequestRateLimit(), middleware.Distribute(), func(c *gin.Context) {
+			controller.Relay(c, types.RelayFormatOpenAI)
+		})
+	}
 	studio.POST("/images/generations", middleware.SystemPerformanceCheck(), middleware.RetailStudioRelay("/v1/images/generations"), middleware.ModelRequestRateLimit(), middleware.Distribute(), func(c *gin.Context) {
 		controller.Relay(c, types.RelayFormatOpenAIImage)
 	})

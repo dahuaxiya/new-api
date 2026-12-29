@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Live model tests": "Проверка моделей в реальном времени",
+    "Each test uses your balance at the current group price.": "Стоимость каждой проверки списывается с баланса по текущему тарифу группы.",
+    "Choose models": "Выбрать модели",
+    "Concurrent tests per user": "Параллельных проверок на пользователя",
+    "Active concurrency: {{limit}}": "Одновременных проверок: {{limit}}",
+    "Processed: {{done}} / {{total}}": "Обработано: {{done}} / {{total}}",
+    "Not tested: insufficient balance or budget": "Не проверено: недостаточно средств или бюджета",
+    "Not tested: group concurrency limit reached": "Не проверено: достигнут лимит параллельных проверок группы",
+    "Confirm and test": "Подтвердить платную проверку",
+    "First tier: input / output per million tokens. Up to 512 output tokens per test. Actual charges depend on usage.": "Первый тариф: ввод / вывод за миллион токенов. До 512 выходных токенов на проверку. Оплата по фактическому расходу.",
     "Model list unavailable or incomplete": "Model list unavailable or incomplete",
     "Could not fetch supplier prices": "Could not fetch supplier prices",
     "Price table could not be parsed": "Price table could not be parsed",

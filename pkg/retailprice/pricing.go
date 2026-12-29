@@ -169,9 +169,13 @@ type Route struct {
 	Models    map[string]string `json:"models"`
 }
 
+// MaxProbeConcurrency 取单账号本地隔离测试覆盖的最大在途数，不代表供应商能承受该并发。
+const MaxProbeConcurrency = 102
+
 // Product defines independently authorized sales access and equivalent procurement routes.
 type Product struct {
-	Icon string `json:"icon,omitempty"` // Empty keeps automatic brand detection as models change.
+	Icon             string `json:"icon,omitempty"`              // Empty keeps automatic brand detection as models change.
+	ProbeConcurrency int    `json:"probe_concurrency,omitempty"` // 旧版未设置时按稳定商品 ID 选择默认值。
 	// 跟随定价时保存本版客户倍率；采购成本仍使用原始精度。旧组缺少此字段时，新报价按相同精度计算。
 	FollowSaleMultiplier string   `json:"follow_sale_multiplier,omitempty"`
 	FixedSaleMultiplier  string   `json:"fixed_sale_multiplier,omitempty"` // 留空沿用已有定价规则，采购倍率仍逐线路校验。
@@ -186,6 +190,18 @@ type Product struct {
 	BindingGroup         string   `json:"binding_group,omitempty"`
 	UserGroups           []string `json:"user_groups"`
 	Routes               []Route  `json:"routes"`
+}
+
+// ProbeLimit 返回单账号在此分组的探测并发，不限制普通对话或一次选中的模型数。
+// @return 显式设置优先；只有实测过的原始商品默认四路，重命名不能把默认值转给同名组。
+func (p Product) ProbeLimit() int {
+	if p.ProbeConcurrency > 0 {
+		return p.ProbeConcurrency
+	}
+	if p.ID == OfficialProductID("gpt-normal") {
+		return 4
+	}
+	return 1
 }
 
 // AllowsGroup checks sales access only; procurement uses BindingGroup, not the customer's account group.
@@ -576,6 +592,9 @@ func (b Book) Validate(now int64) error {
 		rates[r.ID] = true
 	}
 	for _, p := range b.Products {
+		if p.ProbeConcurrency < 0 || p.ProbeConcurrency > MaxProbeConcurrency {
+			return ErrConfig
+		}
 		// Only registry identifiers are accepted here, never external images or advanced icon props.
 		if p.Icon != "" && !iconPattern.MatchString(p.Icon) {
 			return ErrConfig

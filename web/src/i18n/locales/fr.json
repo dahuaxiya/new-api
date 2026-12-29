@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Live model tests": "Tests de modèles en direct",
+    "Each test uses your balance at the current group price.": "Chaque test est débité de votre solde au tarif actuel du groupe.",
+    "Choose models": "Choisir les modèles",
+    "Concurrent tests per user": "Tests simultanés par utilisateur",
+    "Active concurrency: {{limit}}": "Tests simultanés : {{limit}}",
+    "Processed: {{done}} / {{total}}": "Traités : {{done}} / {{total}}",
+    "Not tested: insufficient balance or budget": "Non testé : solde ou budget insuffisant",
+    "Not tested: group concurrency limit reached": "Non testé : limite de tests simultanés du groupe atteinte",
+    "Confirm and test": "Confirmer le test payant",
+    "First tier: input / output per million tokens. Up to 512 output tokens per test. Actual charges depend on usage.": "Premier palier : entrée / sortie par million de jetons. Jusqu’à 512 jetons de sortie par test. Facturation à l’usage réel.",
     "Model list unavailable or incomplete": "Model list unavailable or incomplete",
     "Could not fetch supplier prices": "Could not fetch supplier prices",
     "Price table could not be parsed": "Price table could not be parsed",

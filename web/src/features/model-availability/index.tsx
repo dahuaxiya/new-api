@@ -32,10 +32,12 @@ import {
 } from '@/components/ui/tooltip'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
+import { formatNumber } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import './atlas.css'
+import { LiveModelTests } from './live-model-tests'
 
 const windows = ['90m', '24h'] as const
 type Window = (typeof windows)[number]
@@ -61,7 +63,9 @@ const sliceColors = {
   empty: 'bg-muted-foreground/17',
 }
 
-/** 展示本站分组的滚动统计。更新失败时隐藏过期数据，普通刷新成功前保留当前时间条。 */
+/** 展示本站分组的滚动统计，历史快照刷新不能触发付费请求或清除探测结果。
+ * @return 公开历史状态和独立的用户自费探测入口。
+ */
 export function ModelAvailability() {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -120,24 +124,10 @@ export function ModelAvailability() {
     <PublicLayout showMainContainer={false}>
       <main className='availability-atlas mx-auto w-full max-w-[850px] px-4 pt-20 pb-12 sm:px-5 sm:pt-24'>
         <header className='atlas-intro'>
-          <div>
-            <small className='atlas-kicker'>STATUS ATLAS / 01</small>
-            <h1>
-              {t('Model availability')}
-              <em aria-hidden='true'>.</em>
-            </h1>
-            <p>
-              {t(
-                'Historical status for each call group, based on sampled requests. This is not a live test.'
-              )}
-            </p>
-            {snapshot && (
-              <div className='atlas-count'>
-                {t('All groups')} <b>{groups.length}</b>　·　
-                {t('Latest issues')} <b>{issues.length}</b>
-              </div>
-            )}
-          </div>
+          <h1>
+            {t('Model availability')}
+            <em aria-hidden='true'>.</em>
+          </h1>
           <img
             src='/brand/gateway-sculpture.webp'
             alt=''
@@ -145,6 +135,7 @@ export function ModelAvailability() {
             height='168'
           />
         </header>
+        <LiveModelTests />
         {query.isError && (
           <ErrorState
             title={t('Availability data is temporarily unavailable')}
@@ -157,10 +148,7 @@ export function ModelAvailability() {
             aria-busy={query.isPending}
           >
             <div className='flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 sm:px-5'>
-              <div>
-                <small className='atlas-kicker'>GROUP HISTORY</small>
-                <h2 className='text-lg font-semibold'>{t('Group timeline')}</h2>
-              </div>
+              <h2 className='text-lg font-semibold'>{t('Group timeline')}</h2>
               <div
                 className='bg-muted flex items-center gap-1 rounded-full p-1'
                 role='group'
@@ -191,9 +179,9 @@ export function ModelAvailability() {
                     aria-pressed={issuesOnly === only}
                     onClick={() => setIssuesOnly(only)}
                   >
-                    {only
-                      ? t('Latest issues') + ' · ' + issues.length
-                      : t('All groups')}
+                    {only ? t('Latest issues') : t('All groups')}
+                    {snapshot &&
+                      ` · ${formatNumber(only ? issues.length : groups.length, locale)}`}
                   </button>
                 ))}
               </li>
@@ -208,7 +196,7 @@ export function ModelAvailability() {
                   </li>
                 )
               )}
-              <li className='basis-full sm:ml-auto sm:basis-auto'>
+              <li className='ml-auto'>
                 {t('{{minutes}} min per segment', {
                   minutes: secondsPerSlice[window] / 60,
                 })}

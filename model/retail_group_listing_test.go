@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestRetailModelListingDatabases 验证单组批量下架的原子性、旧编辑器兼容、跨组隔离和独立恢复。
+// TestRetailModelListingDatabases 验证分组准入设置的原子性、旧编辑器兼容、跨组隔离和独立恢复。
 func TestRetailModelListingDatabases(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
@@ -41,6 +41,34 @@ func TestRetailModelListingDatabases(t *testing.T) {
 			v, err := PublishRetailPriceBook(0, book, nil, 1)
 			require.NoError(t, err)
 			ctx := context.Background()
+			t.Run("probe settings survive a legacy price import", func(t *testing.T) {
+				normal := retailprice.Product{ID: retailprice.OfficialProductID("gpt-normal"), Name: "renamed"}
+				assert.Equal(t, 4, normal.ProbeLimit())
+				assert.Equal(t, 1, (retailprice.Product{ID: "other", Name: "gpt-normal"}).ProbeLimit())
+				for _, invalid := range []int{-1, 0, retailprice.MaxProbeConcurrency + 1} {
+					_, err := SaveRetailProbeConcurrency(ctx, v, 1, "standard", invalid)
+					require.ErrorIs(t, err, retailprice.ErrConfig)
+				}
+				_, err := SaveRetailProbeConcurrency(ctx, v, 1, "unknown", 8)
+				require.ErrorIs(t, err, retailprice.ErrConfig)
+				updated, err := SaveRetailProbeConcurrency(ctx, v, 1, "standard", 8)
+				require.NoError(t, err)
+				require.Equal(t, v+1, updated)
+				_, err = SaveRetailProbeConcurrency(ctx, v, 1, "standard", 3)
+				require.ErrorIs(t, err, ErrRetailPriceConflict)
+				same, err := SaveRetailProbeConcurrency(ctx, updated, 1, "standard", 8)
+				require.NoError(t, err)
+				assert.Equal(t, updated, same)
+				// 旧版编辑器不携带新字段，整表重发也不应撤销探测参数或改价。
+				v, err = PublishRetailPriceBook(updated, book, nil, 1)
+				require.NoError(t, err)
+				current, _, err := GetRetailPriceBook()
+				require.NoError(t, err)
+				assert.Equal(t, 8, current.Products[0].ProbeLimit())
+				assert.Equal(t, 1, current.Products[1].ProbeLimit())
+				assert.Equal(t, book.Rates, current.Rates)
+				assert.Equal(t, book.Models, current.Models)
+			})
 			for _, ids := range [][]string{nil, {"alias", "unknown"}, {"alias", "alias"}} {
 				_, err = SaveRetailModelListing(ctx, v, 1, "standard", ids, true)
 				require.ErrorIs(t, err, retailprice.ErrConfig)
