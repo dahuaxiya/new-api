@@ -20,6 +20,7 @@ import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { CodexDownload } from '@/components/codex-download'
 import { Dialog } from '@/components/dialog'
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { NotificationPopover } from '@/components/notification-popover'
@@ -68,7 +69,7 @@ export interface PublicHeaderProps {
 }
 
 /**
- * 公共页共享品牌、两站入口和用户导航，自定义 Logo、站名和原有登录提示仍优先。
+ * 公共页共享品牌和用户导航，下载中心位于桌面导航末尾，窄屏下也可从顶栏直达。
  * @param props 站点导航、页面补充链接和可选品牌覆盖。
  * @return 可随窗口宽度切换导航布局的公共页头。
  */
@@ -271,11 +272,9 @@ export function PublicHeader(props: PublicHeaderProps) {
               )}
             </div>
 
-            {/* 登录前也保留服务入口；放在响应式分支之外，手机无需展开菜单即可进入账号托管。 */}
             <SiteSwitcher />
 
-            {/* Desktop nav */}
-            <div className='hidden min-w-0 items-center gap-0.5 lg:flex'>
+            <div className='contents lg:flex lg:min-w-0 lg:items-center lg:gap-0.5'>
               {links.map((link) => {
                 const isActive = pathname === link.href
                 if (link.external) {
@@ -290,7 +289,7 @@ export function PublicHeader(props: PublicHeaderProps) {
                       tabIndex={link.disabled ? -1 : undefined}
                       onClick={(event) => handleNavLinkClick(event, link)}
                       className={cn(
-                        'text-muted-foreground hover:text-foreground min-w-0 truncate rounded-lg px-3 py-1.5 text-sm font-medium transition-colors duration-200',
+                        'text-muted-foreground hover:text-foreground hidden min-w-0 truncate rounded-lg px-3 py-1.5 text-sm font-medium transition-colors duration-200 lg:block',
                         link.disabled && 'pointer-events-none opacity-50'
                       )}
                     >
@@ -306,7 +305,7 @@ export function PublicHeader(props: PublicHeaderProps) {
                     disabled={link.disabled}
                     onClick={(event) => handleNavLinkClick(event, link)}
                     className={cn(
-                      'min-w-0 truncate rounded-lg px-3 py-1.5 text-sm font-medium transition-colors duration-200',
+                      'hidden min-w-0 truncate rounded-lg px-3 py-1.5 text-sm font-medium transition-colors duration-200 lg:block',
                       isActive
                         ? 'text-foreground'
                         : 'text-muted-foreground hover:text-foreground',
@@ -318,34 +317,39 @@ export function PublicHeader(props: PublicHeaderProps) {
                 )
               })}
 
-              {(showLanguageSwitcher ||
-                showThemeSwitch ||
-                showNotifications) && (
-                <div className='bg-border/40 mx-2 h-4 w-px' />
-              )}
+              {/* 同一个链接保持在桌面导航末尾，手机上也无需打开菜单。 */}
+              <CodexDownload />
 
-              {showLanguageSwitcher && <LanguageSwitcher />}
-              {showThemeSwitch && <ThemeSwitch />}
-              {showNotifications && (
-                <NotificationPopover
-                  open={notifications.popoverOpen}
-                  onOpenChange={notifications.setPopoverOpen}
-                  unreadCount={notifications.unreadCount}
-                  activeTab={notifications.activeTab}
-                  onTabChange={notifications.setActiveTab}
-                  notice={notifications.notice}
-                  showWelcomeContact={notifications.showWelcomeContact}
-                  announcements={notifications.announcements}
-                  loading={notifications.loading}
-                />
-              )}
+              <div className='hidden lg:contents'>
+                {(showLanguageSwitcher ||
+                  showThemeSwitch ||
+                  showNotifications) && (
+                  <div className='bg-border/40 mx-2 h-4 w-px' />
+                )}
 
-              {showAuthButtons && (
-                <>
-                  <div className='bg-border/40 mx-1 h-4 w-px' />
-                  {authContent}
-                </>
-              )}
+                {showLanguageSwitcher && <LanguageSwitcher />}
+                {showThemeSwitch && <ThemeSwitch />}
+                {showNotifications && (
+                  <NotificationPopover
+                    open={notifications.popoverOpen}
+                    onOpenChange={notifications.setPopoverOpen}
+                    unreadCount={notifications.unreadCount}
+                    activeTab={notifications.activeTab}
+                    onTabChange={notifications.setActiveTab}
+                    notice={notifications.notice}
+                    showWelcomeContact={notifications.showWelcomeContact}
+                    announcements={notifications.announcements}
+                    loading={notifications.loading}
+                  />
+                )}
+
+                {showAuthButtons && (
+                  <>
+                    <div className='bg-border/40 mx-1 h-4 w-px' />
+                    {authContent}
+                  </>
+                )}
+              </div>
             </div>
 
             {/* Mobile: compact actions + hamburger */}

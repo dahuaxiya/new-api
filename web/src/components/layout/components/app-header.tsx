@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
+import { CodexDownload } from '@/components/codex-download'
 import { ConfigDrawer } from '@/components/config-drawer'
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { NotificationPopover } from '@/components/notification-popover'
@@ -99,7 +100,11 @@ type AppHeaderProps = {
   showProfileDropdown?: boolean
 }
 
-/** 头部只放常用链接、公告、语言与主题，调试和布局配置不进入用户界面。 */
+/**
+ * 组合控制台顶栏，下载与充值独立于窄屏下折叠的导航链接。
+ * @param props 导航和工具的显示选项；自定义右侧内容会替代整组默认操作。
+ * @return 控制台各页面共用的顶栏。
+ */
 export function AppHeader({
   navLinks = defaultTopNavLinks,
   showTopNav = true,
@@ -148,6 +153,7 @@ export function AppHeader({
               <TopNav links={links} />
             </div>
           )}
+          <CodexDownload />
           {status?.site_mode === 'retail' && (
             <Button
               size='sm'

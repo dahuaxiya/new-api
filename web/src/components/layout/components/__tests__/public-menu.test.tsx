@@ -11,28 +11,32 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { SidebarProvider } from '@/components/ui/sidebar'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
+import { AppHeader } from '../app-header'
 import { PublicLayout } from '../public-layout'
 
 let client: QueryClient
 afterEach(() => {
   cleanup()
+  vi.unstubAllEnvs()
   client?.clear()
   useAuthStore.getState().auth.reset()
   useSystemConfigStore.setState(useSystemConfigStore.getInitialState(), true)
 })
 
 /**
- * 渲染真实公开布局，连同页头一起验证活动弹窗不会重复挂载。
- * @param siteMode 站点模式，只有零售站首页显示微信推广。
- * @param pathname 当前公共页面路径。
+ * 用同一份站点配置验证公共页和控制台顶栏。
+ * @param siteMode 站点模式，仅零售站提供下载入口。
+ * @param pathname 初始路由，控制台使用带侧栏上下文的真实顶栏。
  * @return 已装载的内存路由。
  */
 async function renderHeader(siteMode = '', pathname = '/') {
@@ -43,17 +47,24 @@ async function renderHeader(siteMode = '', pathname = '/') {
   useSystemConfigStore
     .getState()
     .setConfig({ systemName: 'luobocode · 中转站' })
+  // 测试不挂载加载站点配置的根布局，需显式结束加载才能验证真实的头像菜单。
+  useSystemConfigStore.getState().setLoading(false)
   const router = createRouter({
     routeTree: createRootRoute({
-      component: () => (
-        <PublicLayout
-          showNotifications={false}
-          showThemeSwitch={false}
-          headerProps={{ showLanguageSwitcher: false }}
-        >
-          <p>Home content</p>
-        </PublicLayout>
-      ),
+      component: () =>
+        pathname === '/dashboard' ? (
+          <SidebarProvider>
+            <AppHeader showNotifications={false} />
+          </SidebarProvider>
+        ) : (
+          <PublicLayout
+            showNotifications={false}
+            showThemeSwitch={false}
+            headerProps={{ showLanguageSwitcher: false }}
+          >
+            <p>Home content</p>
+          </PublicLayout>
+        ),
     }),
     history: createMemoryHistory({ initialEntries: [pathname] }),
   })
@@ -65,6 +76,64 @@ async function renderHeader(siteMode = '', pathname = '/') {
   )
   return router
 }
+
+/** 下载中心排在使用文档之后，可直接打开，展开菜单时不重复展示。 */
+it.each([
+  { pathname: '/docs', signedIn: false },
+  { pathname: '/docs', signedIn: true },
+  { pathname: '/dashboard', signedIn: true },
+])(
+  'places Download Center after the user guide at $pathname with signedIn=$signedIn',
+  async ({ pathname, signedIn }) => {
+    const user = userEvent.setup()
+    const url = 'https://download.luobo.world/'
+    vi.stubEnv('VITE_CODEX_DOWNLOAD_URL', url)
+    if (signedIn) {
+      useAuthStore
+        .getState()
+        .auth.setUser({ id: 23, username: 'test', role: 1 })
+    }
+    await renderHeader('retail', pathname)
+    const header = within(screen.getByRole('banner'))
+    const link = header.getByRole('link', { name: 'Download Center' })
+    const guide = header.getByRole('link', { name: 'User guide' })
+    const links = header.getAllByRole('link')
+    expect(links.indexOf(link)).toBeGreaterThan(links.indexOf(guide))
+    expect(link).toHaveTextContent('Download Center')
+    expect(link).toHaveAttribute('href', url)
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(header.queryByRole('button', { name: 'More' })).toBeNull()
+    if (signedIn) {
+      await user.click(header.getAllByRole('button', { name: 'My account' })[0])
+      const menu = within(await screen.findByRole('menu'))
+      expect(
+        menu.queryByRole('menuitem', { name: 'Download Center' })
+      ).toBeNull()
+    } else {
+      await user.click(
+        header.getByRole('button', { name: 'Toggle navigation menu' })
+      )
+      expect(screen.getByRole('link', { name: 'Download Center' })).toBe(link)
+    }
+  }
+)
+
+/** 托管站或未启用有效地址时，顶栏和菜单都不展示下载入口。 */
+it.each([
+  ['hosting', 'https://download.luobo.world/'],
+  ['retail', ''],
+  ['retail', 'http://download.luobo.world/'],
+  ['retail', 'https://'],
+])('omits the download on %s with URL "%s"', async (mode, url) => {
+  vi.stubEnv('VITE_CODEX_DOWNLOAD_URL', url)
+  await renderHeader(mode, '/docs')
+  expect(screen.queryByRole('button', { name: 'More' })).toBeNull()
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Toggle navigation menu' })
+  )
+  expect(screen.queryByRole('link', { name: 'Download Center' })).toBeNull()
+})
 
 /** 关闭菜单时内容必须不可聚焦，展开状态和正文滚动锁与按钮状态同步。 */
 it('keeps a closed mobile menu inert and restores it when opened', async () => {

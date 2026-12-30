@@ -54,8 +54,13 @@ export default defineConfig(({ envMode }) => {
       },
     },
     source: {
-      // 只注入浏览器端统计配置；RUM 接入地址由零售站构建提供，不随源码分发。
+      // 仅注入公开站点地址和统计配置。OSS 临时签名只在用户点击下载时由下载站生成。
       define: {
+        'import.meta.env.VITE_CODEX_DOWNLOAD_URL': JSON.stringify(
+          process.env.VITE_CODEX_DOWNLOAD_URL ??
+            env.rawPublicVars.VITE_CODEX_DOWNLOAD_URL ??
+            ''
+        ),
         'import.meta.env.VITE_ALIYUN_RUM_ENDPOINT': JSON.stringify(
           process.env.VITE_ALIYUN_RUM_ENDPOINT ??
             env.rawPublicVars.VITE_ALIYUN_RUM_ENDPOINT ??
