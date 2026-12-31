@@ -1,5 +1,10 @@
 import type { ArmsRum } from '@arms/rum-browser/core'
 
+import {
+  analyticsAuthRoute,
+  analyticsIdentity,
+} from '@/stores/retail-analytics'
+
 import type { SafeRoute } from './retail-pageviews'
 import { retailOrigin } from './retail-search'
 
@@ -7,8 +12,6 @@ type RumEvent = Parameters<ArmsRum['sendEvent']>[0]
 
 const hangzhouEndpoint =
   /^https:\/\/[a-z0-9-]+\.cn-hangzhou\.log\.aliyuncs\.com\/rum\/web\/v2\?workspace=[\w-]+&service_id=[\w-]+@[\w-]+$/
-// RUM 还会采集性能和交互，除了回调与钱包，还需跳过登录和注册表单。
-const authRoute = /^\/(?:sign-in|sign-up|login|register)(?:\/|$)/i
 const publicBundle =
   /^\/static\/(?:js|css)\/(?:async\/)?(?:index|lib-react|vendor-tanstack|vendor-ui-primitives|locale-(?:en|fr|ja|ru|vi|zhCN|zhTW)|\d{1,8})\.[0-9a-f]{10}\.(?:js|css)$/
 const allowedApis = new Set([
@@ -196,8 +199,8 @@ export async function installRetailRum(
     const template = safeRoute(path)
     if (
       template &&
-      !authRoute.test(path) &&
-      !authRoute.test(template) &&
+      !analyticsAuthRoute.test(path) &&
+      !analyticsAuthRoute.test(template) &&
       navigator.doNotTrack !== '1'
     ) {
       return template
@@ -216,6 +219,7 @@ export async function installRetailRum(
 
   let allowedFrom = permitted(location.pathname) ? 0 : Infinity
   let lastPath: string | undefined
+  let viewUsername: string | undefined
   let sequence = 0
   const [{ ArmsRum }, { createBaseCollectors }] = await Promise.all([
     import('@arms/rum-browser/core'),
@@ -259,14 +263,18 @@ export async function installRetailRum(
         allowedFrom = Date.now()
         rum.setTrackingConsent('granted')
       }
-      if (path !== lastPath) sequence++
+      if (path !== lastPath) {
+        sequence++
+        // 仅使用原生视图创建时可关联的账号，不用 setUser 回填登录前的匿名行为。
+        viewUsername = analyticsIdentity('rum')
+      }
       lastPath = path
       return `${template}#${sequence}`
     },
     /**
      * 逐条重建事件和归属视图，避免跨页面批次带回旧 URL 或用户上下文。
      * @param bundle SDK 按会话组装的待发数据，不直接透传。
-     * @return 仅含匿名标识和脱敏事件的批次；空批次或敏感页取消发送。
+     * @return 仅当前独立 PV 可以携带用户名，性能和交互批次继续匿名。
      */
     beforeReport(bundle) {
       if (!bundle.view || !permitted(location.pathname)) return false
@@ -284,11 +292,20 @@ export async function installRetailRum(
         if (summary) events.push(summary)
       }
       if (!events.length) return false
+      const currentPV =
+        bundle.view.name === `${name}#${sequence}` &&
+        bundle.events.length === 1 &&
+        bundle.events[0].event_type === 'view' &&
+        bundle.events[0].type === 'pv'
+      const username =
+        currentPV && viewUsername === analyticsIdentity('rum')
+          ? viewUsername
+          : undefined
       return {
         workspace: bundle.workspace,
         service_id: bundle.service_id,
         app: bundle.app,
-        user: { id: bundle.user.id },
+        user: { id: bundle.user.id, ...(username && { name: username }) },
         session: { id: bundle.session.id },
         view: { id: bundle.view.id, name },
         net: {},

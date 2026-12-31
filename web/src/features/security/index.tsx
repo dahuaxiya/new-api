@@ -37,6 +37,7 @@ import { useStatus } from '@/hooks/use-status'
 import { AccessTokensCard } from './components/access-tokens-card'
 import { AccountActionCard } from './components/account-action-card'
 import { AccountBindings } from './components/account-bindings'
+import { AnalyticsPrivacyCard } from './components/analytics-privacy-card'
 import { LoginSessionsCard } from './components/login-sessions-card'
 import { PasskeyCard } from './components/passkey-card'
 import { PrivacyCard } from './components/privacy-card'
@@ -82,6 +83,9 @@ export function Security() {
         <LoginSessionsCard />
         <AccessTokensCard />
         <PrivacyCard profile={profile} onUpdate={refreshProfile} />
+        <AnalyticsPrivacyCard
+          showPrivacyPolicy={status?.privacy_policy_enabled === true}
+        />
       </div>
     )
   } else {
@@ -143,6 +147,9 @@ export function Security() {
               {t('Privacy')}
             </h3>
             <PrivacyCard profile={profile} onUpdate={refreshProfile} />
+            <AnalyticsPrivacyCard
+              showPrivacyPolicy={status?.privacy_policy_enabled === true}
+            />
           </section>
         </aside>
       </div>

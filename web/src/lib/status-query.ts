@@ -20,6 +20,7 @@ import { queryOptions, type QueryClient } from '@tanstack/react-query'
 
 import { getStatus } from '@/lib/api'
 import { DEFAULT_SYSTEM_NAME, DEFAULT_LOGO } from '@/lib/constants'
+import { useRetailAnalytics } from '@/stores/retail-analytics'
 import {
   useSystemConfigStore,
   type CurrencyConfig,
@@ -128,11 +129,19 @@ function writeCachedStatus(status: StatusData | null): void {
 /**
  * The single `/api/status` request.
  *
- * Owns both side effects of a successful read — syncing the system-config store
- * and writing the localStorage snapshot — so consumers never repeat either one.
+ * 使用本次网络结果确认零售站模式，隐私政策的展示状态不参与账号关联判断。
+ * @return 服务端当前站点设置，供查询缓存和界面复用。
  */
 async function fetchStatus(): Promise<StatusData | null> {
-  const status = (await getStatus()) as StatusData | null
+  let status: StatusData | null
+  try {
+    status = (await getStatus()) as StatusData | null
+  } catch (error) {
+    // 刷新失败时允许页面继续用缓存展示，暂停发送账号标识直到站点模式重新确认。
+    useRetailAnalytics.setState({ retailSite: false })
+    throw error
+  }
+  useRetailAnalytics.setState({ retailSite: status?.site_mode === 'retail' })
 
   if (status) {
     try {

@@ -1,4 +1,9 @@
 import { useAuthStore } from '@/stores/auth-store'
+import {
+  analyticsAuthRoute,
+  analyticsIdentity,
+  useRetailAnalytics,
+} from '@/stores/retail-analytics'
 
 import type { SafeRoute } from './retail-pageviews'
 import { retailOrigin } from './retail-search'
@@ -12,7 +17,10 @@ const eventPages = {
 type RetailEvent = keyof typeof eventPages
 type Payload = Record<string, unknown>
 type UmamiWindow = Window & {
-  umami?: { track: (name: RetailEvent) => Promise<unknown> }
+  umami?: {
+    track: (name: RetailEvent) => Promise<unknown>
+    identify?: (id: string) => Promise<unknown>
+  }
   retailUmamiBeforeSend?: (type: string, payload: Payload) => Payload | false
 }
 let publish: ((name: RetailEvent) => void) | undefined
@@ -103,8 +111,28 @@ export function installRetailUmami(websiteId: string, safeRoute: SafeRoute) {
   }
 
   let lastPath: string | undefined
+  let identified: string | undefined
+  /**
+   * 原生 identify 关联 Sessions；SDK 没有独立的退出接口，清空本地值的请求由下方过滤器丢弃。
+   * @param username 只在允许的 PV 上绑定，关闭关联或退出时立即清空，不重发任何 PV。
+   */
+  function identify(username?: string): void {
+    if (identified === username || !client.umami?.identify) return
+    identified = username
+    try {
+      void client.umami.identify(username ?? '').catch(() => {
+        if (identified === username) identified = undefined
+      })
+    } catch {
+      identified = undefined
+    }
+  }
+  /** 只清理失效的身份。不能在关联开关或账号变更时把上一个页面归给新账号。 */
+  function clearStaleIdentity(): void {
+    if (identified && identified !== analyticsIdentity('umami')) identify()
+  }
   client.retailUmamiBeforeSend = (type, payload) => {
-    if (type !== 'event' || !payload || navigator.doNotTrack === '1') {
+    if (!payload || navigator.doNotTrack === '1') {
       return false
     }
     const base = {
@@ -114,6 +142,23 @@ export function installRetailUmami(websiteId: string, safeRoute: SafeRoute) {
       screen: `${window.screen.width}x${window.screen.height}`,
     }
     const { name, url, referrer } = payload
+    if (type === 'identify') {
+      // 拒绝任意 session data 和 SDK 自带的标题、查询参数、来源等字段。
+      const page = safeRoute(location.pathname)
+      if (
+        !page ||
+        analyticsAuthRoute.test(location.pathname) ||
+        analyticsAuthRoute.test(page) ||
+        !identified ||
+        payload.id !== identified ||
+        identified !== analyticsIdentity('umami') ||
+        payload.data !== undefined
+      ) {
+        return false
+      }
+      return { ...base, id: identified, url: page, referrer: '' }
+    }
+    if (type !== 'event') return false
     if (name !== undefined) {
       // 声明式 DOM 事件会携带 data；不能让页面内容冒充业务成功，或把表单信息带出去。
       if (
@@ -152,9 +197,22 @@ export function installRetailUmami(websiteId: string, safeRoute: SafeRoute) {
           source = previous.origin
         }
       }
-      return { ...base, url: template, referrer: source }
+      // 冷启动在恢复登录前仍发送匿名首访；延迟的历史地址、登录表单和业务事件不带身份。
+      const username =
+        page.pathname === location.pathname &&
+        !analyticsAuthRoute.test(page.pathname) &&
+        !analyticsAuthRoute.test(template)
+          ? analyticsIdentity('umami')
+          : undefined
+      identify(username)
+      return {
+        ...base,
+        url: template,
+        referrer: source,
+        ...(username && { id: username }),
+      }
     } catch {
-      // 不信任 SDK 的默认载荷，解析失败也绝不回传原始地址、标题或标识。
+      // 解析失败也绝不回传原始地址、标题或标识。
       return false
     }
   }
@@ -179,7 +237,10 @@ export function installRetailUmami(websiteId: string, safeRoute: SafeRoute) {
     pending.push(name)
   }
   // 登录和刷新会话都带本人累计调用数。外部客户端发起的调用在浏览器下次看到计数变化时确认。
+  const unsubscribePreferences =
+    useRetailAnalytics.subscribe(clearStaleIdentity)
   const unsubscribe = useAuthStore.subscribe(({ auth }, previous) => {
+    clearStaleIdentity()
     if (auth.user && auth.user !== previous.auth.user) {
       observeRetailProgress('requests', auth.user.id, auth.user.request_count)
     }
@@ -187,6 +248,7 @@ export function installRetailUmami(websiteId: string, safeRoute: SafeRoute) {
   /** 脚本加载失败或被拦截时，放弃本页事件，不把失败传播给注册、付款等调用方。 */
   function disable() {
     unsubscribe()
+    unsubscribePreferences()
     pending.length = 0
     publish = undefined
   }
