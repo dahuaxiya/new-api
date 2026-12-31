@@ -312,17 +312,25 @@ it('reports public GA4 pages once without callback or search parameters', () => 
   )
   const client = frame.contentWindow as Window & { dataLayer: IArguments[] }
   const events = client.dataLayer.map((args) => [...args])
-  expect(events[1][2]).toMatchObject({
+  // 线上标签在 js 指令时即可能自动记录页面，禁止自动 PV 必须先于初始化。
+  expect(events.slice(0, 3).map(([command]) => command)).toEqual([
+    'set',
+    'js',
+    'config',
+  ])
+  expect(events[0][1]).toMatchObject({
     send_page_view: false,
     allow_google_signals: false,
   })
+  expect(events[0][1]).not.toHaveProperty('user_id')
+  expect(events[2][2]).toHaveProperty('send_page_view', false)
   expect(JSON.stringify(events)).not.toMatch(/secret|token/)
-  expect(events.slice(2).map((event) => event[2].page_location)).toEqual([
+  expect(events.slice(3).map((event) => event[2].page_location)).toEqual([
     'https://luobo.world/',
     'https://luobo.world/pricing',
     'https://luobo.world/docs',
   ])
-  expect(events[2][2].page_referrer).toBe('https://search.example')
+  expect(events[3][2].page_referrer).toBe('https://search.example')
   for (const path of [
     '/wallet',
     '/keys',

@@ -262,7 +262,10 @@ function createGoogleRecorder(
   let stopAuth: (() => void) | undefined
   let stopPreferences: (() => void) | undefined
 
-  /** Google 的命令队列要求写入 arguments 对象，不能直接压入参数数组。 */
+  /**
+   * 使用 Google 标签要求的 arguments 队列，不能直接压入参数数组。
+   * @param _args 当前独立统计文档的命令及参数，账号只允许通过 set 设置。
+   */
   function gtag(..._args: unknown[]) {
     queue.push(arguments)
   }
@@ -272,13 +275,13 @@ function createGoogleRecorder(
     if (!linked || linked === analyticsIdentity('ga4')) return
     linked = undefined
     if (loading) {
-      // 保留最初的配置和匿名 PV，移除后续换号配置，避免阻塞期间队列无限增长。
-      if (queue[1]?.[0] === 'config') delete queue[1][2].user_id
-      for (let index = queue.length - 1; index >= 2; index--) {
-        if (queue[index][0] === 'config') queue.splice(index, 1)
+      // 首条 set 还负责禁止自动 PV，不能整条删除。后续 set 只用于换号，撤销时全部丢弃。
+      if (queue[0]?.[0] === 'set') delete queue[0][1].user_id
+      for (let index = queue.length - 1; index > 0; index--) {
+        if (queue[index][0] === 'set') queue.splice(index, 1)
       }
     } else {
-      gtag('config', id, { user_id: null, send_page_view: false })
+      gtag('set', { user_id: null })
     }
   }
 
@@ -321,14 +324,16 @@ function createGoogleRecorder(
       stopPreferences = useRetailAnalytics.subscribe(clearStaleIdentity)
       linked = userId
       queue = []
-      gtag('js', new Date())
-      gtag('config', id, {
-        ...fields,
-        ...(userId && { user_id: userId }),
+      // 站点的 Google 标签在处理 js 时已初始化。只写后续 config 会漏掉 uid，
+      // 还会先把统计 iframe 误计为一次浏览。set 的作用域只限这个 GA4 子文档。
+      const settings = {
         send_page_view: false,
         allow_google_signals: false,
         allow_ad_personalization_signals: false,
-      })
+      }
+      gtag('set', { ...settings, ...(userId && { user_id: userId }) })
+      gtag('js', new Date())
+      gtag('config', id, { ...fields, ...settings })
       target.addEventListener(
         'load',
         () => {
@@ -354,12 +359,12 @@ function createGoogleRecorder(
       )
       document.body.appendChild(target)
     } else if (userId && linked !== userId) {
-      // Google 要求 user_id 走配置，不能作为事件参数或自定义维度。
+      // 会话可能晚于首屏恢复。只更新后续事件的身份，不能补报首屏或重复配置标签。
       linked = userId
-      gtag('config', id, { user_id: userId, send_page_view: false })
+      gtag('set', { user_id: userId })
     }
     // 脚本被拦截时保留初始化指令，只缓存最近的浏览事件。
-    if (loading && queue.length >= maxPendingViews + 2) {
+    if (loading && queue.length >= maxPendingViews + 3) {
       const oldest = queue.findIndex((command) => command[0] === 'event')
       if (oldest >= 0) queue.splice(oldest, 1)
     }

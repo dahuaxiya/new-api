@@ -300,17 +300,14 @@ it('uses only the account number in GA4 configuration and resets it without an e
   record?.('/')
   const { child, script } = loadFrame()
   const commands = () => child.dataLayer.map((item) => [...item])
-  expect(commands()[1][2]).toMatchObject({
+  expect(commands()[0][0]).toBe('set')
+  expect(commands()[0][1]).toMatchObject({
     user_id: '42',
     send_page_view: false,
   })
   script.dispatchEvent(new Event('load'))
   setAccountLinkEnabled(42, 'ga4', false)
-  expect(commands().at(-1)).toEqual([
-    'config',
-    googleId,
-    { user_id: null, send_page_view: false },
-  ])
+  expect(commands().at(-1)).toEqual(['set', { user_id: null }])
   record?.('/docs')
   const views = commands().filter(([type]) => type === 'event')
   expect(views).toHaveLength(2)
@@ -319,12 +316,38 @@ it('uses only the account number in GA4 configuration and resets it without an e
   record?.('/keys')
 })
 
+/** 首屏匿名时不追补，恢复登录和换号都在下一个公开页应用对应的编号。 */
+it('sets the GA4 user ID only for subsequent views after delayed login and switching users', () => {
+  useAuthStore.getState().auth.reset()
+  const record = installRetailPageviews((path) => path, '', '', googleId)
+  record?.('/')
+  const { child, script } = loadFrame()
+  script.dispatchEvent(new Event('load'))
+  login()
+  record?.('/docs')
+  login(43, 'bob')
+  record?.('/pricing')
+  const commands = child.dataLayer.map((item) => [...item])
+  expect(commands[0][1]).not.toHaveProperty('user_id')
+  expect(
+    commands
+      .slice(3)
+      .map(([cmd, args]) => (cmd === 'set' ? args.user_id : args))
+  ).toEqual(['page_view', '42', 'page_view', null, '43', 'page_view'])
+  record?.('/keys')
+})
+
 it('removes a queued Google user ID if logout wins the script load race', () => {
   const record = installRetailPageviews((path) => path, '', '', googleId)
   record?.('/')
   const { child } = loadFrame()
   useAuthStore.getState().auth.reset()
-  expect(child.dataLayer[1][2]).not.toHaveProperty('user_id')
+  expect(child.dataLayer[0][1]).not.toHaveProperty('user_id')
+  expect(child.dataLayer[0][1]).toHaveProperty('send_page_view', false)
+  login(43, 'bob')
+  record?.('/pricing')
+  useAuthStore.getState().auth.reset()
+  expect(JSON.stringify(child.dataLayer)).not.toContain('user_id')
   record?.('/keys')
 })
 
@@ -333,11 +356,11 @@ it('clears queued identity when another tab turns off linking', () => {
   const record = installRetailPageviews((path) => path, '', '', googleId)
   record?.('/')
   const { child } = loadFrame()
-  expect(child.dataLayer[1][2]).toHaveProperty('user_id', '42')
+  expect(child.dataLayer[0][1]).toHaveProperty('user_id', '42')
   const key = 'luobo:analytics:link:v1:42:ga4'
   localStorage.setItem(key, '0')
   window.dispatchEvent(new StorageEvent('storage', { key, newValue: '0' }))
-  expect(child.dataLayer[1][2]).not.toHaveProperty('user_id')
+  expect(child.dataLayer[0][1]).not.toHaveProperty('user_id')
   record?.('/keys')
 })
 
